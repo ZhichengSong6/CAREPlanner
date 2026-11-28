@@ -18,6 +18,16 @@ point = importlib.import_module("explain_execution_violations").classify_point
 
 
 class StopTests(unittest.TestCase):
+    def test_handoff_fraction_without_an_eligible_successor_is_unmeasured(self):
+        summary = importlib.import_module("round5_online_results").quartiles
+        self.assertIsNone(summary([None, ""]))
+        self.assertEqual(
+            summary([0, None, "", "0.5"]),
+            dict(n=2, minimum=0.0, median=0.25, maximum=0.5),
+        )
+        with self.assertRaises(ValueError):
+            summary(["nan"])
+
     def test_execution_unknown_requires_the_matching_bundle_or_complete_absence(self):
         self.assertEqual(point(None, False), "unresolved")
         self.assertEqual(point(None, True), "unknown_whole_window_from_complete_source")

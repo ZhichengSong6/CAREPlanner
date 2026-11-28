@@ -14,14 +14,17 @@ from slow_motion_attribution import write_csv
 
 
 def quartiles(values):
+    available = [float(v) for v in values if v is not None and v != ""]
+    if any(not np.isfinite(v) for v in available):
+        raise ValueError("Nonfinite measurement in an armed benchmark")
     return (
         dict(
-            n=len(values),
-            minimum=min(values),
-            median=float(np.median(values)),
-            maximum=max(values),
+            n=len(available),
+            minimum=min(available),
+            median=float(np.median(available)),
+            maximum=max(available),
         )
-        if values
+        if available
         else None
     )
 
@@ -183,15 +186,18 @@ def aggregate(root, stage):
                 p for p in refs if p["tag"].startswith("c614d4margin")
             ]
         stats = {
-            config: {k: quartiles([float(v[k]) for v in rv]) for k in r["metrics"]}
+            config: {k: quartiles([v[k] for v in rv]) for k in r["metrics"]}
             for config, rv in stages.items()
         }
         comparison[scene] = stats
+        gates = r["native_gate_counts"]
         csvrows.append(
             dict(
                 stage=r["stage"],
                 scene=scene,
                 tag=r["tag"],
+                strict_success=r["strict_success"],
+                qualified_task_legacy=r["qualified_task_legacy"],
                 S2=r["S2"]["status"],
                 S2_confirmed_episodes=r["S2"]["confirmed_unknown_episodes"],
                 S2_confirmed_samples=r["S2"]["confirmed_unknown_samples"],
@@ -199,6 +205,19 @@ def aggregate(root, stage):
                 S2_measured_samples=r["S2"]["samples"],
                 S3=r["S3"]["status"],
                 **r["S3"]["values"],
+                candidate_vbc_reports=gates["candidate_vbc_summary"]["records"],
+                candidate_vbc_violating_reports=gates["candidate_vbc_summary"][
+                    "reported_violation"
+                ],
+                execution_vbc_reports=gates["execution_vbc_summary"]["records"],
+                final_verification_reports=gates["verification_outcome"]["records"],
+                final_safe_committed=gates["verification_outcome"].get(
+                    "committed_terminal", 0
+                ),
+                target_watch_enabled=r["targeted_native_first_known"]["watch_enabled"],
+                target_mapper_receipts=len(r["targeted_native_first_known"]["rows"])
+                if r["targeted_native_first_known"]["watch_enabled"]
+                else None,
                 S4=r["S4"]["status"],
                 S4_far_confirmed=r["S4"]["confirmed_far"],
                 S4_far_upper=r["S4"]["possibly_far"],
@@ -277,9 +296,10 @@ def aggregate(root, stage):
                 "M11_final_position_m",
                 "M11_final_orientation_rad",
             ):
-                for name, value in quartiles([float(q[key]) for q in rows]).items():
-                    if name != "n":
-                        line[key + "_" + name] = value
+                sample = quartiles([q[key] for q in rows])
+                line[key + "_observed_windows"] = sample["n"] if sample else 0
+                for name in ("minimum", "median", "maximum"):
+                    line[key + "_" + name] = sample[name] if sample else None
             paired.append(line)
     write_csv(stage.parent / "online_stage_comparison.csv", paired)
     return results
