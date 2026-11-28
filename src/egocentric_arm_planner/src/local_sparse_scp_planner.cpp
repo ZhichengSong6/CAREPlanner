@@ -3935,6 +3935,8 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
     candidate_replacement_trigger_pending_ = false;
     candidate_replacement_pending_=true; candidate_replacement_id_=id;
     if(observation_chain_enabled_)candidate_chain_grant_ns_=ros::Time::now().toNSec();
+    if(observation_chain_enabled_ && !owner_promotion_request)
+      s << " observation_token=" << fields["observation_token"] << " obligation_id=" << latest_vbc_obligation_id_;
     candidate_replacement_epoch_=mode_epoch_; candidate_replacement_new_token_.clear();
     candidate_replacement_deadline_=ros::Time::now()+ros::Duration(candidate_replacement_execution_v2_?10.:2.);
     candidate_replacement_wall_deadline_=ros::WallTime::now()+ros::WallDuration(candidate_replacement_execution_v2_?10.:3.);
@@ -9272,6 +9274,14 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
           <<",\"brake_dt_s\":"<<c.brake_dt_s<<",\"brake_steps\":"<<c.brake_steps<<",\"acceleration\":[";
       for (std::size_t j=0;j<c.acceleration.size();++j) {if(j)out<<',';out<<c.acceleration[j];}
       out<<']';
+      if(chain_raw) {
+        const auto& chain=observation_chain_;
+        out << ",\"observation_chain\":{\"request_id\":" << chain.key.request
+            << ",\"mode_epoch\":" << chain.key.epoch << ",\"query_stamp_ns\":" << chain.key.query
+            << ",\"observation_token\":\"" << chain.key.token << "\",\"obligation_id\":" << chain.key.obligation
+            << ",\"cell\":[" << chain.key.cell[0] << ',' << chain.key.cell[1] << ',' << chain.key.cell[2]
+            << "],\"step\":" << chain.step.number << ",\"raw_stamp_ns\":" << msg.header.stamp.toNSec() << '}';
+      }
       if(!geometric_restore_points.empty()) {
         out<<",\"geometric_restore\":{\"schema\":2,\"raw_candidate_stamp_ns\":\""<<msg.header.stamp.toNSec()
            <<"\",\"query_stamp_ns\":\""<<batch.header.stamp.toNSec()<<"\",\"mode_epoch\":\""<<mode_epoch_

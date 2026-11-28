@@ -57,7 +57,7 @@ from recovery_motion import ramp_step, interpolate_motion, has_nodal_motion
 from handoff_schedule import terminal_hold_start, state_variation_ready, predict_held_motion, certified_segment_times
 from task_continuation import next_task_prefix
 from candidate_discovery import CandidateDiscovery
-from repair_prefix_contract import parse as parse_prefix_contract, make as make_prefix_contract, construction as prefix_construction
+from repair_prefix_contract import parse as parse_prefix_contract, make as make_prefix_contract, construction as prefix_construction, chain_owner
 from geometric_restore import permits_unknown_conflicts, validate_fixed_start_reaudit
 from execution_motion_limits import effective_limits, violation as motion_limit_violation
 
@@ -89,6 +89,8 @@ class OptimizedTrajectoryContinuityNode:
         self._replacement_fence = None
         self._replacement_closed_id = 0
         self._replacement_raw_floor_ns = 0
+        self._chain_admission_enabled = os.environ.get('CARE_LOCAL_OBSERVATION_CHAIN') == 'true'
+        self._chain_admission = None
         self.input_topic = str(rospy.get_param(
             "~input_topic", "/care_planner/mpc/predicted_trajectory"))
         self.admission_enabled = bool(rospy.get_param("~candidate_admission_enabled", False))
@@ -870,10 +872,8 @@ class OptimizedTrajectoryContinuityNode:
                     invalid_reason = "offer_payload_digest_mismatch"
                 elif not self._offer_prefix_valid_locked(entry, msg.planned_prefix_context):
                     invalid_reason = entry.get('context_error', 'offer_prefix_context_invalid')
-                elif self._replacement_active_locked(rospy.Time.now()):
-                    invalid_reason = "offer_replacement_in_progress"
-                elif raw.header.stamp.to_nsec() <= self._replacement_raw_floor_ns:
-                    invalid_reason = "offer_before_replacement_floor"
+                else:
+                    invalid_reason = self._chain_offer_locked(entry, msg.action, rospy.Time.now())
                 valid_offer = invalid_reason is None
                 if msg.action == "cancel":
                     self._admission_cancel_locked(key)
@@ -1023,7 +1023,7 @@ class OptimizedTrajectoryContinuityNode:
             entry['context_error'] = 'offer_prefix_context_mode_changed'
             return not raw_context
         try:
-            contract = parse_prefix_contract(raw_context)
+            contract = parse_prefix_contract(raw_context, getattr(self,'_chain_admission_enabled',False))
         except (ValueError, TypeError):
             return False
         if not self._prefix_current_locked(contract):
@@ -1036,6 +1036,8 @@ class OptimizedTrajectoryContinuityNode:
                 return False
             entry['geometric_restore']=restore
         entry['planned_prefix'] = prefix_construction(contract)
+        if 'observation_chain' in contract:
+            entry['observation_chain'] = contract['observation_chain']
         return True
 
     def _sync_repair_prefix_locked(self):
@@ -1809,7 +1811,48 @@ class OptimizedTrajectoryContinuityNode:
                     if min(extrema)<low or max(extrema)>high:return fail("continuous_joint_limit")
         return out
 
+    def _close_chain_admission_locked(self, now):
+        active = self._chain_admission
+        self._chain_admission = None
+        for key, entry in list(self._admission_entries.items()):
+            if (entry.get('observation_chain') and entry['raw_stamp'] == active['raw'] and
+                    entry['stage'] not in ('terminal','cancelled','expired','rejected')):
+                self._admission_cancel_locked(key, 'cancelled', 'chain_ended')
+        self._replacement_raw_floor_ns = max(self._replacement_raw_floor_ns, now.to_nsec())
+
+    def _chain_offer_locked(self, entry, action, now):
+        reserved = self._replacement_active_locked(now)
+        raw = entry['raw_stamp']
+        binding = entry.get('observation_chain')
+        active = getattr(self, '_chain_admission', None)
+        if not binding:
+            if reserved or active:
+                return 'offer_replacement_in_progress'
+            return 'offer_before_replacement_floor' if raw <= self._replacement_raw_floor_ns else None
+        if action != 'offer' or raw != binding['raw_stamp_ns'] or raw <= self._replacement_raw_floor_ns:
+            return 'offer_chain_raw_mismatch'
+        owner = chain_owner(binding)
+        cell = tuple(binding['cell'])
+        if reserved and not active:
+            if self._replacement_fence.get('chain_owner') != owner or binding['step'] != 1:
+                return 'offer_chain_lease_mismatch'
+            # A digest-bound offer for this grant transfers ownership from generation to
+            # trajectory admission. Older deliveries and unrelated offers remain closed.
+            self._replacement_closed_id = max(self._replacement_closed_id, owner[0])
+            self._replacement_fence = None
+        elif (not active or reserved or active['owner'] != owner or active['cell'] != cell or
+                binding['step'] != active['step'] + 1 or raw <= active['raw']):
+            return 'offer_chain_lease_mismatch'
+        self._replacement_raw_floor_ns = max(self._replacement_raw_floor_ns, raw - 1)
+        self._chain_admission = dict(owner=owner, cell=cell, raw=raw, step=binding['step'],
+                                     deadline=time.monotonic()+10.)
+        rospy.loginfo('[CHAIN_ADMISSION] request_id=%d step=%d raw=%d', owner[0], binding['step'], raw)
+        return None
+
     def _replacement_active_locked(self, now):
+        active = getattr(self,'_chain_admission',None)
+        if active and time.monotonic() >= active['deadline']:
+            self._close_chain_admission_locked(now)
         fence = self._replacement_fence
         if fence is not None and ((not fence.get('wall_v2', False) and
                                    now.to_nsec() >= fence['deadline_ns']) or
@@ -1829,12 +1872,34 @@ class OptimizedTrajectoryContinuityNode:
         try:
             words = msg.data.split()
             fields = dict(word.split('=', 1) for word in words)
-            if len(fields) != len(words) or fields['granted'] != '1':
+            if len(fields) != len(words):
+                return
+            chain_enabled = getattr(self, '_chain_admission_enabled', False)
+            if chain_enabled and fields.get('action') == 'chain_event' and fields.get('state') in ('rejected','stopped'):
+                ids = {k:int(fields[k]) for k in ('request_id','mode_epoch','query_stamp_ns','obligation_id')}
+                owner = chain_owner(dict(ids,observation_token=fields['observation_token']))
+                cell = tuple(int(v) for v in fields['cell'].split(','))
+                with self._state_guard('_replacement_grant_cb'):
+                    now=rospy.Time.now()
+                    active = self._chain_admission
+                    if active and active['owner']==owner and active['cell']==cell:
+                        self._close_chain_admission_locked(now)
+                    if self._replacement_fence and self._replacement_fence.get('chain_owner')==owner:
+                        self._replacement_close_locked(now)
+                self._flush_admission()
+                return
+            if fields.get('granted') != '1':
                 return
             fence = {k: int(fields[k]) for k in
                      ('request_id', 'mode_epoch', 'query_stamp_ns', 'deadline_ns')}
             if min(fence.values()) <= 0:
                 return
+            if chain_enabled and 'observation_token' in fields and fields.get('owner_promotion')=='0':
+                try:
+                    fence['chain_owner'] = chain_owner(dict(fence, observation_token=fields['observation_token'],
+                                                             obligation_id=int(fields['obligation_id'])))
+                except (KeyError,ValueError):
+                    pass  # Preserve the ordinary generation fence for an unbound grant.
             wall_v2 = fields.get('lease_timing') == 'wall_v2'
             if wall_v2:
                 remaining = int(fields['deadline_wall_ns'])/1e9-time.time()
@@ -1848,6 +1913,8 @@ class OptimizedTrajectoryContinuityNode:
             if (fence['request_id'] <= self._replacement_closed_id or
                     (not wall_v2 and now.to_nsec() >= fence['deadline_ns'])):
                 return
+            if getattr(self,'_chain_admission',None):
+                self._close_chain_admission_locked(now)
             current = self._replacement_fence
             if (current is not None and fence['request_id'] > current['request_id'] and
                     fence['mode_epoch'] >= current['mode_epoch']):
