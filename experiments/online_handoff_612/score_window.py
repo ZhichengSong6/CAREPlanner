@@ -494,6 +494,18 @@ def score(
         timeline=out,
         summary=summary,
     )
+    if os.environ.get("CARE_OFFLINE_RELATIVE_GUARDS") == "true":
+        from guardrails import apply, read
+
+        audit_dir = Path(os.environ["CARE_OFFLINE_MOUNT_AUDITS"])
+        reference = read(Path(os.environ["CARE_OFFLINE_GUARD_POOL"]))
+        apply(
+            result,
+            read(audit_dir / (tag + ".json")),
+            reference,
+            info["result"]["strict_success"],
+            d["stat"]["success_elapsed_wall_s"],
+        )
     path = output / (tag + ".json")
     path.write_text(json.dumps(result, allow_nan=False, separators=(",", ":")) + "\n")
     print(
