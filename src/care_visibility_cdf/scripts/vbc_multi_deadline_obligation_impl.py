@@ -80,7 +80,8 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
 
     def __init__(self) -> None:
         # These fields must exist before the parent creates ROS subscribers.
-        self._obligation_lock = threading.Lock()
+        self._obligation_lock = (threading.RLock() if getattr(self, '_replacement_dedicated_tick', False)
+                                 else threading.Lock())
         self._obligations: List[Dict[str, object]] = []
         self._next_obligation_id = 1
         self._raw_active_set = np.zeros((0, 3), dtype=np.float64)

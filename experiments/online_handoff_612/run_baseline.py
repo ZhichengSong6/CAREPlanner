@@ -2,6 +2,8 @@
 
 import argparse
 import fcntl
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -21,6 +23,10 @@ def run_window(workspace, tag, scene, stage, native):
     from run_realtime_timing_diagnostic import digest, launch_diagnostic, read, save
 
     folder = workspace / ".runtime_tmp" / tag
+    changes = {
+        "CARE_HANDOFF_TIMING": "false" if stage == "baseline" else "true",
+        "CARE_REPLACEMENT_DEDICATED_TICK": "true" if stage == "p1a" else "false",
+    }
     receipt = folder / "baseline/runs" / (tag + ".json")
     if receipt.is_file():
         prior = read(receipt)
@@ -28,8 +34,10 @@ def run_window(workspace, tag, scene, stage, native):
             prior.get("status") == "COMPLETE"
             and prior.get("configuration")
             == ("baseline" if scene == "empty" else "height_clutter")
-            and prior.get("actual_environment", {}).get("CARE_HANDOFF_TIMING")
-            == ("true" if stage == "p0" else "false")
+            and all(
+                prior.get("actual_environment", {}).get(key, "false") == value
+                for key, value in changes.items()
+            )
         ):
             return receipt
         raise ValueError(
@@ -70,13 +78,13 @@ def run_window(workspace, tag, scene, stage, native):
             reference_sources=manifest["native_and_online_sources"],
         ),
     )
-    changes = {"CARE_HANDOFF_TIMING": "false"}
-    if stage == "p0":
+    if stage in ("p0", "p1a"):
         from private_runtime import install, SOURCES, NATIVE
 
         if native is None or not native.is_file():
             raise ValueError("Provide the compiled 612 planner binary for P0")
-        install(runtime, Path(__file__).resolve().parents[2], native.resolve())
+        checkout = Path(__file__).resolve().parents[2]
+        install(runtime, checkout, native.resolve())
         binaries = [
             Path(subdir) / entry
             for subdir in [
@@ -86,6 +94,22 @@ def run_window(workspace, tag, scene, stage, native):
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
         changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
+        if stage == "p1a":
+            for name in (
+                "vbc_blocker_aware_acquisition_impl.py",
+                "vbc_multi_deadline_obligation_impl.py",
+                "candidate_replacement_runtime.py",
+                "replacement_execution_runtime.py",
+            ):
+                relative = Path("src/care_visibility_cdf/scripts") / name
+                dest = runtime / relative
+                # The frozen launcher starts the R1 Python entry from this private source tree.
+                tmp = dest.with_suffix(".new")
+                shutil.copy2(checkout / relative, tmp)
+                os.replace(tmp, dest)
+                if digest(dest) != digest(checkout / relative):
+                    raise ValueError("Private R1 runtime source differs: " + name)
+                changed.append(relative)
         base = Path("outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime")
         for group in ("files", "entry_files", "binaries"):
             records = deployment.get(group, [])
@@ -107,7 +131,6 @@ def run_window(workspace, tag, scene, stage, native):
             str(rel): digest(runtime / rel) for rel in changed
         }
         save(folder / "deployment.json", deployment)
-        changes["CARE_HANDOFF_TIMING"] = "true"
     return launch_diagnostic(folder, window, changes)
 
 
@@ -116,7 +139,9 @@ if __name__ == "__main__":
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--scene", choices=["clutter", "empty"], required=True)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--stage", choices=["baseline", "p0"], default="baseline")
+    parser.add_argument(
+        "--stage", choices=["baseline", "p0", "p1a"], default="baseline"
+    )
     parser.add_argument("--native", type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:

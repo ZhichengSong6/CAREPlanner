@@ -41,7 +41,7 @@ from evaluate_direct_vs_projection_ascent import model_value_and_grad_q
 from observation_identity import observation_region_token, observation_token, vbc_bundle_identity
 from observation_identity import observation_target_state, restore_observation_target_state
 from bounded_visibility_recovery import VisibilityRecoveryBudget, region_key, certified_distinct_q
-from candidate_replacement_runtime import attach_candidate_replacement
+from candidate_replacement_runtime import attach_candidate_replacement, GenerationOverride
 from pending_vbc_blockers import PendingVbcBlockers
 from pending_observation_relevance import PendingObservationRelevance, attach_pending_relevance
 from rolling_visibility_guidance import RollingVisibilityGuidance
@@ -113,8 +113,18 @@ def near_prefix_regions(regions, evidence, owners, cell_key):
 
 
 class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypointNode):
+    _seed_override = GenerationOverride()
+    _candidate_replacement_override = GenerationOverride()
+
     def __init__(self) -> None:
         self._c49_ready = False
+        self._replacement_dedicated_tick = os.environ.get('CARE_REPLACEMENT_DEDICATED_TICK') == 'true'
+        self._replacement_model_context = threading.local() if self._replacement_dedicated_tick else None
+        self._replacement_timer = None
+        self._replacement_tick_lock = threading.Lock()
+        self._replacement_tick_counts_lock = threading.Lock()
+        self.replacement_tick_skipped = 0
+        self._last_r1_cycle = None
         self._external_occlusion = None
         self._pending_relevance_enabled = os.environ.get(
             'CARE_PENDING_RELEVANCE_ENABLED', 'false').lower() in ('1', 'true', 'yes')
@@ -621,6 +631,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
         self._prune_or_initialize_stack()
         self._publish_schedule()
         self._publish_blocker_stack_summary()
+        if self._replacement_dedicated_tick and self._candidate_replacement is not None:
+            self._replacement_timer = rospy.Timer(rospy.Duration(.02), self._replacement_tick)
         rospy.logwarn(
             "[vbc_blocker_stack] C4.9/C5.26 ENABLED max_blocker_sweep=%.3fs "
             "confirmations=%d shared_path_only=%s coherent_bundle=%s "
@@ -3634,10 +3646,48 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 attempted_sensors=attempted_heads,
                 compute_ms=1000.*(time.perf_counter()-start))
 
+    def _replacement_tick(self, _event):
+        if self._shutdown_requested():
+            return
+        started = time.monotonic()
+        reason = 'tick_lock'
+        if self._replacement_tick_lock.acquire(blocking=False):
+            try:
+                runtime = self._candidate_replacement
+                reason = 'none'
+                runtime.process()
+                reason = getattr(runtime, 'tick_skip_reason', 'none')
+            except Exception as exc:
+                # rospy.Timer terminates its thread on an uncaught exception.
+                reason = 'error'
+                rospy.logerr_throttle(1., '[candidate_replacement] dedicated tick failed: %s', exc)
+            finally:
+                self._replacement_tick_lock.release()
+        with self._replacement_tick_counts_lock:
+            if reason not in ('none', 'error'):
+                self.replacement_tick_skipped += 1
+            skipped_total = self.replacement_tick_skipped
+        self._trace_observation('replacement_tick', tick_wall_s=time.monotonic()-started,
+            skipped=reason not in ('none', 'error'), skip_reason=reason, replacement_tick_skipped=skipped_total)
+
+    def _on_shutdown(self):
+        if self._replacement_timer is not None:
+            self._replacement_timer.shutdown()
+        super()._on_shutdown()
+
     def _process_new_active_set(self) -> None:
         if self._c49_ready:
             replacement = getattr(self, '_candidate_replacement', None)
-            if replacement is not None:
+            dedicated = getattr(self, '_replacement_dedicated_tick', False)
+            if dedicated:
+                wall, stamp = time.monotonic(), rospy.Time.now().to_sec()
+                previous, self._last_r1_cycle = self._last_r1_cycle, (wall, stamp)
+                if previous is not None:
+                    nominal = 1./self.rate
+                    self._trace_observation('r1_cycle_timing', period_wall_s=wall-previous[0],
+                        period_ros_s=stamp-previous[1], nominal_period_ros_s=nominal,
+                        jitter_ros_s=stamp-previous[1]-nominal)
+            elif replacement is not None:
                 replacement.process()
             if hasattr(self, '_dependency_lock'):
                 self._process_observation_dependency()

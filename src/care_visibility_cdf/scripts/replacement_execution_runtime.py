@@ -55,7 +55,11 @@ class ReplacementExecution(CandidateReplacement):
 
     def process(self):
         work = None
-        with self.lock:
+        if self.idle_tick():
+            return
+        with self.owner_step() as available:
+            if not available:
+                return
             if self.inflight is not None:
                 return
             p = self.pending
@@ -73,7 +77,14 @@ class ReplacementExecution(CandidateReplacement):
                     self.log('reservation_timeout', request_id=p['request_id'])
                 return
             grant = p.get('generation_grant', self.grant)
+            self.record_grant_processing(p, grant)
+            if 'application' in p:
+                # An earlier tick solved the candidate but could not take the publication locks.
+                self._apply_generated(p, grant, *p.pop('application'))
+                return
             self.grant = None
+            if self.dedicated_tick:
+                p['generation_grant'] = grant
             if grant['granted'] != '1':
                 self.pending = None
                 self._release_qp_owner_locked('reservation_denied')
@@ -112,7 +123,10 @@ class ReplacementExecution(CandidateReplacement):
                              grant=grant, **detail)
                 return
             self.inflight = p['request_id']
-            self.log('generation_stable_seed_ready', request_id=p['request_id'], **detail)
+            if not self.dedicated_tick or not p.get('seed_ready_logged'):
+                self.log('generation_stable_seed_ready', request_id=p['request_id'], **detail)
+                if self.dedicated_tick:
+                    p['seed_ready_logged'] = True
             work = p, grant
         # Joint/tracker/owner callbacks and schedule publication remain runnable.
         try:
@@ -120,7 +134,8 @@ class ReplacementExecution(CandidateReplacement):
         finally:
             with self.lock:
                 self.inflight = None
-                self._process_waiting_qp_trigger(); self._process_waiting_blocker()
+                if not self.dedicated_tick:
+                    self._process_waiting_qp_trigger(); self._process_waiting_blocker()
 
     def _finish_generation(self, p, grant, reason, detail, new_token='none'):
         with self.lock:
@@ -134,16 +149,21 @@ class ReplacementExecution(CandidateReplacement):
     def _generate(self, p, grant):
         n = self.node
         reason, new_token, detail = 'context_changed', 'none', {}
+        finish_here = True
         started = time.monotonic()
         try:
-            with n._schedule_publish_lock, n._obligation_lock:
-                if not self._current(p):
+            with self.publication_access(try_only=True) as available:
+                if not available:
+                    finish_here = False
                     return
-                points = self._points(p)
-                measured, stamp = getattr(n, '_trace_measured', (None, float('nan')))
-                if measured is None or not 0 <= self.now()-stamp <= .2:
-                    reason = 'stale_measured_state'; return
-                seed = np.asarray(measured, dtype=float).copy()
+                with n._schedule_publish_lock, n._obligation_lock:
+                    if not self._current(p):
+                        return
+                    points = self._points(p)
+                    measured, stamp = getattr(n, '_trace_measured', (None, float('nan')))
+                    if measured is None or not 0 <= self.now()-stamp <= .2:
+                        reason = 'stale_measured_state'; return
+                    seed = np.asarray(measured, dtype=float).copy()
             if seed.shape != (7,) or not np.all(np.isfinite(seed)):
                 reason = 'invalid_measured_state'; return
             if len(points) == 0:
@@ -164,7 +184,11 @@ class ReplacementExecution(CandidateReplacement):
             if preferred:
                 override.update(preferred_sensor_ids=preferred, ee_sensor_priority_first=True,
                                 preference_reason='repeated_exact_vbc_high_witness')
-            with n._progressive_shared_lock:
+            if not n._progressive_shared_lock.acquire(blocking=not self.dedicated_tick):
+                self.tick_skip_reason = 'model_lock'
+                finish_here = False
+                return
+            try:
                 if self._expired(grant):
                     reason = 'generation_expired'; return
                 n._seed_override, n._candidate_replacement_override = seed, override
@@ -176,6 +200,8 @@ class ReplacementExecution(CandidateReplacement):
                     compute_end = time.monotonic()
                 finally:
                     n._seed_override = n._candidate_replacement_override = None
+            finally:
+                n._progressive_shared_lock.release()
             hybrid = result.get('per_sensor_hybrid', {})
             detail = dict(hybrid=hybrid, points=points.tolist(), full_points=p['points'].tolist(),
                 measured_seed=seed.tolist(), measured_seed_stamp=stamp,
@@ -184,7 +210,29 @@ class ReplacementExecution(CandidateReplacement):
             # A timed-out result is neither a geometric rejection nor a tried head.
             if self._expired(grant, compute_start):
                 reason = 'generation_expired'; return
-            # Match offer()/publication lock order; never schedule-lock -> owner-lock.
+            application = (result, hybrid, points, seed, override, compute_start, detail)
+            with self.publication_access(try_only=True) as available:
+                if not available:
+                    # The timer owns generation. ROS callbacks can consume neither this
+                    # grant nor its solution. Revalidate on the next acquired tick.
+                    with self.lock:
+                        p['application'] = application
+                    finish_here = False
+                    return
+                finish_here = False
+                self._apply_generated(p, grant, *application)
+        except Exception as exc:
+            reason = 'generation_error'; detail['error'] = str(exc)
+        finally:
+            if finish_here:
+                self._finish_generation(p, grant, reason, detail, new_token)
+
+    def _apply_generated(self, p, grant, result, hybrid, points, seed, override, compute_start, detail):
+        n = self.node
+        reason, new_token = 'context_changed', 'none'
+        try:
+            if self._expired(grant, compute_start):
+                reason = 'generation_expired'; return
             with self.lock, n._schedule_publish_lock:
                 with n._obligation_lock:
                     if not self._current(p):

@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -197,10 +198,33 @@ class StableGenerationSeed:
         return True, dict(detail, reason='stable_seed_ready')
 
 
+class GenerationOverride:
+    """Keep simultaneous R1 and replacement model calls on their own seeds."""
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, node, owner=None):
+        if node is None:
+            return self
+        state = getattr(node, '_replacement_model_context', None)
+        return (node.__dict__.get(self.name) if state is None
+                else getattr(state, self.name, None))
+
+    def __set__(self, node, value):
+        state = getattr(node, '_replacement_model_context', None)
+        if state is None:
+            node.__dict__[self.name] = value
+        else:
+            setattr(state, self.name, value)
+
+
 class CandidateReplacement:
     def __init__(self, node, now, send, log):
         self.node, self.now, self.send, self.log = node, now, send, log
         self.lock = threading.RLock()
+        self.dedicated_tick = bool(getattr(node, '_replacement_dedicated_tick', False))
+        self.tick_skip_reason = 'none'
         self.pending = None
         self.waiting_blocker = None
         # One planner-authenticated QP trigger may arrive before the denial
@@ -227,6 +251,60 @@ class CandidateReplacement:
         # New blockers remain live, but cannot invalidate the in-flight sensor
         # experiment by changing the stack top before it is evaluated.
         self.qp_owner_lock = None
+
+    @contextmanager
+    def publication_access(self, try_only=False):
+        """Acquire publication, obligation and then owner before entering legacy helpers.
+
+        The original single-loop policy keeps its existing per-operation locking.
+        In dedicated mode all three are recursive for the short atomic sections.
+        The timer never waits to enter one; an unconsumed grant is retried.
+        """
+        if not self.dedicated_tick:
+            yield True
+            return
+        locks = ((self.node._schedule_publish_lock, 'publication_lock'),
+                 (self.node._obligation_lock, 'obligation_lock'), (self.lock, 'replacement_lock'))
+        with ExitStack() as held:
+            for lock, name in locks:
+                if not lock.acquire(blocking=not try_only):
+                    self.tick_skip_reason = name
+                    held.close()
+                    yield False
+                    return
+                held.callback(lock.release)
+            yield True
+
+    def idle_tick(self):
+        if not self.dedicated_tick:
+            return False
+        self.tick_skip_reason = 'none'
+        if not self.lock.acquire(blocking=False):
+            self.tick_skip_reason = 'replacement_lock'
+            return True
+        try:
+            return not (self.pending or self.waiting_qp_trigger or self.waiting_blocker
+                        or self.qp_owner_lock)
+        finally:
+            self.lock.release()
+
+    @contextmanager
+    def owner_step(self):
+        with self.publication_access(try_only=True) as available:
+            if not available:
+                yield False
+                return
+            with self.lock:
+                yield True
+
+    def record_grant_processing(self, p, grant):
+        if (self.dedicated_tick and grant['granted'] == '1' and 'grant_received_wall' in p
+                and 'first_grant_process_wall' not in p):
+            now = time.monotonic()
+            p['first_grant_process_wall'] = now
+            self.log('grant_first_processed', request_id=p['request_id'],
+                     grant_received_wall=p['grant_received_wall'],
+                     processing_delay_wall_s=now-p['grant_received_wall'])
 
     @staticmethod
     def _trigger_identity(event):
@@ -424,7 +502,7 @@ class CandidateReplacement:
     def offer(self, event):
         """Called only after exact ownership identified a live ancestor cycle."""
         n = self.node
-        with self.lock:
+        with self.publication_access(), self.lock:
             if self.pending is not None or self.waiting_qp_trigger is not None:
                 return
             with n._schedule_publish_lock, n._obligation_lock:
@@ -517,7 +595,7 @@ class CandidateReplacement:
             reject('malformed_trigger')
             return
         n = self.node
-        with self.lock:
+        with self.publication_access(), self.lock:
             identity = self._trigger_identity(event)
             self._prune_triggers_locked()
             self._expire_waiting_trigger_locked()
@@ -816,7 +894,11 @@ class CandidateReplacement:
             self.offer_final_vbc(waiting['text'], _deferred=waiting)
 
     def process(self):
-        with self.lock:
+        if self.idle_tick():
+            return
+        with self.owner_step() as available:
+            if not available:
+                return
             try:
                 self._process_pending()
             finally:
@@ -851,6 +933,7 @@ class CandidateReplacement:
                         self._release_qp_owner_locked('reservation_timeout')
                 return
             grant = p.get('generation_grant', self.grant)
+            self.record_grant_processing(p, grant)
             self.grant = None
             if grant['granted'] != '1':
                 self.pending = None
