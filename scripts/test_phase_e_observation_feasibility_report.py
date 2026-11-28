@@ -2,9 +2,13 @@
 """Validate frozen O1 receipt identity, independent endpoints and finite negative claims."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+
+import numpy as np
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
@@ -14,6 +18,8 @@ from report_observation_feasibility import (
     native_proofs,
     reconstruct_curves,
 )
+from audit_observation_endpoints import candidates, curve_key, endpoints
+from report_endpoint_audits import verify_curve
 
 
 def make_step(stamp, q0, q1, blocked=False):
@@ -40,6 +46,42 @@ def make_step(stamp, q0, q1, blocked=False):
 
 
 class FrozenRouteProofs(unittest.TestCase):
+    def test_full_view_catalog_requires_clear_sight_and_preserves_duplicate_heads(self):
+        p = dict(pose_id=1, q_rad=[0.0]*7, fast_body_filter=True,
+                 clear_positive_heads=[2], margins_m=[-0.1,-0.1,0.02,0.01])
+        duplicate = dict(p, pose_id=2, clear_positive_heads=[3])
+        visible = endpoints(dict(representatives=[p, duplicate, dict(p, fast_body_filter=False),
+                                                   dict(p, clear_positive_heads=[])]))
+        self.assertEqual([(r["pose_ids"], r["heads"]) for r in visible], [([1,2],[2,3])])
+
+    def test_projected_solution_needs_connector_to_requested_joint_pose(self):
+        target, projected = [0.2]*7, [-0.6]*7
+        route = dict(returned_route=True, q_target=target,
+                     search=dict(route=dict(terminal=projected, waypoints=[projected])))
+        paths = dict(candidates(dict(q=target), dict(routes=[route]), []))
+        self.assertEqual(paths["roadmap_then_exact_0"], [projected, target])
+        self.assertTrue(all(v[-1]==target for v in paths.values()))
+
+    def test_curve_receipt_binds_raw_numbers_map_and_both_native_stamps(self):
+        q=np.zeros((2,7))
+        curve=(np.array([0,.10]),q,q,q)
+        key=curve_key(curve)
+        proof=dict(passed=True, final_gcdf_pass=True, wrist_occupied_cells=[], pairs=12,
+                   q0=q[0].tolist(), q1=q[1].tolist(), stamp=123,
+                   vbc=dict(stamp=123, sequence=1, session="frozen-d3",success=True,violation=False,n=0))
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); (root/"receipts").mkdir()
+            file=root/"receipts"/(key+".json")
+            def write():
+                file.write_text(json.dumps(dict(curve_sha256=key,scope=dict(map_sha256="m"),result=proof)))
+            write()
+            self.assertTrue(verify_curve(root,curve,key,"m")["passed"])
+            with self.assertRaises(ValueError): verify_curve(root,curve,key,"different")
+            with self.assertRaises(ValueError): verify_curve(root,(curve[0]*2,q,q,q),key,"m")
+            proof["vbc"]["stamp"]=122
+            write()
+            with self.assertRaises(ValueError): verify_curve(root,curve,key,"m")
+
     def setUp(self):
         self.a = [0.0] * 7
         self.b = [0.03] + [0.0] * 6
