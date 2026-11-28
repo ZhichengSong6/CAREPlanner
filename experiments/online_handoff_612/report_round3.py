@@ -574,6 +574,7 @@ def collect(current, previous):
                     tracker_ros_s=x["tracker_ros_s"],
                     tracker_execution_ns=x["execution_stamp_ns"],
                     match=x["basis"],
+                    receiver_minus_tracker_ros_s=x.get("receiver_minus_tracker_ros_s"),
                     planner_seq=a.get("receipt_seq"),
                     planner_ros_s=a.get("ros_s"),
                     disposition=a.get("disposition"),

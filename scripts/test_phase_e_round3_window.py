@@ -130,6 +130,15 @@ class RoundThreeWindowTest(unittest.TestCase):
             )
             self.assertEqual(paired[0]["basis"], "execution_stamp")
 
+    def test_cross_node_clock_skew_requires_both_request_and_execution_identity(self):
+        request = dict(req=27, req_ros_s=31.017, out_exec_ns=30926000000)
+        same = dict(receipt_seq="27", ros_s=31.009, execution_stamp_ns="30926000000")
+        match = unique_receipts([request], [same])[0]
+        self.assertEqual(match["basis"], "execution_stamp_and_ordinal")
+        self.assertAlmostEqual(match["receiver_minus_tracker_ros_s"], -0.008)
+        for different in (dict(same, receipt_seq="26"), dict(same, execution_stamp_ns="9")):
+            self.assertIsNone(unique_receipts([request], [different])[0]["native"])
+
     def test_unused_credit_budget_cannot_supply_an_empirical_success_rate(self):
         from report_round3 import release
 

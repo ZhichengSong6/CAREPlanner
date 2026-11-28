@@ -165,6 +165,19 @@ def unique_receipts(requests, receipts):
         ]
         seq = [r for r in candidates if int(r["receipt_seq"]) == req["req"]]
         chosen = same[0] if len(same) == 1 else seq[0] if len(seq) == 1 else None
+        basis = ("execution_stamp" if chosen in same else "ordinal") if chosen else None
+        if chosen is None and req["out_exec_ns"] > 0:
+            # These are different ROS processes. The receiver's last /clock can
+            # precede the publisher's even after the Bool has genuinely arrived.
+            # Only recover that pair when both independently logged identities agree.
+            exact = [
+                r for r in receipts if r["receipt_seq"] not in used
+                and int(r["receipt_seq"]) == req["req"]
+                and int(r["execution_stamp_ns"]) == req["out_exec_ns"]
+            ]
+            if len(exact) == 1:
+                chosen = exact[0]
+                basis = "execution_stamp_and_ordinal"
         if chosen:
             used.add(chosen["receipt_seq"])
         result.append(
@@ -173,9 +186,8 @@ def unique_receipts(requests, receipts):
                 tracker_ros_s=ros,
                 execution_stamp_ns=req["out_exec_ns"],
                 native=chosen,
-                basis=("execution_stamp" if chosen in same else "ordinal")
-                if chosen
-                else None,
+                basis=basis,
+                receiver_minus_tracker_ros_s=chosen["ros_s"] - ros if chosen else None,
             )
         )
     return result
