@@ -267,12 +267,15 @@ def main():
     p.add_argument("--poses", type=int, default=48000)
     p.add_argument("--optical", type=int, default=30)
     p.add_argument("--unbound", action="store_true")
+    p.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
     p.add_argument("--limit", type=int, default=30)
     a = p.parse_args()
     torch.set_num_threads(1)
     meta = [json.loads((a.output / (tag + ".json")).read_text()) for tag in a.tags]
+    rt = offline_runtime(meta[0])
+    rt.device = torch.device(a.device)
     solver = ViewpointSearch(
-        offline_runtime(meta[0]),
+        rt,
         a.root / STUDY / "612_round5/e1/tracking_envelope.json",
         original_unknown_m=0.00075,
     )
