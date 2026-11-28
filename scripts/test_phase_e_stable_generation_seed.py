@@ -2,6 +2,7 @@
 """Generation scheduling, bounded waiting and unchanged application guards."""
 import sys
 import unittest
+import json
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
@@ -57,7 +58,10 @@ class StableSeedTests(unittest.TestCase):
     def test_raw_production_tracker_prefix_is_parsed(self):
         import csv
         p=Path(__file__).resolve().parents[1]/'outputs/c5_5_vbc_gcdf_regime/phase_e_goal_024_r1_case024_owner_fallback_20261009/run/tracker_summary.csv'
-        with p.open() as f:raw=next(csv.DictReader(f))['field.data']
+        if p.is_file():
+            with p.open() as f:raw=next(csv.DictReader(f))['field.data']
+        else:
+            raw=self.recorded_hold()['raw_inactive_tracker']
         self.assertTrue(raw.startswith('TRACKER active=0 '))
         g=StableGenerationSeed();now=self.samples(g);g.observe_tracker(raw,now)
         self.assertTrue(g.ready(now,1.)[0])
@@ -75,22 +79,33 @@ class StableSeedTests(unittest.TestCase):
     def test_recorded_v2_safety_hold_settles_before_original_deadline(self):
         import csv
         p=Path(__file__).resolve().parents[1]/'outputs/c5_5_vbc_gcdf_regime/phase_e_goal_024_r1_case024_stable_seed_20261009_v2/run'
-        timeline=[]
-        for name,kind in [('joint_states',0),('tracker_summary',1)]:
-            with (p/(name+'.csv')).open() as f:
-                for r in csv.DictReader(f):
-                    t=int(r['%time'])/1e9
-                    if 16.5<=t<=18.615:timeline.append((t,kind,r))
+        timeline=[];granted=16.615
+        if all((p/(name+'.csv')).is_file() for name in ['joint_states','tracker_summary']):
+            for name,kind in [('joint_states',0),('tracker_summary',1)]:
+                with (p/(name+'.csv')).open() as f:
+                    for r in csv.DictReader(f):
+                        t=int(r['%time'])/1e9
+                        if 16.5<=t<=18.615:
+                            timeline.append((t,kind,int(r['field.header.stamp'])/1e9 if kind==0 else t,
+                                       [float(r['field.position'+str(j)]) for j in range(7)] if kind==0 else r['field.data']))
+        else:
+            recorded=self.recorded_hold()
+            granted=recorded['granted_ns']/1e9
+            timeline=[(t/1e9,k,s/1e9,arg) for t,k,s,arg in recorded['events']]
         g=StableGenerationSeed();first=None
-        for t,kind,r in sorted(timeline,key=lambda row:row[:2]):
-            if kind==0:g.observe_measured([float(r['field.position'+str(j)]) for j in range(7)],int(r['field.header.stamp'])/1e9)
-            else:g.observe_tracker(r['field.data'],t)
-            ready,detail=g.ready(t,16.615)
+        for t,kind,stamp,arg in sorted(timeline,key=lambda row:row[:2]):
+            if kind==0:g.observe_measured(arg,stamp)
+            else:g.observe_tracker(arg,t)
+            ready,detail=g.ready(t,granted)
             if ready:first=(t,detail);break
         self.assertIsNotNone(first)
-        self.assertLess(first[0],18.615)
+        self.assertLess(first[0],granted+2.)
         self.assertTrue(first[1]['tracker']['active'])
         self.assertEqual(first[1]['tracker']['source'],'external_vbc_hold')
+
+    @staticmethod
+    def recorded_hold():
+        return json.loads((Path(__file__).parent/'fixtures/handoff_regression/stable.json').read_text())
 
     def fixture(self):
         h=RuntimeReplacementTests();data=h.fixture()

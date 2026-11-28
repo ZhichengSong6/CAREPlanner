@@ -19,24 +19,38 @@ from test_phase_e_observation_dependency import obligation
 
 INPUT=ROOT/'outputs/phase_e_r1_o1_o6_offline/20260921_cpu'
 SEGMENT=ROOT/'outputs/phase_e_r1_segment_offline/20260921_effective_prefix/report.json'
-EVIDENCE=json.loads((INPUT/'snapshots.json').read_text())
-DIAGNOSTIC=json.loads((INPUT/'diagnostic.json').read_text())
-SNAP=next(s for s in EVIDENCE['snapshots'] if s['query_stamp_ns']==22635000000)
-REAL=next(r for r in DIAGNOSTIC['candidates'] if r['snapshot']==SNAP['label'] and
-          r['obligation']==6 and r['model']=='R1' and r['sensor']==7)
-SHA=next(g for g in DIAGNOSTIC['groups'] if g['snapshot']==SNAP['label'] and g['obligation']==6)['models']['R1']['checkpoint']['checkpoint_sha256']
+SOURCES=[INPUT/'snapshots.json',INPUT/'diagnostic.json',SEGMENT]
+if all(p.is_file() for p in SOURCES):
+    EVIDENCE=json.loads(SOURCES[0].read_text())
+    DIAGNOSTIC=json.loads(SOURCES[1].read_text())
+    SNAP=next(s for s in EVIDENCE['snapshots'] if s['query_stamp_ns']==22635000000)
+    REAL=next(r for r in DIAGNOSTIC['candidates'] if r['snapshot']==SNAP['label'] and
+              r['obligation']==6 and r['model']=='R1' and r['sensor']==7)
+    SHA=next(g for g in DIAGNOSTIC['groups'] if g['snapshot']==SNAP['label'] and g['obligation']==6)['models']['R1']['checkpoint']['checkpoint_sha256']
+    SEGMENT_DATA=json.loads(SEGMENT.read_text())
+    INPUT_SCOPE='exp74 22.635s O1/O6 identity, R1/S7 endpoint, prior local segment evidence'
+else:
+    SOURCES=[Path(__file__).parent/'fixtures/handoff_regression/replacement.json']
+    EVIDENCE=json.loads(SOURCES[0].read_text())
+    SNAP=EVIDENCE['snapshot']
+    REAL=EVIDENCE
+    SHA=EVIDENCE['checkpoint_sha256']
+    SEGMENT_DATA=EVIDENCE['segment']
+    INPUT_SCOPE=EVIDENCE['equivalents']
 
 
 class ReplacementTests(unittest.TestCase):
     def setUp(self):
         self.fixture=PublishChainTests()
-        n,_,clock=self.fixture.node();self.node=n;self.clock=clock;clock.now=22.635
+        n,_,clock=self.fixture.node();self.node=n;self.clock=clock;clock.now=SNAP['query_stamp_ns']/1e9
         n._obligations=[]
         for oid in [1,6]:
             trace=EVIDENCE['traces'][str(oid)]
             ob=obligation(oid)
             ob.update(points=np.array(trace['active_set_points_xyz']),q_vis=np.array(trace['q_vis']),
                 q_zero=np.array(trace['q_zero']),generation_event_id=trace['generation_event_id'])
+            for key in ('q_vis_joint_mask','per_sensor_selected_sensor_id'):
+                if key in trace:ob[key]=trace[key]
             ob['keys']=tuple(n._cell_key(p) for p in ob['points'])
             n._obligations.append(ob)
             self.assertEqual(observation_token(ob),trace['observation_token'])
@@ -44,11 +58,12 @@ class ReplacementTests(unittest.TestCase):
         n._dependency_pins={ob['id']:dict(region=region_key(ob['points']),q_vis=ob['q_vis'].copy()) for ob in n._obligations}
         n._latest_measured_q=np.array(SNAP['measured_q'])
         child=n._obligations[1]
-        self.context=Context(2,22635000000,SNAP['map_stamp_ns'],6,1,observation_token(child),
+        self.context=Context(2,SNAP['query_stamp_ns'],SNAP['map_stamp_ns'],6,1,observation_token(child),
                              region_key(child['points']),tuple(SNAP['measured_q']))
         n._trace_published_target=dict(observation_token=self.context.token,q_vis=child['q_vis'].copy())
         n.seen_threshold=.5
-        n.confidence_client=lambda req:NS(confidence=[float(p.x<0 and 6 in n.seen_ids) for p in req.points],
+        child_points={tuple(p) for p in child['points']}
+        n.confidence_client=lambda req:NS(confidence=[float((p.x,p.y,p.z) in child_points and 6 in n.seen_ids) for p in req.points],
                                          inside_map=bytes([1]*len(req.points)),current_visibility=[0.]*len(req.points))
         self.parent=n._dependency_pins[1]['q_vis'].copy()
         self.ledger=Ledger(attempts=1,segments=0)  # inherited exp74 stage, not a fresh allowance
@@ -85,8 +100,7 @@ class ReplacementTests(unittest.TestCase):
         np.testing.assert_array_equal(self.node._trace_published_target['q_vis'],self.candidate['q_vis'])
 
     def test_real_partial_diagnostics_never_claim_execution_or_seen(self):
-        segment=json.loads(SEGMENT.read_text())
-        row=next(r for r in segment['experiments'] if r['label']=='S7_first_0.03')
+        row=next(r for r in SEGMENT_DATA['experiments'] if r['label']=='S7_first_0.03')
         self.assertFalse(row['prefix_brake_hold']['execution_authorized'])
         self.assertEqual(row['prefix_brake_hold']['complete_map_gcdf_vbc'],'NOT_RUN')
         self.apply();self.policy.outcome('partial_offline_check')
@@ -230,12 +244,12 @@ def main():
     text=stream.getvalue();print(text)
     (args.output_dir/'tests.txt').write_text(text)
     assert hashes=={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in protected}
-    evidence_sources=[INPUT/'snapshots.json',INPUT/'diagnostic.json',SEGMENT,Path(__file__),ROOT/'scripts/phase_e_candidate_replacement_spec.py']
+    evidence_sources=[*SOURCES,Path(__file__),ROOT/'scripts/phase_e_candidate_replacement_spec.py']
     report=dict(status='PASS' if result.wasSuccessful() else 'FAIL',tests=result.testsRun,
         failures=len(result.failures),errors=len(result.errors),qualification='OFFLINE_STATE_MACHINE_SPEC_ONLY',
         production_code_unchanged=True,model_weights_unchanged=True,source_sha256=hashes,
         fixture_sha256={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in evidence_sources},
-        actual_data='exp74 22.635s O1/O6 identity, R1/S7 endpoint, prior local segment evidence',
+        actual_data=INPUT_SCOPE,
         synthetic_events=['seen confidence responses','safe/unsafe/timeout/abort events','token/map changes and temporary preemption'],
         not_run=['production policy integration','full safety gate certification','ROS/Gazebo','actual seen/parent resume'])
     with (args.output_dir/'report.json').open('x') as f:json.dump(report,f,indent=2)
