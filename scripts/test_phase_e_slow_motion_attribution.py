@@ -2,6 +2,7 @@
 """Exercise mutually exclusive static classes, sampled timing and exact QP identities."""
 
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 import numpy as np
@@ -9,12 +10,20 @@ import numpy as np
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from slow_motion_attribution import classify, observed_references, sample
+from slow_motion_attribution import classify, observed_references, run_scene, sample
 from slow_motion_solves import hypotheses, raw_pairs
 from run_baseline import round3_switches
 
 
 class SlowMotionTest(unittest.TestCase):
+    def test_directed_run_reads_the_recorded_scene(self):
+        with TemporaryDirectory() as scratch:
+            case = Path(scratch)
+            runs = case / "baseline/runs"
+            runs.mkdir(parents=True)
+            (runs / "target1.json").write_text('{"configuration":"baseline"}')
+            self.assertEqual(run_scene(case, "target1"), "empty")
+
     def test_joint_threshold_and_controller_source(self):
         labels = classify(
             np.array([0.0, 0.01, 0.01, 0.0101, 0.0, 0.0, 0.0]),

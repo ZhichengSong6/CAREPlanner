@@ -41,6 +41,7 @@ def rows(archive, name):
 
 def archive_case(root, tag):
     for folder in (
+        root / STUDY / "612_round4/d4/window_inputs" / tag,
         root / STUDY / "612_round4/d2/window_inputs" / tag,
         root / STUDY / "612_round3/window_inputs" / tag,
         root / STUDY / "612_round2/window_inputs" / tag,
@@ -55,6 +56,11 @@ def archive_case(root, tag):
                 run / "outputs/cdf_model_ab" / (tag + "_observation.jsonl"),
             )
     raise FileNotFoundError("Missing original archive " + tag)
+
+
+def run_scene(case, tag):
+    record = read(case / "baseline/runs" / (tag + ".json"))
+    return {"baseline": "empty", "height_clutter": "clutter"}[record["configuration"]]
 
 
 def as_number(v):
@@ -346,7 +352,7 @@ def analyze(root, out, tag, prior=None):
             capture_native(case, tag, native)
     main.update(
         tag=tag,
-        scene="empty" if "empty" in tag else "clutter",
+        scene=run_scene(case, tag),
         window_wall_s=duration,
         historical_M2_s=prior,
         delta_original_M2_s=main["M2_s"] - prior if prior is not None else None,
