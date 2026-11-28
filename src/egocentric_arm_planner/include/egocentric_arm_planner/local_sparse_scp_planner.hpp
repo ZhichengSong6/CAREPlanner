@@ -28,6 +28,7 @@
 #include "egocentric_arm_planner/vbc_failure_direction_memory.hpp"
 #include "egocentric_arm_planner/safe_frontier_recovery.hpp"
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
+#include "egocentric_arm_planner/plan_block_timing.hpp"
 #include "egocentric_arm_planner/execution_response_monitor.hpp"
 #include "egocentric_arm_planner/repair_candidate_failure.hpp"
 #include "egocentric_arm_planner/repair_conflict_reseed.hpp"
@@ -593,6 +594,12 @@ private:
 
   // Smooth handoff requests are advisory and mode-aware. PROBE remains owned
   // by the verified single-flight state machine.
+  bool handoff_timing_enabled_ = false;
+  PlanBlockTiming plan_block_timing_;
+  unsigned long long smooth_busy_running_ = 0, smooth_busy_queued_ = 0;
+  void recordPlanBlockLocked(const char* reason);
+  void refreshPlanBlockLocked();
+  void recordStartFailure(const char* reason) const;
   unsigned long long smooth_handoff_replan_count_ = 0;
   unsigned long long smooth_handoff_replan_suppressed_probe_count_ = 0;
   unsigned long long smooth_handoff_replan_suppressed_busy_count_ = 0;

@@ -4,6 +4,21 @@ import math
 from recovery_motion import residual_motion_bound
 
 
+def certified_segment_times(points, diagnostics, view):
+    """Relative motion and brake boundaries for the curve that was actually approved."""
+    end = points[-1].time_from_start.to_sec()
+    key = "cycle_recovery_prefix_s" if view == "repair_prefix_brake_hold" else "task_execution_prefix_s"
+    if view.startswith("probe"):
+        key = "probe_effective_prefix_s"
+    prefix = diagnostics.get(key)
+    ramp = diagnostics.get("brake_duration_s")
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in (prefix, ramp)):
+        return math.nan, math.nan, end
+    if prefix <= 0. or ramp < 0. or prefix + ramp > end + 1e-6:
+        return math.nan, math.nan, end
+    return prefix, min(end, prefix + ramp), end
+
+
 def terminal_hold_start(points):
     """Recognize a real, constant-position, zero-velocity terminal interval."""
     if len(points) < 2:

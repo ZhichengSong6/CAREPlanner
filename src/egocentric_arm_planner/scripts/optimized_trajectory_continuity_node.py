@@ -54,7 +54,7 @@ from occupied_clearance import occupied_violations
 from candidate_admission import payload_sha256, WallWorker
 from initial_shell_recovery import context as shell_context, commit_check as shell_commit_check
 from recovery_motion import ramp_step, interpolate_motion, has_nodal_motion
-from handoff_schedule import terminal_hold_start, state_variation_ready, predict_held_motion
+from handoff_schedule import terminal_hold_start, state_variation_ready, predict_held_motion, certified_segment_times
 from task_continuation import next_task_prefix
 from candidate_discovery import CandidateDiscovery
 from repair_prefix_contract import parse as parse_prefix_contract, make as make_prefix_contract, construction as prefix_construction
@@ -451,6 +451,7 @@ class OptimizedTrajectoryContinuityNode:
         self._exact_vbc_stamp_miss_count = 0
         self._verification_outcome_count = 0
         self._commit_count = 0
+        self._handoff_timing_enabled = os.environ.get("CARE_HANDOFF_TIMING") == "true"
         self._committed_publish_count = 0
         self._continuation_count = 0
         self._execution_audit_publish_count = 0
@@ -2490,7 +2491,7 @@ class OptimizedTrajectoryContinuityNode:
                 msg.header.stamp.to_nsec(), int(execution_stamp_ns)))))
         self.execution_audit_pub.publish(msg)
 
-    def _publish_committed(self, msg, source, age_s):
+    def _publish_committed(self, msg, source, age_s, timing=None):
         if msg is None or not msg.points:
             return
         with self._state_guard('_publish_committed'):
@@ -2498,6 +2499,11 @@ class OptimizedTrajectoryContinuityNode:
                     msg.header.stamp.to_nsec() <= self._replacement_raw_floor_ns):
                 return
             self.committed_pub.publish(msg)
+            if timing is not None:
+                prefix, brake_end, duration = timing
+                rospy.loginfo("[EXECUTION_SEGMENT] execution_stamp_ns=%d task_execution_prefix_s=%.6f "
+                              "brake_start_s=%.6f brake_end_s=%.6f segment_end_s=%.6f",
+                              msg.header.stamp.to_nsec(), prefix, prefix, brake_end, duration)
             if self.execution_audit_enabled:
                 self._publish_execution_audit(
                     copy.deepcopy(msg), msg.header.stamp.to_nsec())
@@ -3245,6 +3251,7 @@ class OptimizedTrajectoryContinuityNode:
                 self._publish_verification(refresh)
                 return
         committed_to_publish = None
+        commit_timing = None
         event_to_publish = None
         verification_to_publish = None
         gcdf_to_publish = None
@@ -3520,6 +3527,8 @@ class OptimizedTrajectoryContinuityNode:
                                 self._last_source = (
                                     "candidate_verified_safe_committed")
                                 committed_to_publish = copy.deepcopy(committed)
+                                if getattr(self, "_handoff_timing_enabled", False):
+                                    commit_timing = certified_segment_times(committed.points, diag, view)
                                 event_to_publish = self._make_verification_event(
                                     seq, "safe", True, verification_age, view,
                                     execution_stamp_ns=execution_stamp_ns,
@@ -3542,8 +3551,11 @@ class OptimizedTrajectoryContinuityNode:
                     self._publish_summary_locked()
 
             if committed_to_publish is not None:
-                self._publish_committed(
-                    committed_to_publish, "candidate_verified_safe_committed", 0.0)
+                if commit_timing is None:
+                    self._publish_committed(committed_to_publish, "candidate_verified_safe_committed", 0.0)
+                else:
+                    self._publish_committed(committed_to_publish, "candidate_verified_safe_committed", 0.0,
+                                            timing=commit_timing)
         if event_to_publish is not None:
             self.verification_event_pub.publish(event_to_publish)
         if verification_to_publish is not None:

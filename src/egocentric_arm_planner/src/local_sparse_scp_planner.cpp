@@ -348,6 +348,10 @@ bool failureMemoryEvidence(const std::string& text, std::uint64_t* stamp,
 
 LocalSparseSCPPlanner::~LocalSparseSCPPlanner() {
   stopWorker();
+  if (handoff_timing_enabled_) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    recordPlanBlockLocked("");
+  }
 }
 
 bool LocalSparseSCPPlanner::initialize(
@@ -760,6 +764,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
       rolling_visibility_guidance_enabled_, guidance_mode && std::string(guidance_mode)!="off");
   pnh_.param<bool>("local_planner/candidate_replacement_enabled",
                    candidate_replacement_enabled_, false);
+  const char* timing = std::getenv("CARE_HANDOFF_TIMING");
+  handoff_timing_enabled_ = timing && std::string(timing) == "true";
   const char* replacement_v2=std::getenv("CARE_REPLACEMENT_EXECUTION_V2");
   candidate_replacement_execution_v2_=replacement_v2 && std::string(replacement_v2)=="true";
   const char* task_first=std::getenv("CARE_TASK_FIRST_RESEARCH");
@@ -1631,6 +1637,13 @@ void LocalSparseSCPPlanner::smoothReplanRequestCallback(
   }
   if (plan_running_ || plan_requested_) {
     ++smooth_handoff_replan_suppressed_busy_count_;
+    if (handoff_timing_enabled_) {
+      if (plan_running_) ++smooth_busy_running_;
+      else ++smooth_busy_queued_;
+      ROS_INFO_STREAM("[SMOOTH_BUSY] running=" << plan_running_ << " queued=" << plan_requested_
+          << " plan_seq=" << plan_sequence_ << " trigger=" << plan_request_reason_
+          << " execution_stamp_ns=" << latest_execution_stamp_ns_ << " mode_epoch=" << mode_epoch_);
+    }
     return;
   }
 
@@ -2550,6 +2563,47 @@ void LocalSparseSCPPlanner::checkKnownGroundHoldLocked() {
         <<" minimum_m="<<minimum<<" wakeups="<<known_ground_hold_.wakeups<<" requested="<<plan_requested_);
 }
 
+void LocalSparseSCPPlanner::recordPlanBlockLocked(const char* reason) {
+  if (!handoff_timing_enabled_) return;
+  plan_block_timing_.transition(reason, plan_requested_, mode_epoch_, ros::WallTime::now().toSec(),
+      ros::SteadyTime::now().toSec(), [](const PlanBlockInterval& previous, double end, double duration) {
+        ROS_INFO_STREAM("[PLAN_BLOCKED] reason=" << previous.reason << std::fixed << std::setprecision(6)
+            << " wall_s_start=" << previous.wall_start << " wall_s_end=" << end
+            << " duration_s=" << duration << " mode_epoch=" << previous.epoch
+            << " requested=" << previous.requested);
+      });
+}
+
+void LocalSparseSCPPlanner::refreshPlanBlockLocked() {
+  if (!handoff_timing_enabled_) return;
+  const auto& previous = plan_block_timing_.current();
+  if (!plan_requested_ && previous.reason.empty()) return;
+  const char* reason = "";
+  if (candidate_replacement_pending_) reason = "replacement_pending";
+  else if (candidate_replacement_trigger_pending_) reason = "replacement_trigger_pending";
+  else if (!state_evidence_retry_pending_.empty()) reason = "state_evidence_retry_pending";
+  else if (execution_response_monitor_.blocked) reason = "execution_response_blocked";
+  else if (repair_mode_ && final_vbc_no_progress_.progress.blocked()) reason = "final_vbc_no_progress_blocked";
+  else if (repair_mode_ && repair_no_progress_.blocked()) reason = "repair_no_progress_blocked";
+  else if (repair_mode_ && !probe_mode_ && safe_frontier_recovery_enabled_ && safe_frontier_recovery_.blocked())
+    reason = "safe_frontier_blocked";
+  else if (plan_running_) reason = "running_plan";
+  else if (!last_plan_finish_time_.isZero() &&
+           (ros::Time::now() - last_plan_finish_time_).toSec() < min_replan_interval_s_)
+    reason = "min_replan_interval";
+  else if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_ &&
+           !prefixSelectionCompatible(latest_prefix_selection_)) reason = "prefix_selection_incompatible";
+  else if (!has_joint_state_ || !has_reference_) reason = "missing_joint_state_or_reference";
+  // A refused request can outlive the request latch while its actual gate remains active.
+  // Never transfer that interval to an unrelated gate or a new mode epoch without new demand.
+  if (!plan_requested_ && (previous.reason != reason || previous.epoch != mode_epoch_)) reason = "";
+  recordPlanBlockLocked(reason);
+}
+
+void LocalSparseSCPPlanner::recordStartFailure(const char* reason) const {
+  if (handoff_timing_enabled_) ROS_INFO_STREAM("[PLAN_START_FAILED] reason=" << reason);
+}
+
 void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
   bool goal_stop_heartbeat=false;
   bool should_start = false;
@@ -2559,6 +2613,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
   {
     std::unique_lock<std::mutex> lock(mutex_);
     checkKnownGroundHoldLocked();
+    refreshPlanBlockLocked();
     if(terminal_retention_.armed && (terminal_tracker_token_==terminal_retention_.armed || terminal_tracker_completed_) &&
         !retainTerminalLocked())requestPlanLocked("terminal_retention_released");
     goal_stop_heartbeat=repair_goal_stopping_enabled_ && repair_goal_handoff_execution_;
@@ -2568,6 +2623,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
       // Keep the receiver's certified stop while it is executing or holding.
       // Replacement reservations remain recorded; their ordinary timer work
       // must not schedule a competing motion or suppress this heartbeat.
+      if (plan_requested_) recordPlanBlockLocked("terminal_retained");
       lock.unlock();publishSummary("goal_stop_heartbeat");return;
     }
     if(!state_evidence_retry_pending_.empty() && ros::WallTime::now()>=state_evidence_retry_deadline_) {
@@ -2583,6 +2639,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           state_residual_retry_audit_,state_residual_retry_failure_) :
           std::string("state_evidence_retry_exhausted_hold");
       state_residual_retry_raw_=0;
+      refreshPlanBlockLocked();
       lock.unlock();publishSummary(event);return;
     }
 
@@ -4125,7 +4182,8 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   // reference/mode/progress changes. Its delayed delivery cannot preempt work.
   qp_retry_token_.clear();
   if (execution_response_monitor_.blocked) {
-    plan_requested_=false; plan_request_reason_="execution_command_no_response_hold"; return;
+    plan_requested_=false; plan_request_reason_="execution_command_no_response_hold";
+    recordPlanBlockLocked("execution_response_blocked"); return;
   }
   selectRepairTargetLocked();
   if(!state_evidence_retry_pending_.empty()) {
@@ -4140,7 +4198,8 @@ void LocalSparseSCPPlanner::requestPlanLocked(
       // Completion/progress callbacks may request work during this one wait.
       // Keep one deferred request; only the matching state window or its
       // original deadline selects the next action.
-      plan_requested_=true;plan_request_reason_="state_evidence_waiting_fresh_state";return;
+      plan_requested_=true;plan_request_reason_="state_evidence_waiting_fresh_state";
+      recordPlanBlockLocked("state_evidence_retry_pending");return;
     }
     if(state_residual_retry_raw_)safe_frontier_recovery_.pending.erase(state_residual_retry_raw_);
     state_residual_retry_raw_=0;state_evidence_retry_pending_.clear();state_evidence_retry_wait_.reset();
@@ -4151,6 +4210,7 @@ void LocalSparseSCPPlanner::requestPlanLocked(
     plan_requested_=false;
     plan_request_reason_=candidate_replacement_trigger_pending_
         ? "repair_candidate_replacement_trigger_wait" : "repair_candidate_replacement_wait";
+    recordPlanBlockLocked(candidate_replacement_trigger_pending_ ? "replacement_trigger_pending" : "replacement_pending");
     return;
   }
   if (safe_frontier_recovery_enabled_ && repair_mode_ && !probe_mode_ &&
@@ -4159,6 +4219,7 @@ void LocalSparseSCPPlanner::requestPlanLocked(
     plan_request_reason_ = candidate_replacement_enabled_ && latest_vbc_obligation_id_ >= 0
         ? "repair_candidate_replacement_exhausted_hold"
         : "repair_safe_stall_reselect_hold";
+    recordPlanBlockLocked("safe_frontier_blocked");
     publishLocalR1HandoffLocked(true);
     return;
   }
@@ -4174,18 +4235,21 @@ void LocalSparseSCPPlanner::requestPlanLocked(
       geometric_restore_scope_!=std::to_string(mode_epoch_)+":"+safe_frontier_recovery_.key) {
     plan_requested_ = false;
     plan_request_reason_ = "repair_failed_candidate_hold";
+    recordPlanBlockLocked("repair_failed_candidate_hold");
     publishLocalR1HandoffLocked(true);
     return;
   }
   if (repair_mode_ && final_vbc_no_progress_.progress.blocked()) {
     plan_requested_ = false;
     plan_request_reason_ = "repair_final_vbc_no_progress_hold";
+    recordPlanBlockLocked("final_vbc_no_progress_blocked");
     publishLocalR1HandoffLocked(true);
     return;
   }
   if (repair_mode_ && repair_no_progress_.blocked()) {
     plan_requested_ = false;
     plan_request_reason_ = "repair_qp_no_progress_hold";
+    recordPlanBlockLocked("repair_no_progress_blocked");
     publishLocalR1HandoffLocked(true);
     return;
   }
@@ -4196,6 +4260,7 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   }
   plan_requested_ = true;
   plan_request_reason_ = reason;
+  refreshPlanBlockLocked();
 }
 
 bool LocalSparseSCPPlanner::startPlan() {
@@ -4219,9 +4284,15 @@ bool LocalSparseSCPPlanner::startPlan() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
         candidate_replacement_pending_ || candidate_replacement_trigger_pending_ ||
-        plan_running_ || !plan_requested_) return false;
+        plan_running_ || !plan_requested_) {
+      refreshPlanBlockLocked();
+      return false;
+    }
     if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
-      if (!prefixSelectionCompatible(latest_prefix_selection_))return false;
+      if (!prefixSelectionCompatible(latest_prefix_selection_)) {
+        recordPlanBlockLocked("prefix_selection_incompatible");
+        return false;
+      }
       start_prefix_selection=latest_prefix_selection_;
     }
     plan_candidate_replacement_refresh_only_ = candidate_replacement_retry_pending_;
@@ -4232,16 +4303,19 @@ bool LocalSparseSCPPlanner::startPlan() {
           latest_joint_state_.header.stamp.isZero() || age < 0. || age > .2) {
         plan_candidate_replacement_refresh_only_ = false;
         plan_requested_ = false;
+        recordStartFailure("replacement_context_or_stale_measurement");
         ROS_WARN("[LocalSparseSCPPlanner] replacement refresh stopped: changed context or stale measured state");
         return false;
       }
     }
     if (repair_mode_ && (repair_no_progress_.blocked() || final_vbc_no_progress_.progress.blocked() ||
         (safe_frontier_recovery_enabled_ && !probe_mode_ && safe_frontier_recovery_.blocked()))) {
+      refreshPlanBlockLocked();
       plan_requested_ = false;
       return false;
     }
     if (!has_joint_state_ || !has_reference_) {
+      recordPlanBlockLocked("missing_joint_state_or_reference");
       ROS_WARN_THROTTLE(
           1.0,
           "[LocalSparseSCPPlanner] waiting for joint state/reference");
@@ -4317,6 +4391,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_mode_epoch_ = start_mode_epoch;
     reason = plan_request_reason_;
 
+    recordPlanBlockLocked("");
     plan_requested_ = false;
     plan_running_ = true;
     waiting_for_cdf_ = false;
@@ -4366,6 +4441,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     std_msgs::Bool bootstrap_msg;
     bootstrap_msg.data = true;
     force_vbc_bootstrap_pub_.publish(bootstrap_msg);
+    recordStartFailure("waiting_visibility_obligation");
     publishSummary("waiting_visibility_obligation");
     ROS_INFO_THROTTLE(
         0.5,
@@ -4382,6 +4458,7 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   Eigen::VectorXd q_current;
   if (!extractMeasuredQ(joint_state, q_current)) {
+    recordStartFailure("joint_state_decode_failed");
     abortPlan("joint_state_decode_failed");
     return false;
   }
@@ -4397,6 +4474,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       const auto index = std::distance(joint_state.name.begin(), it);
       if (it == joint_state.name.end() || index >= static_cast<long>(joint_state.velocity.size()) ||
           !std::isfinite(joint_state.velocity[index])) {
+        recordStartFailure("normal_measured_velocity_missing");
         abortPlan("normal_measured_velocity_missing");
         return false;
       }
@@ -4410,6 +4488,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   if (rolling_task && !repair && !reference.points.empty()) {
     std::vector<int> goal_mapping;
     if (!buildTrajectoryMapping(reference, goal_mapping)) {
+      recordStartFailure("rolling_task_goal_mapping_failed");
       abortPlan("rolling_task_goal_mapping_failed"); return false;
     }
     Eigen::VectorXd goal(dof_);
@@ -4464,11 +4543,13 @@ bool LocalSparseSCPPlanner::startPlan() {
   if (!buildReferenceHorizon(
           q_current, reference, ros::Time::now(), probe,
           q_ref, u_ref, q_init, u_init)) {
+    recordStartFailure("reference_horizon_failed");
     abortPlan("reference_horizon_failed");
     return false;
   }
   if (repair_executable_view_enabled_ && !repair && !probe &&
       !buildNormalMotionSeed(q_current, previous_command, q_ref, q_init, u_init)) {
+    recordStartFailure("normal_motion_seed_failed");
     abortPlan("normal_motion_seed_failed");
     return false;
   }
@@ -4644,6 +4725,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       initialization_mode = "repair_viscdf_aligned_prefix";
     }
     if (!buildNormalMotionSeed(q_current, previous_command, seed_target, q_init, u_init)) {
+      recordStartFailure("repair_motion_seed_failed");
       abortPlan("repair_motion_seed_failed");
       return false;
     }
@@ -4655,6 +4737,7 @@ bool LocalSparseSCPPlanner::startPlan() {
         (repair_prefix_binding_enabled_ && repair && !probe &&
          !prefixSelectionCurrentLocked(start_prefix_selection)) ||
         (repair && !repair_no_progress_.targetCurrent(plan_repair_ticket_))) {
+      recordStartFailure("mode_or_target_changed");
       plan_running_ = false;
       return false;
     }
@@ -8470,6 +8553,7 @@ void LocalSparseSCPPlanner::publishSummary(
     const std::string& event,
     const SparseSolveResult* result,
     double total_plan_ms) {
+  std::string timing_summary;
   unsigned long long plan_seq = 0;
   unsigned long long batches = 0;
   unsigned long long misses = 0;
@@ -8634,6 +8718,12 @@ void LocalSparseSCPPlanner::publishSummary(
         normal_refresh_blocked_replan_count_;
     normal_reference_refresh_pending =
         normal_reference_refresh_pending_;
+    if (handoff_timing_enabled_) {
+      std::ostringstream timing;
+      plan_block_timing_.appendSummary(timing, ros::SteadyTime::now().toSec());
+      timing << " smooth_busy_running=" << smooth_busy_running_ << " smooth_busy_queued=" << smooth_busy_queued_;
+      timing_summary = timing.str();
+    }
     smooth_handoff_replan_count = smooth_handoff_replan_count_;
     smooth_handoff_replan_suppressed_probe_count =
         smooth_handoff_replan_suppressed_probe_count_;
@@ -8900,7 +8990,7 @@ void LocalSparseSCPPlanner::publishSummary(
     oss << ']';
   }
   std_msgs::String msg;
-  msg.data = oss.str();
+  msg.data = oss.str() + timing_summary;
   msg.data+=" goal_stop_execution_stamp_ns="+std::to_string(goal_stop_execution)+
       " goal_stop_sample_ros_ns="+std::to_string(goal_stop_sample);
   summary_pub_.publish(msg);
