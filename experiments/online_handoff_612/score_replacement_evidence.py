@@ -395,6 +395,96 @@ def actual_echoes(archive, trial, requests):
                             r["final"] = "blocked_region_echo"
 
 
+FAMILIES = (
+    "contract_error",
+    "no_direction",
+    "direction_no_progress",
+    "joint_candidate_built",
+    "geometry_rejected",
+    "geometry_passed",
+    "planner_rejected",
+    "committed",
+    "blocked_region_echo",
+    "right_censored",
+    "native_not_accepted",
+)
+
+
+def final_class(row):
+    """Return one direction outcome and the deepest directly observed stage."""
+    final = row["final"]
+    if row.get("echo"):
+        return "blocked_region_echo", "blocked_region_echo"
+    if row.get("commits"):
+        return "committed", "committed"
+    if final.startswith("planner_rejected:"):
+        return final, "planner_rejected"
+    if final == "contract_error":
+        return final, final
+    deepest = (
+        "geometry_passed"
+        if row.get("geometry_passed")
+        else "joint_candidate_built"
+        if row.get("joint_candidate_built")
+        else "model_return"
+        if row.get("model_return")
+        else "native_granted"
+        if row.get("native_granted")
+        else "requested"
+    )
+    if row["native_disposition"] == "no_decision":
+        return "native_not_accepted", deepest
+    if row.get("right_censored"):
+        return "right_censored", deepest
+    if final in ("direction_no_progress", "no_direction"):
+        return final, deepest
+    if final.startswith("geometry_rejected:"):
+        return final, deepest
+    geometry = row.get("application_geometry") or {}
+    if geometry.get("accepted") is False:
+        return "geometry_rejected:" + geometry.get(
+            "reject_reason", "application_geometry_changed"
+        ), deepest
+    if row.get("geometry_passed") or row.get("joint_candidate_built"):
+        return deepest, deepest
+    return "no_direction", deepest
+
+
+def native_decisions(archive, window):
+    from replacement_timing import native_grant_times
+
+    with archive.open("run/candidate_replacement_grant.csv") as stream:
+        clock = native_grant_times(stream, window)
+    receipt = {}
+    for stamp, fields in ros_fields(archive, "candidate_replacement_grant"):
+        key = int(fields["request_id"])
+        if fields["granted"] == "1":
+            issued = clock[key][0]
+            in_window = (
+                window["start_monotonic_s"] <= issued <= window["end_monotonic_s"]
+            )
+            before_end = issued <= window["end_monotonic_s"]
+        else:
+            issued = None
+            in_window = window["start_ros_ns"] <= stamp <= window["end_ros_ns"]
+            before_end = stamp <= window["end_ros_ns"]
+        if before_end:
+            if key in receipt and receipt[key]["fields"] != fields:
+                raise ValueError("Conflicting native decisions for one request")
+            receipt[key] = dict(
+                fields=fields,
+                issued_mono_s=issued,
+                receipt_ros_ns=stamp,
+                in_window=in_window,
+            )
+    reservations = {}
+    for stamp, fields in ros_fields(archive, "candidate_replacement_request"):
+        if fields["action"] == "reserve":
+            key = int(fields["request_id"])
+            reservations[key] = dict(fields=fields, receipt_ros_ns=stamp)
+    return receipt, reservations
+
+
 def score(trial):
     tag = trial.name
     rec = json.loads((trial / "baseline/runs" / (tag + ".json")).read_text())
@@ -425,6 +515,7 @@ def score(trial):
         grants = {}
         stages_by_request = defaultdict(list)
         triggers = {}
+        native, reservations = native_decisions(z, win)
         for event in events:
             ev = event["event"]
             if ev == "trigger_received":
@@ -459,6 +550,15 @@ def score(trial):
                 if key in data:
                     raise ValueError("Duplicate terminal for one replacement grant")
                 data[key] = event
+        for key, item in reservations.items():
+            if key not in offers:
+                fields = item["fields"]
+                offers[key] = dict(
+                    reason=fields["reason"],
+                    query_stamp_ns=int(fields["query_stamp_ns"]),
+                    active_id=int(fields["obligation_id"]),
+                    monotonic_s=None,
+                )
         raws = (
             raw_publications(trial, tag)
             if any(
@@ -493,10 +593,36 @@ def score(trial):
                 raise ValueError(
                     f"No matching authorized grant for {tag} request {key}"
                 )
+            native_grant = native.get(key, {}).get("fields", {})
+            if native_grant and any(
+                native_grant.get(k) != grant.get(k)
+                for k in (
+                    "request_id",
+                    "mode_epoch",
+                    "query_stamp_ns",
+                    "granted",
+                    "deadline_wall_ns",
+                )
+            ):
+                raise ValueError(
+                    "Python model return and native decision have different lease identities"
+                )
             epoch = int(grant["mode_epoch"])
             query = int(grant["query_stamp_ns"])
             oid = event.get("obligation_id", offer.get("active_id"))
             old = event.get("old_token")
+            published_reservation = reservations.get(key, {}).get("fields", {})
+            if published_reservation and (
+                int(published_reservation["mode_epoch"]) != epoch
+                or int(published_reservation["query_stamp_ns"]) != query
+                or int(published_reservation["obligation_id"]) != oid
+                or old
+                and old != published_reservation["observation_token"]
+            ):
+                raise ValueError(
+                    "Returned result disagrees with the native reservation identity"
+                )
+            old = old or published_reservation.get("observation_token")
             possible = triggers.get((epoch, query, oid), set())
             if old is None and len(possible) == 1:
                 old = next(iter(possible))
@@ -520,6 +646,13 @@ def score(trial):
                 tag=tag,
                 request_id=key,
                 native_granted=True,
+                native_disposition="granted",
+                native_evidence="native_grant_csv"
+                if native_grant
+                else "matching_python_grant_receipt",
+                native_issued_during_window=native.get(key, {}).get("in_window"),
+                generation_final=stage,
+                right_censored=False,
                 trigger=offer.get("reason"),
                 native_deadline_wall_ns=int(grant["deadline_wall_ns"]),
                 joint_candidate_built="joint_candidate_built" in previous,
@@ -589,6 +722,7 @@ def score(trial):
                 valid_from_ros_ns=valid_at,
                 valid_until_ros_ns=valid_until,
                 blocked_points=points,
+                token_active_at_window_end=valid_until == win["end_ros_ns"],
             )
             motion = [
                 t
@@ -604,51 +738,105 @@ def score(trial):
                 if rejected
                 else "geometry_passed"
             )
+            row["right_censored"] = (
+                not safe and not rejected and row["token_active_at_window_end"]
+            )
         for key, offer in offers.items():
-            if (
-                key in data
-                or not win["start_monotonic_s"]
-                <= offer["monotonic_s"]
-                <= win["end_monotonic_s"]
-            ):
+            native_record = native.get(key, {})
+            wire_record = reservations.get(key, {})
+            offertime = offer["monotonic_s"]
+            offered_in_window = (
+                win["start_monotonic_s"] <= offertime <= win["end_monotonic_s"]
+                if offertime is not None
+                else win["start_ros_ns"]
+                <= wire_record["receipt_ros_ns"]
+                <= win["end_ros_ns"]
+            )
+            if key in data or not (offered_in_window or native_record.get("in_window")):
                 continue
-            history = [
+            history = sorted(
+                (
+                    e
+                    for e in stages_by_request[key]
+                    if e["monotonic_s"] <= win["end_monotonic_s"]
+                ),
+                key=lambda e: e["monotonic_s"],
+            )
+            finished = [
                 e
-                for e in stages_by_request[key]
-                if e["monotonic_s"] <= win["end_monotonic_s"]
+                for e in history
+                if ("new_token" in e and "grant" in e)
+                or e["event"] in ("reservation_denied", "reservation_timeout")
             ]
-            finished = [e for e in history if "new_token" in e and "grant" in e]
-            grant = grants.get(key, {})
-            epoch = int(grant.get("mode_epoch", -1))
+            grant = native_record.get("fields", {})
+            wire = wire_record.get("fields", {})
+            disposition = {"1": "granted", "0": "denied"}.get(
+                grant.get("granted"), "no_decision"
+            )
+            final = (
+                finished[-1]["event"]
+                if finished
+                else "reservation_denied"
+                if disposition == "denied"
+                else "no_model_return_at_window_end"
+            )
+            epoch = int(grant.get("mode_epoch", wire.get("mode_epoch", -1)))
             query = int(offer["query_stamp_ns"])
             oid = int(offer["active_id"])
+            if grant and (
+                int(grant["mode_epoch"]) != int(wire.get("mode_epoch", epoch))
+                or int(grant["query_stamp_ns"]) != query
+            ):
+                raise ValueError("Native replacement decision and reservation disagree")
             old = triggers.get((epoch, query, oid), set())
+            stages_seen = {event["event"] for event in history}
             rows.append(
                 dict(
                     tag=tag,
                     request_id=key,
                     native_granted=grant.get("granted") == "1",
+                    native_disposition=disposition,
+                    native_evidence="native_grant_csv"
+                    if grant
+                    else "no_native_reply_at_cutoff",
+                    native_denial_reason=grant.get("denial_reason")
+                    if disposition == "denied"
+                    else None,
+                    native_issued_during_window=native_record.get("in_window"),
                     trigger=offer.get("reason"),
                     generation_error=finished[-1].get("error") if finished else None,
                     mode_epoch=epoch,
                     query_stamp_ns=query,
-                    old_token=next(iter(old)) if len(old) == 1 else None,
+                    old_token=wire.get("observation_token")
+                    or (next(iter(old)) if len(old) == 1 else None),
                     new_token=None,
                     obligation_id=oid,
-                    final=finished[-1]["event"]
-                    if finished
-                    else "no_model_return_at_window_end",
-                    last_recorded_event=history[-1]["event"],
+                    final=final,
+                    generation_final=final,
+                    right_censored=not finished and disposition != "denied",
+                    last_recorded_event=history[-1]["event"]
+                    if history
+                    else "native_request_only",
                     contract_enabled=contract_enabled,
-                    model_return=False,
-                    joint_candidate_built=False,
-                    geometry_passed=False,
+                    model_return="joint_candidate_built" in stages_seen,
+                    joint_candidate_built="joint_candidate_built" in stages_seen,
+                    geometry_passed="geometry_passed" in stages_seen,
                     commits=[],
                     echo=None,
                 )
             )
         measured_motion(z, tracker, rows)
         actual_echoes(z, trial, rows)
+    for row in rows:
+        row["final_class"], row["deepest_observed_stage"] = final_class(row)
+        row["live_geometry_checked"] = isinstance(row.get("application_geometry"), dict)
+    class_counts = Counter(r["final_class"] for r in rows)
+    families = Counter({label: 0 for label in FAMILIES})
+    families.update(r["final_class"].split(":", 1)[0] for r in rows)
+    if sum(families.values()) != len(rows):
+        raise ValueError(
+            "Direction outcomes do not partition the requested reservations"
+        )
     totals = dict(
         requests=len(rows),
         native_granted=sum(r["native_granted"] for r in rows),
@@ -696,6 +884,16 @@ def score(trial):
         contract_enabled=contract_enabled,
         archive_sha256=rec["result"]["archive_sha256"],
         counts=totals,
+        final_class_counts=dict(class_counts),
+        final_family_counts=dict(families),
+        native_dispositions=dict(Counter(r["native_disposition"] for r in rows)),
+        native_owner_promotions_excluded=[
+            k
+            for k, r in native.items()
+            if r["in_window"]
+            and r["fields"].get("owner_promotion") == "1"
+            and r["fields"].get("granted") == "1"
+        ],
         conversion=ratios,
         final_counts=dict(Counter(r["final"] for r in rows)),
         requests=rows,

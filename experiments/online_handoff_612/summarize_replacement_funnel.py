@@ -31,6 +31,7 @@ def summarize(root):
         for scene in ("clutter", "empty"):
             expected = [f"c613{group}{scene}{i + 1}" for i in range(repeats)]
             counts, outcomes = Counter(), Counter()
+            classes, families, dispositions = Counter(), Counter(), Counter()
             done = []
             for tag in expected:
                 path = root / "funnel" / (tag + ".json")
@@ -45,6 +46,9 @@ def summarize(root):
                 done.append(tag)
                 counts.update(data["counts"])
                 outcomes.update(data["final_counts"])
+                classes.update(data["final_class_counts"])
+                families.update(data["final_family_counts"])
+                dispositions.update(data["native_dispositions"])
                 by_window.append(
                     dict(
                         group=group,
@@ -55,6 +59,12 @@ def summarize(root):
                         archive_sha256=data["archive_sha256"],
                         **data["counts"],
                         final_counts=json.dumps(data["final_counts"], sort_keys=True),
+                        final_class_counts=json.dumps(
+                            data["final_class_counts"], sort_keys=True
+                        ),
+                        final_family_counts=json.dumps(
+                            data["final_family_counts"], sort_keys=True
+                        ),
                     )
                 )
                 for r in sorted(
@@ -71,6 +81,8 @@ def summarize(root):
                             request_id=r["request_id"],
                             trigger=r.get("trigger"),
                             native_granted=r["native_granted"],
+                            native_disposition=r["native_disposition"],
+                            native_denial_reason=r.get("native_denial_reason"),
                             mode_epoch=r["mode_epoch"],
                             query_stamp_ns=r["query_stamp_ns"],
                             obligation_id=r["obligation_id"],
@@ -89,6 +101,11 @@ def summarize(root):
                                 "minimum_conservative_g_required"
                             ),
                             terminal=r["final"],
+                            final_class=r["final_class"],
+                            deepest_observed_stage=r["deepest_observed_stage"],
+                            right_censored=r["right_censored"],
+                            live_geometry_checked=r["live_geometry_checked"],
+                            generation_final=r["generation_final"],
                             generation_error=r.get("generation_error"),
                             valid_from_ros_ns=r.get("valid_from_ros_ns"),
                             valid_until_ros_ns=r.get("valid_until_ros_ns"),
@@ -133,6 +150,9 @@ def summarize(root):
                     pending=[tag for tag in expected if tag not in done],
                     counts=dict(counts),
                     final_counts=dict(outcomes),
+                    final_class_counts=dict(classes),
+                    final_family_counts=dict(families),
+                    native_dispositions=dict(dispositions),
                     conversion=conversions,
                 )
             )

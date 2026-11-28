@@ -25,6 +25,7 @@ sys.path.insert(
 from score_replacement_evidence import (
     active_tenure,
     eligible_commits,
+    final_class,
     grid_index,
     measured_motion,
     measured_packet_hits,
@@ -139,6 +140,103 @@ def apply(kind, result, geom):
 
 
 class LocalDirectionTests(unittest.TestCase):
+    def test_exclusive_outcomes_preserve_observation_censoring_and_live_geometry(self):
+        base = dict(
+            native_disposition="granted",
+            native_granted=True,
+            joint_candidate_built=False,
+            geometry_passed=False,
+            commits=[],
+            echo=None,
+            model_return=False,
+        )
+        cases = [
+            ({"final": "context_changed"}, "no_direction", "native_granted"),
+            (
+                {
+                    "final": "reservation_denied",
+                    "native_disposition": "denied",
+                    "native_granted": False,
+                },
+                "no_direction",
+                "requested",
+            ),
+            (
+                {"final": "no_model_return_at_window_end", "right_censored": True},
+                "right_censored",
+                "native_granted",
+            ),
+            (
+                {
+                    "final": "no_model_return_at_window_end",
+                    "right_censored": True,
+                    "native_disposition": "no_decision",
+                    "native_granted": False,
+                },
+                "native_not_accepted",
+                "requested",
+            ),
+            (
+                {
+                    "final": "stale_measured_state",
+                    "model_return": True,
+                    "joint_candidate_built": True,
+                },
+                "joint_candidate_built",
+                "joint_candidate_built",
+            ),
+            (
+                {"final": "direction_no_progress", "model_return": True},
+                "direction_no_progress",
+                "model_return",
+            ),
+            (
+                {"final": "contract_error", "model_return": True},
+                "contract_error",
+                "contract_error",
+            ),
+            (
+                {
+                    "final": "geometry_rejected:conservative_fov",
+                    "joint_candidate_built": True,
+                },
+                "geometry_rejected:conservative_fov",
+                "joint_candidate_built",
+            ),
+            (
+                {
+                    "final": "geometry_passed",
+                    "geometry_passed": True,
+                    "right_censored": True,
+                },
+                "right_censored",
+                "geometry_passed",
+            ),
+            (
+                {"final": "candidate_not_distinct", "geometry_passed": True},
+                "geometry_passed",
+                "geometry_passed",
+            ),
+            (
+                {"final": "planner_rejected:gcdf", "geometry_passed": True},
+                "planner_rejected:gcdf",
+                "planner_rejected",
+            ),
+            ({"final": "committed", "commits": [{}]}, "committed", "committed"),
+            (
+                {
+                    "final": "blocked_region_echo",
+                    "commits": [{}],
+                    "echo": {"sensor": 3},
+                },
+                "blocked_region_echo",
+                "blocked_region_echo",
+            ),
+        ]
+        for extra, expected, stage in cases:
+            with self.subTest(extra=extra):
+                self.assertEqual(final_class(dict(base, **extra)), (expected, stage))
+
     def test_archived_153_model_returns(self):
         root = next(
             (
