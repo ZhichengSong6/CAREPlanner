@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Fault controls for read-only stopped-tail evidence and original score/watchdog."""
 import ast
 import argparse

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import math,sys,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS

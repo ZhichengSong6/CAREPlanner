@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Recorded receiver failures retain hard admission and local latency metadata."""
 import copy,json,sys,unittest
 from pathlib import Path

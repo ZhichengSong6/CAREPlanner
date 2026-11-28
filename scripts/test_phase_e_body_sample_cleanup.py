@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Offline launch expansion only: no master, CUDA, Gazebo, or robot nodes."""
 import ast
 import os

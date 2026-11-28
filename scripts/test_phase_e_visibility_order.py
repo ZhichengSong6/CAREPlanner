@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Observation approach ordering preserves the finite-pool fallback."""
 from pathlib import Path
 import sys, unittest

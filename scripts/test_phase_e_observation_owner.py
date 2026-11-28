@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Production ownership/pose matching without ROS or robot startup."""
 from pathlib import Path
 import copy

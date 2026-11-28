@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Alternate recovery must retain content identity and require native proof."""
 import copy
 import json

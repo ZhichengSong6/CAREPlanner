@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Timing reports use the certified prefix chosen by each audit mode."""
 
 import math

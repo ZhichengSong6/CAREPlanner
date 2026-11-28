@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import copy
 import unittest
 from test_phase_e_candidate_tail_pairs import fixture

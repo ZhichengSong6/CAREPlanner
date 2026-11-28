@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Actual finite-branch generator with controlled map cost responses."""
 from pathlib import Path
 import json,sys,unittest

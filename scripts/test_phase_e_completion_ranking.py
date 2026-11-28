@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Completion estimates cannot change geometry, deadlines, or fallback authority."""
 import json
 import os

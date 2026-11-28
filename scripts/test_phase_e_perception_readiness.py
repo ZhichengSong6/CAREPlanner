@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Pure regression tests for empty streams, frozen timestamps and render env."""
 import unittest
 import os

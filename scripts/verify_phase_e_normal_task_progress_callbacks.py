@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Actual compiled planner callback chain; controlled evidence, no actuator."""
 from pathlib import Path
 import argparse,hashlib,json,os,re,shlex,signal,socket,subprocess,time,xmlrpc.client

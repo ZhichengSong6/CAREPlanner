@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Real sensor FK controls for geometric ascent; no network or ROS execution."""
 from pathlib import Path
 import sys

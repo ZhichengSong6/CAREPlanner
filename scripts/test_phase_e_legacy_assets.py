@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Offline source/staged asset checks; no ROS master or robot."""
 import os
 from pathlib import Path

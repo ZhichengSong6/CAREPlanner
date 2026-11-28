@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Passive scene evidence. Does not publish a goal, command, or map update."""
 from pathlib import Path
 import json,os,signal,time,threading

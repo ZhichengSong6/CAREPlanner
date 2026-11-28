@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Task-return ranking guards and original finite branch behaviour."""
 from pathlib import Path
 import copy

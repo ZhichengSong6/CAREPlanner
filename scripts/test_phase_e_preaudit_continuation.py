@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Real sender/receiver transaction controls for pre-audit expiry and thin points."""
 import copy
 import json
