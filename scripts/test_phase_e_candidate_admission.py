@@ -8,6 +8,7 @@ import argparse
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -324,8 +325,11 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(all('committed=1' in m.data for m in self.n.admission_status_pub.messages))
 
     def test_before_after_same_lost_delivery(self):
-        before=ROOT/'outputs/phase_e_case007_admission_fix_20261010/before/src/egocentric_arm_planner/scripts'
+        before=Path(os.environ.get('CARE_CASE007_BEFORE_SNAPSHOT',
+            ROOT/'outputs/phase_e_case007_admission_fix_20261010/before/src/egocentric_arm_planner/scripts'))
         if not before.exists():
+            if 'CARE_CASE007_BEFORE_SNAPSHOT' in os.environ:
+                self.fail('Explicit CASE007 before snapshot is missing: '+str(before))
             self.skipTest('Before snapshots belong to the CASE007 evidence archive')
         def load(name,path):
             spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec)
