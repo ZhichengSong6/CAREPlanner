@@ -1,0 +1,265 @@
+"""Bind a rolling NORMAL reference to a live frontier and a source-proven map change."""
+from collections import OrderedDict
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+import time
+
+import numpy as np
+
+from local_chain_rays import RawRayJoin, raw_cloud, ray_counts, cell_key, cell_center, ORIGIN, CELL
+
+
+def read_grid(message):
+    fields={f.name:f for f in message.fields}
+    nz=fields["state"].count
+    if (message.header.frame_id!="base_link" or message.is_bigendian or nz<1 or
+            fields["state"].offset!=32 or message.point_step!=32+nz or
+            message.row_step!=message.width*message.point_step or
+            len(message.data)!=message.height*message.row_step):
+        raise ValueError("invalid native tracking map")
+    first=np.frombuffer(message.data,dtype="<f8",count=4)
+    if not np.allclose(first,np.r_[ORIGIN,CELL],atol=1e-10,rtol=0):
+        raise ValueError("native map differs from raw ToF lattice")
+    state=np.ndarray((message.height,message.width,nz),dtype=np.uint8,buffer=message.data,
+                     offset=32,strides=(message.row_step,message.point_step,1)).copy()
+    return dict(origin=first[:3].copy(),resolution=float(first[3]),state=state,
+                stamp_ns=message.header.stamp.to_nsec(),frame="base_link")
+
+
+def frontier_cell(history,obligation,snapshot,start,goal,ee,requested=None):
+    segment=goal-start
+    candidates=set().union(*history) & set(obligation) if history else set()
+    ranked=[]
+    for key in sorted(candidates):
+        if requested is not None and key!=requested:
+            continue
+        if any(i<0 or i>=n for i,n in zip(key,snapshot["state"].shape)) or snapshot["state"][key]!=0:
+            continue
+        point=cell_center(key)
+        along=np.clip(np.dot(point-start,segment)/max(np.dot(segment,segment),1e-15),0.,1.)
+        # Same two-cell corridor and cell-intersection allowance as the O3 ROI.
+        if np.linalg.norm(point-(start+along*segment))<=2*CELL+np.sqrt(3)*CELL/2:
+            ranked.append((float(np.linalg.norm(point-ee)),key))
+    return min(ranked)[1] if ranked else None
+
+
+def match_update(event, raw, filtered, ready_sources, cell):
+    """Match the precise native map-write row to its original finite measured return."""
+    if event["filtered_sha"]!=filtered[0] or raw[0] not in ready_sources:
+        return None
+    ri=int(event["row"]);sid=int(event["sensor"]);ts=int(event["source_ns"])
+    if ri<0 or ri>=len(filtered[1]):return None
+    row=filtered[1][ri]
+    if int(row["sensor_id"])!=sid or int(row["source_stamp_sec"])*10**9+int(row["source_stamp_nsec"])!=ts:
+        return None
+    records=raw[1]
+    same=(records["sensor_id"]==sid)&(records["hit"]==1)&(records["source_stamp_sec"]==row["source_stamp_sec"])&(records["source_stamp_nsec"]==row["source_stamp_nsec"])
+    for axis in "xyz": same &= records[axis]==row[axis]
+    kind="source_hits" if event["state"]=="occupied" else "free_traversals"
+    for i in np.flatnonzero(same):
+        if ray_counts(records[i:i+1],sid,cell)[kind]:
+            return dict(raw_sha=raw[0],filtered_sha=filtered[0],raw_row=int(i),filtered_row=ri,
+                        source_ns=ts,fused_ns=int(event["fused_ns"]),sensor=sid,
+                        map_ns=int(event["map_ns"]),map_revision=int(event["revision"]),
+                        map_instance=event["instance"],state=event["state"],
+                        ray_kind="terminal" if kind=="source_hits" else "traversal",
+                        origin=[float(records["origin_"+k][i]) for k in "xyz"],
+                        endpoint=[float(records[k][i]) for k in "xyz"])
+    return None
+
+
+def remember(mapping,key,value,limit=32):
+    mapping[key]=value
+    mapping.move_to_end(key)
+    while len(mapping)>limit:mapping.popitem(last=False)
+
+
+class ViewpointRuntime:
+    def __init__(self,node):
+        import rospy
+        import tf2_ros
+        from geometry_msgs.msg import PoseStamped
+        from sensor_msgs.msg import PointCloud2
+        from std_msgs.msg import String
+        from viewpoint_search import ViewpointSearch
+        self.node=node
+        self.lock=threading.RLock()
+        self.trace=Path(node.output_root)/"viewpoint_goal.jsonl"
+        self.trace_lock=threading.Lock()
+        self.history=OrderedDict()
+        self.token=None;self.cells=set();self.epoch=None
+        self.grid=None;self.start=None;self.goal=None;self.active=None
+        self.tried=set();self.last_id=0
+        value=os.getenv("CARE_VIEWPOINT_TARGET_CELL")
+        self.requested=tuple(map(int,value.split(","))) if value else None
+        self.raw_frames=OrderedDict();self.filtered=OrderedDict();self.ready=OrderedDict()
+        self.raw=RawRayJoin(self)
+        self.tf=tf2_ros.Buffer(cache_time=rospy.Duration(3))
+        self.listener=tf2_ros.TransformListener(self.tf)
+        self.searcher=ViewpointSearch.from_node(node,os.environ["CARE_TRACKING_ENVELOPE_FILE"])
+        self.request=rospy.Publisher("/care_planner/viewpoint/request",String,queue_size=8)
+        self.subs=[
+            rospy.Subscriber("/care_planner/confidence_map/tracking_evidence",PointCloud2,self.map_cb,queue_size=1,buff_size=2**21),
+            rospy.Subscriber("/care_planner/ee_target_pose",PoseStamped,self.goal_cb,queue_size=1),
+            rospy.Subscriber("/care_planner/local_planner/summary",String,self.plan_cb,queue_size=8),
+            rospy.Subscriber("/care_planner/viewpoint/event",String,self.event_cb,queue_size=32),
+            rospy.Subscriber("/care_planner/viewpoint/map_update",String,self.update_cb,queue_size=16),
+            rospy.Subscriber("/care_planner/perception/task_tof_ray_observations",PointCloud2,self.raw_cb,queue_size=8,buff_size=2**23),
+            rospy.Subscriber("/care_planner/perception/valid_interval_tof_rays",PointCloud2,self.filtered_cb,queue_size=8,buff_size=2**23),
+            rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.raw.provenance,queue_size=32)]
+        self.timer=rospy.Timer(rospy.Duration(.04),self.tick)
+        self.log("configured",directed_cell=self.requested,history_plans=8)
+
+    def log(self,event,**data):
+        import rospy
+        with self.trace_lock,self.trace.open("a") as f:
+            f.write(json.dumps(dict(event=event,ros_ns=rospy.Time.now().to_nsec(),wall=time.monotonic(),**data),
+                               default=lambda value:value.item() if isinstance(value,np.generic) else value.tolist())+"\n")
+
+    def map_cb(self,msg):
+        grid=read_grid(msg)
+        with self.lock:self.grid=grid
+
+    def goal_cb(self,msg):
+        if msg.header.frame_id.lstrip("/")=="base_link":
+            p=msg.pose.position
+            with self.lock:self.goal=np.array([p.x,p.y,p.z])
+
+    def plan_cb(self,msg):
+        f=dict(x.split("=",1) for x in msg.data.split() if "=" in x)
+        if f.get("mode_epoch","").isdigit():
+            with self.lock:
+                epoch=int(f["mode_epoch"])
+                if epoch!=self.epoch:self.tried.clear()
+                self.epoch=epoch
+
+    def bundle(self,identity,sequence,points):
+        stamp=(identity or {}).get("trajectory_stamp_ns",sequence) if isinstance(identity,dict) else sequence
+        cells={cell_key(p) for p in points}
+        with self.lock:remember(self.history,stamp,cells,8)
+
+    def publication(self,ob,target):
+        with self.lock:
+            self.token=target.get("observation_token");self.cells={cell_key(p) for p in ob["points"]}
+            s=self.active
+            if s and not s["ended"] and self.token!=s["token"]:self.end(s,"token_invalid")
+
+    def ee(self):
+        import rospy
+        try:
+            v=self.tf.lookup_transform("base_link","EE_link",rospy.Time(0)).transform.translation
+            return np.array([v.x,v.y,v.z])
+        except Exception:
+            return None
+
+    def end(self,s,reason):
+        self.request.publish(json.dumps(dict(action="end",id=s["id"],token=s["token"],reason=reason)))
+        self.log("end_requested",id=s["id"],reason=reason)
+        s["ended"]=True
+
+    def tick(self,_):
+        import rospy
+        ee=self.ee()
+        if ee is None:return
+        with self.lock:
+            if self.start is None:self.start=ee.copy()
+            if self.active:
+                self.resolve()
+                if (self.active and self.active["accepted"] and not self.active["ended"] and
+                        self.grid is not None and self.grid["state"][self.active["cell"]]!=0):
+                    # The map writer and original packet may be delivered in
+                    # either order. Leave a single ROS delivery interval to join
+                    # their receipts, then retire the reference even if unproven.
+                    first=self.active.setdefault("known_wall",time.monotonic())
+                    if time.monotonic()-first>=.10:
+                        self.end(self.active,"map_known_without_provenance")
+                if self.active and time.monotonic()-self.active["wall"]>9.:
+                    self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
+                    self.active=None
+                return
+            state=getattr(self.node,"_trace_measured",None)
+            if state is None or self.grid is None or self.goal is None or self.epoch is None or not self.token:return
+            now=rospy.Time.now()
+            if not (0<=now.to_sec()-state[1]<=.15 and 0<=now.to_nsec()-self.grid["stamp_ns"]<=100000000):return
+            grid=self.grid;token=self.token;epoch=self.epoch
+            cells=frontier_cell(list(self.history.values()),self.cells-self.tried,grid,self.start,self.goal,ee,self.requested)
+            if cells is None:return
+            self.tried.add(cells)
+            q=state[0].copy()
+        answer=self.searcher.search(grid,q,cells,deadline_monotonic=time.monotonic()+.300)
+        self.log("search",token=token,epoch=epoch,cell=cells,map_ns=grid["stamp_ns"],result=answer)
+        if answer["status"]!="found":return
+        with self.lock:
+            if self.token!=token or self.epoch!=epoch or cells not in self.cells or self.grid["state"][cells]!=0:return
+            ident=max(rospy.Time.now().to_nsec(),self.last_id+1);self.last_id=ident
+            s=dict(id=ident,token=token,cell=cells,sensor=int(answer["sensor_id"]),start_ns=ident,
+                   wall=time.monotonic(),accepted=False,updates=[],ended=False,proven=set(),counts={})
+            self.active=s
+            request=dict(action="offer",id=ident,token=token,epoch=epoch,q=answer["q_view"],center=cell_center(cells).tolist())
+            self.request.publish(json.dumps(request));self.log("offered",**request,cell=cells)
+
+    def event_cb(self,msg):
+        f=dict(x.split("=",1) for x in msg.data.split() if "=" in x)
+        with self.lock:
+            s=self.active
+            if not s or str(s["id"])!=f.get("id"):return
+            self.log("native",id=s["id"],receipt=f,counts=s["counts"])
+            if f["event"] in ("started","request_normal"):
+                if not s["accepted"]:s["start_ns"]=int(f["ros_ns"])
+                s["accepted"]=True
+            elif f["event"]!="at_view":
+                self.resolve()
+                self.active=None
+
+    def update_cb(self,msg):
+        f=dict(x.split("=",1) for x in msg.data.split() if "=" in x)
+        with self.lock:
+            s=self.active
+            if s and str(s["id"])==f["id"]:
+                s["updates"].append(f);self.log("map_update",id=s["id"],receipt=f);self.resolve()
+
+    def ray_interest(self):
+        with self.lock:
+            s=self.active
+            if s and not s["ended"]:return (s["start_ns"],s["sensor"],s["cell"],s["id"])
+    def source_problem(self,reason):self.log("raw_invalid",reason=reason)
+
+    def measured_rays(self,owner,sid,source_ns,packet,counts,witness=None):
+        with self.lock:
+            s=self.active
+            if not s or s["id"]!=owner:return
+            key=(packet[0],sid,source_ns)
+            if key in s["proven"]:return
+            s["proven"].add(key)
+            remember(self.ready,key,packet[1],512)
+            for name,n in counts.items():s["counts"][name]=s["counts"].get(name,0)+n
+            self.resolve()
+
+    def raw_cb(self,msg):
+        if not self.ray_interest():return
+        group=raw_cloud(msg);stamp=msg.header.stamp.to_nsec()
+        with self.lock:remember(self.raw_frames,stamp,(hashlib.sha256(msg.data).hexdigest(),group))
+        self.raw.cloud(msg)
+
+    def filtered_cb(self,msg):
+        if not self.ray_interest():return
+        with self.lock:
+            remember(self.filtered,msg.header.stamp.to_nsec(),(hashlib.sha256(msg.data).hexdigest(),raw_cloud(msg)))
+            self.resolve()
+
+    def resolve(self):
+        s=self.active
+        if not s or s["ended"] or not s["accepted"] or self.token!=s["token"]:return
+        for f in s["updates"]:
+            stamp=int(f["fused_ns"]);source=int(f["source_ns"]);sid=int(f["sensor"])
+            if not s["start_ns"]<=source<=stamp<=int(f["map_ns"]):continue
+            if int(f["flat"])!=np.ravel_multi_index(s["cell"],self.grid["state"].shape):continue
+            if stamp not in self.raw_frames or stamp not in self.filtered:continue
+            sha=self.ready.get((stamp,sid,source))
+            proof=match_update(f,self.raw_frames[stamp],self.filtered[stamp],{sha},s["cell"])
+            if proof:
+                self.log("observed",id=s["id"],token=s["token"],cell=s["cell"],counts=s["counts"],evidence=proof)
+                self.end(s,"observed");return

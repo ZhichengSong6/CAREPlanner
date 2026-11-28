@@ -22,6 +22,9 @@ def freeze(checkout, revision, folder, binary):
         text=True,
     ).splitlines()
     extra = [Path(f) for f in changes if f.endswith((".hpp", ".cpp", ".py"))]
+    if Path("src/care_confidence_map/include/care_confidence_map/tracking_safety.hpp") in extra:
+        # The tracker executable also embeds its unchanged entry translation unit.
+        extra.append(PKG / "src/trajectory_execution_manager_node.cpp")
     common = [
         VIS / (s + ".py")
         for s in (

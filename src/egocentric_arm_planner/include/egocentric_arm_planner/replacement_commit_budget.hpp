@@ -29,17 +29,21 @@ class ReplacementCommitBudget {
   };
   struct Evidence { bool eligible=false, credited=false; std::string reason; };
   struct Account {
-    std::set<Stamp> committed;
+    std::set<Stamp> committed, viewpoints;
     bool bonus=false, evidence_seen=false;
     Stamp exhaustion_epoch=0, last_signed=0;
     Points blockers_at_exhaustion;
     double invalid_retry_after=0.;
-    int remaining() const { return base_limit+int(bonus)-static_cast<int>(committed.size()); }
+    int remaining() const { return base_limit+int(bonus)-static_cast<int>(committed.size()+viewpoints.size()); }
   };
 
   int remaining(const std::string& lineage) const {
     const auto it=accounts_.find(lineage);
     return it==accounts_.end() ? base_limit : it->second.remaining();
+  }
+  bool beginViewpoint(const std::string& lineage,Stamp id) {
+    if (!id || lineage.empty() || !hasGrantCapacity(lineage)) return false;
+    return accounts_[lineage].viewpoints.insert(id).second;
   }
   bool cooling(const std::string& lineage,double now) const {
     const auto it=accounts_.find(lineage);

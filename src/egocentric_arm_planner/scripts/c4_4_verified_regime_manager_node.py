@@ -423,6 +423,8 @@ class C44VerifiedRegimeManager:
         rospy.Subscriber(str(rospy.get_param("~execution_audit_identity_topic",
             "/care_planner/execution/audit_identity")), String,
             self._execution_audit_identity_cb, queue_size=20)
+        if os.environ.get("CARE_VIEWPOINT_GOAL")=="true":
+            rospy.Subscriber("/care_planner/viewpoint/event",String,self._viewpoint_event,queue_size=8)
         rospy.Subscriber(
             self.tracker_summary_topic, String, self._tracker_summary_cb,
             queue_size=20)
@@ -926,6 +928,21 @@ class C44VerifiedRegimeManager:
             if self._observation_waypoint is not None and self._observation_waypoint[0] == demand[0]:
                 self._observation_waypoint = None
         self._observation_demand = None
+
+    def _viewpoint_event(self,msg):
+        fields=dict(f.split("=",1) for f in msg.data.split() if "=" in f)
+        if fields.get("event")!="request_normal":
+            return
+        now=rospy.Time.now()
+        with self._lock:
+            live=self._observation_waypoint
+            stamp=int(fields.get("ros_ns",0))
+            if (self.execution_ready and self.state==self.REPAIR and live and
+                    live[0]==fields.get("observation_token") and
+                    0<=now.to_nsec()-stamp<=200000000):
+                # Only change the scheduling regime. The task sensor evidence,
+                # occupied-stop veto and both candidate signoffs retain authority.
+                self._transition_locked(self.NORMAL,"certify_temporary_viewpoint_as_task",now)
 
     def _observation_waypoint_cb(self, msg):
         """Read the same token and seven-value pose consumed by the planner."""

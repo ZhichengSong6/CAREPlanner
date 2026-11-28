@@ -1,3 +1,4 @@
+#include "egocentric_arm_planner/viewpoint_goal.hpp"
 #pragma once
 #include "egocentric_arm_planner/fixed_start_clearance.hpp"
 #include "egocentric_arm_planner/known_ground_hold.hpp"
@@ -370,6 +371,15 @@ private:
   ros::NodeHandle pnh_;
 
   ros::Subscriber joint_state_sub_;
+  bool viewpoint_enabled_=false;
+  ViewpointGoal viewpoint_;
+  uint64_t last_viewpoint_id_=0, plan_viewpoint_id_=0;
+  Eigen::Isometry3d viewpoint_pose_=Eigen::Isometry3d::Identity();
+  ros::Subscriber viewpoint_sub_;
+  ros::Publisher viewpoint_event_pub_;
+  void viewpointCallback(const std_msgs::StringConstPtr& msg);
+  void viewpointEventLocked(const std::string& event);
+  void finishViewpointLocked(const std::string& reason);
   ros::Subscriber reference_sub_;
   ros::Subscriber task_reference_status_sub_;
   ros::Subscriber waypoint_schedule_sub_;

@@ -4,6 +4,9 @@
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/analytic_ground_support.hpp>
+#include <boost/property_tree/json_parser.hpp>
+#include <openssl/sha.h>
+#include <iomanip>
 #include <care_confidence_map/gcdf_primitive_anchors.hpp>
 #include <ros/ros.h>
 #include <ros/callback_queue.h>
@@ -184,6 +187,11 @@ public:
     e3_summary_pub_ =
         nh_.advertise<std_msgs::String>(e3_summary_topic_, 1, true);
 
+    const char* view=std::getenv("CARE_VIEWPOINT_GOAL");
+    if (view && std::string(view)=="true") {
+      view_map_pub_=nh_.advertise<std_msgs::String>("/care_planner/viewpoint/map_update",16);
+      view_watch_sub_=nh_.subscribe("/care_planner/viewpoint/request",8,&ConfidenceMapNode::viewWatch,this);
+    }
     const char* tracking = std::getenv("CARE_TRACKING_SAFETY_MARGIN");
     if (tracking && std::string(tracking)=="true") {
       tracking_grid_ = care_confidence_map::TrackingEvidenceGrid::make(
@@ -1431,6 +1439,20 @@ private:
     }
   }
 
+  void viewWatch(const std_msgs::StringConstPtr& msg) {
+    try {
+      boost::property_tree::ptree data; std::istringstream input(msg->data);
+      boost::property_tree::read_json(input,data);
+      const auto id=data.get<uint64_t>("id"); const auto action=data.get<std::string>("action");
+      if(action=="end" && view_id_==id) { view_index_=-1;return; }
+      if(action!="offer" || !id || id<=view_id_) return;
+      const auto& row=data.get_child("center"); if(row.size()!=3) return;
+      double v[3];size_t j=0;for(const auto& item:row)v[j++]=item.second.get_value<double>();
+      int index=-1;if(!positionToGridIndex(tf2::Vector3(v[0],v[1],v[2]),index))return;
+      view_id_=id;view_index_=index;
+    } catch(const std::exception& e){ROS_WARN_STREAM("[VIEWPOINT_MAP] invalid watch: "<<e.what());}
+  }
+
   void rayObservationCallback(
       const sensor_msgs::PointCloud2ConstPtr& msg)
   {
@@ -1453,6 +1475,10 @@ private:
       return;
     }
 
+    struct ViewRay { int row=-1,sensor=-1; uint64_t source_ns=0; };
+    ViewRay view_free,view_hit;
+    const bool view_unknown=view_index_>=0 && effectiveConfidence(grid_points_[view_index_])<=.5f &&
+        effectiveOccupancy(grid_points_[view_index_])<=.5f;
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
     std::array<double,8> unseen;unseen.fill(-1.);
     std::vector<std::array<double,8>> residual_free_source(grid_points_.size(),unseen);
@@ -1636,6 +1662,8 @@ private:
             if (positionToGridIndex(p, index))
             {
               free_mask[static_cast<std::size_t>(index)] = 1;
+              if (index==view_index_ && view_unknown && hit && plane_source_valid && view_free.row<0)
+                view_free={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
               if(plane_source_valid)mark_residual_free(index,p,double(source_sec_value)+1e-9*double(source_nsec_value));
               if (index == watched_index)
               {
@@ -1665,6 +1693,8 @@ private:
           if (hit)
           {
             occupied_mask[static_cast<std::size_t>(endpoint_index)] = 1;
+            if(endpoint_index==view_index_ && view_unknown && plane_source_valid && view_hit.row<0)
+              view_hit={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
             auto& evidence=packet_hits[endpoint_index];
             const float z=static_cast<float>(endpoint.z());
             if (!evidence.count) evidence.z_min=evidence.z_max=z;
@@ -1877,6 +1907,24 @@ private:
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
         ++free_cells;
+      }
+    }
+
+    if (view_unknown && (view_hit.row>=0 || view_free.row>=0) && !snapshot_clock_fault_ &&
+        !snapshot_evidence_fault_ && effectiveConfidence(grid_points_[view_index_])>.5f) {
+      const bool hit=occupied_mask[view_index_]!=0;
+      const auto& witness=hit?view_hit:view_free;
+      if(witness.row>=0) {
+        unsigned char hash[SHA256_DIGEST_LENGTH];
+        SHA256(msg->data.data(),msg->data.size(),hash);
+        std::ostringstream out;
+        out<<"id="<<view_id_<<" instance="<<snapshot_instance_<<" revision="<<snapshot_revision_
+           <<" map_ns="<<ros::Time::now().toNSec()<<" fused_ns="<<msg->header.stamp.toNSec()
+           <<" source_ns="<<witness.source_ns<<" sensor="<<witness.sensor<<" row="<<witness.row
+           <<" flat="<<view_index_<<" state="<<(hit?"occupied":"free")<<" filtered_sha=";
+        for(auto b:hash)out<<std::hex<<std::setw(2)<<std::setfill('0')<<int(b);
+        std_msgs::String evidence; evidence.data=out.str(); view_map_pub_.publish(evidence);
+        ROS_INFO_STREAM("[VIEWPOINT_MAP] "<<evidence.data);
       }
     }
 
@@ -3235,6 +3283,8 @@ private:
   ros::NodeHandle query_nh_;
   ros::CallbackQueue query_queue_;
   std::unique_ptr<ros::AsyncSpinner> query_spinner_;
+  uint64_t view_id_=0; int view_index_=-1;
+  ros::Subscriber view_watch_sub_; ros::Publisher view_map_pub_;
   ros::Timer tracking_timer_;
   ros::Publisher tracking_pub_;
   sensor_msgs::PointCloud2 tracking_grid_;

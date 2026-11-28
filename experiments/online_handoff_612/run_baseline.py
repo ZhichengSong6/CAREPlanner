@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import os
 import shutil
+import shlex
 import sys
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def round3_switches(stage):
     return environment
 
 
-def record_chain_packets(script):
+def record_chain_packets(script, viewpoint=False):
     """Include the gate's original payload alongside its source/TF provenance in the same bag."""
     anchor = " /care_planner/perception/tof_ray_observations/source_provenance "
     topic = " /care_planner/perception/task_tof_ray_observations "
@@ -60,6 +61,9 @@ def record_chain_packets(script):
     i = indices[0]
     if topic not in lines[i]:
         lines[i] = lines[i].replace(anchor, topic + anchor.lstrip(), 1)
+    if viewpoint:
+        events=" /care_planner/viewpoint/request /care_planner/viewpoint/event /care_planner/viewpoint/map_update"
+        lines[i]=lines[i].replace(topic,topic.rstrip()+events+" ",1)
     return "".join(lines)
 
 
@@ -218,7 +222,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             script = runtime / recorder
             original_digest = digest(script)
             temp = script.with_suffix(".with_raw_rays")
-            temp.write_text(record_chain_packets(script.read_text()))
+            temp.write_text(record_chain_packets(script.read_text(),stage in ("viewpoint_target","viewpoint")))
             shutil.copymode(script, temp)
             os.replace(temp, script)
             changed.append(recorder)
@@ -245,6 +249,19 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 if digest(dest) != digest(checkout / relative):
                     raise ValueError("Private runtime source differs: " + str(relative))
                 changed.append(relative)
+        if stage in ("viewpoint_target","viewpoint"):
+            # Existing catkin relays contain an absolute path to the frozen 611
+            # manager. Route both executable lookups to this specific window.
+            name="c4_4_verified_regime_manager_node.py"
+            source=runtime/"src/egocentric_arm_planner/scripts"/name
+            for directory in ("devel/.private/egocentric_arm_planner/lib/egocentric_arm_planner",
+                              "devel/lib/egocentric_arm_planner"):
+                entry=runtime/directory/name
+                temp=entry.with_suffix(".new")
+                temp.write_text("#!/bin/sh\nexec /usr/bin/python3 "+shlex.quote(str(source))+' "$@"\n')
+                temp.chmod(0o755)
+                os.replace(temp,entry)
+                changed.append(Path(directory)/name)
         base = Path("outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime")
         for group in ("files", "entry_files", "binaries"):
             records = deployment.get(group, [])

@@ -576,6 +576,10 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 '/care_planner/local_planner/observation_dependency', String,
                 self._observation_dependency_cb, queue_size=8)
         self._candidate_replacement = attach_candidate_replacement(self)
+        self._viewpoint_goal=None
+        if os.environ.get("CARE_VIEWPOINT_GOAL")=="true":
+            from viewpoint_goal import ViewpointRuntime
+            self._viewpoint_goal=ViewpointRuntime(self)
         if self._pending_relevance_enabled:
             attach_pending_relevance(self)
         from occlusion_reroute_runtime import attach_occlusion_reroute
@@ -746,6 +750,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             self._coherent_bundle_sweep_s = (
                 float(sweep) if canonical.shape[0] else math.nan)
             self._coherent_bundle_points = canonical
+            view=getattr(self,"_viewpoint_goal",None)
+            if view is not None and not urgent_recovery:
+                view.bundle(self._trace_coherent_bundle_identity,seq,canonical)
             if source == 'execution':
                 self._pending_relevance.execution_blocked = bool(canonical.shape[0])
             if canonical.shape[0]:
@@ -3327,6 +3334,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
         chain = getattr(getattr(self, '_candidate_replacement', None), 'local_chain', None)
         if chain is not None and target is not None:
             chain.publication(ob, target)
+        view=getattr(self,"_viewpoint_goal",None)
+        if view is not None and target is not None:
+            view.publication(ob,target)
         if target is not None:
             token = str(target.get('observation_token', ''))
             if token:
