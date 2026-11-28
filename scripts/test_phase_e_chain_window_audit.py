@@ -9,6 +9,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "experiments/online_handoff_612"))
 import audit_chain_window as a
 import test_phase_e_local_observation_chain as example
+from replay_chain_offer import prefix_text
 
 CELL = example.CELL
 TOKEN = "care_obs_v1_3_abc"
@@ -75,6 +76,14 @@ def collect(expire=False, matching=True):
 
 
 class ChainWindowAudit(unittest.TestCase):
+    def test_prefix_receipt_recreates_native_bytes(self):
+        prefix = {"field.session": "f" * 32, "field.revision": "1", "field.prefix_s": "0.25",
+                  "field.brake_dt_s": "0.05", "field.brake_steps": "20"}
+        prefix.update({"field.acceleration" + str(i): "0.5" for i in range(7)})
+        self.assertEqual(prefix_text(prefix), '{"schema":1,"session":"' + "f" * 32 +
+                         '","revision":1,"prefix_s":0.25,"brake_dt_s":0.050000000000000003,'
+                         '"brake_steps":20,"acceleration":[0.5,0.5,0.5,0.5,0.5,0.5,0.5]}')
+
     def test_off_head_echo_free_crossing_and_repeated_fusion(self):
         r, s = collect()
         self.assertEqual(s["counts_all_selected"]["source_hits"], 1)

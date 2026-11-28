@@ -64,7 +64,7 @@ def native_parameters(rt):
 
 
 def evidence(s, root):
-    r = root / CASE / "612_round3"
+    r = s.results
     body = read(r / "repeated_body" / (s.row["tag"] + "_whole_body.json"))
     with np.load(r / "repeated_body" / (s.row["tag"] + "_first_free.npz")) as meta:
         prior = meta["initial_allowed"].astype(float)
@@ -209,9 +209,8 @@ class OfflineGates:
         cfg = self.cfg
         env = os.environ.copy()
         source = read(
-            root
-            / CASE
-            / "612_round3/window_inputs"
+            scene.results
+            / "window_inputs"
             / scene.row["tag"]
             / "baseline/runs"
             / (scene.row["tag"] + ".json")

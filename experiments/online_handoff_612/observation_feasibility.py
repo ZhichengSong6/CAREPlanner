@@ -197,16 +197,20 @@ def kernel(root, output):
 
 
 class FrozenObservation:
-    def __init__(self, root, row, native):
+    def __init__(self, root, row, native, results=None):
         self.row = row
         tag = row["tag"]
-        results = root / CASE / "612_round3"
+        if results is None:
+            results = root / CASE / "612_round3"
+        self.results = results
         trial = results / "window_inputs" / tag
         record = read(trial / "baseline/runs" / (tag + ".json"))
         self.archive = next((trial / "baseline/fixed/runtime").glob("*.zip"))
         self.archive_sha = sha(self.archive)
         self.runtime = root / ".runtime_tmp" / tag / "baseline/fixed/runtime"
         model = results / "replay_runtime/src/arm_description/urdf"
+        if not (model / "Arm.urdf").is_file():
+            model = self.runtime / "src/arm_description/urdf"
         collision = model / "Arm_with_self_filter_collision.urdf"
         optics = model / "Arm.urdf"
         audit = read(results / "a2" / (tag + ".json"))
