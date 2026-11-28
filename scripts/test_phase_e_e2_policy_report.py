@@ -12,6 +12,7 @@ sys.path.insert(
 )
 from report_e2_policies import (
     audit_start,
+    cohort,
     covered_runs,
     curve_rows,
     stop_proxy,
@@ -41,6 +42,10 @@ def source(stamp, proven, possible):
 
 
 class TestResearchPolicyReport(unittest.TestCase):
+    def test_original_and_revised_e1_are_separate_cohorts(self):
+        self.assertEqual(cohort("c615e1empty1"), "E1")
+        self.assertEqual(cohort("c615e1rempty1"), "E1_revised")
+
     def test_runs_do_not_interpolate_missing_frames(self):
         t = np.array([10, 20, 30, 100, 110, 120])
         spans = covered_runs(np.array([False, True, True, True, False, True]), t, 125)

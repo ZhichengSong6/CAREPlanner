@@ -37,7 +37,7 @@ def write(path, data):
 def find_stage(workspace, tag):
     study = workspace / STUDY
     roots = (
-        [study / f"612_round5/{s}" for s in ("e4", "e1")]
+        [study / f"612_round5/{s}" for s in ("e4", "e1r", "e1")]
         + [study / f"612_round4/{s}" for s in ("d4", "d2")]
         + [study / "612_round3", study / "612_round2"]
     )

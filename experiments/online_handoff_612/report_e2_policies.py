@@ -21,6 +21,8 @@ GEOM_EPS = 1e-12
 
 
 def cohort(tag):
+    if tag.startswith("c615e1r"):
+        return "E1_revised"
     if tag.startswith("c615e1"):
         return "E1"
     if tag.startswith("c615e4"):
