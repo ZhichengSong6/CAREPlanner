@@ -160,6 +160,20 @@ class LocalDirectionTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             report = replay(root, inputs, Path(folder))
         self.assertEqual(report["counts"]["kinds"], {"local_r1_direction": 153})
+        for record in report["returns"]:
+            sensor = record["selected_sensor"]
+            actuated = (2, 3, 4, 7)[sensor // 2]
+            self.assertEqual(
+                record["reconstructed_joint_mask"],
+                [1.0] * actuated + [0.0] * (7 - actuated),
+            )
+            frame = ("link2", "link3", "link4", "EE")[sensor // 2]
+            self.assertEqual(
+                record["reconstructed_sensor_frame"],
+                f"{frame}_sensor{sensor % 2 + 1}_tof_link",
+            )
+            self.assertIsNone(record["recovered_q_zero"])
+            self.assertIsNone(record["recovered_top_level_rank"])
         self.assertEqual(
             report["counts"]["frozen_geometry"],
             {"geometry_rejected:conservative_fov": 153},
