@@ -420,7 +420,7 @@ def refresh(root, out, tags, jobs):
             lines.append("| " + " | ".join(map(str, xs)) + " |")
     lines += [
         "",
-        "早于精确 VBC 就被 GCDF 拒绝，或在准入前被拒和被取消，都可能没有对应的精确 VBC 地图。各自分母单列；给一条假设拒绝轨迹补配另一轮地图会污染比较。每条轨迹保存原始发送戳、原生实例/版本/地图戳、两时刻的首个违规相位及最大穿入。采样中仅有上界时保留为未定。[逐窗、逐方案的结果](native_snapshot_sensitivity.csv) · [逐格交叉核对计数](native_snapshot_map_state_checks.csv)",
+        "早于精确 VBC 就被 GCDF 拒绝，或在准入前被拒和被取消，都可能没有对应的精确 VBC 地图。各自分母单列。给一条假设拒绝轨迹补配另一轮地图会污染比较。每条轨迹保存原始发送戳、原生实例/版本/地图戳、两时刻的首个违规相位及最大穿入。采样中仅有上界时保留为未定。[逐窗、逐方案的结果](native_snapshot_sensitivity.csv) · [逐格交叉核对计数](native_snapshot_map_state_checks.csv)",
     ]
     (out / "native_snapshot_note.md").write_text("\n".join(lines) + "\n")
 

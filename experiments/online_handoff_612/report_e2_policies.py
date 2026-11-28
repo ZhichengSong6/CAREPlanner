@@ -408,6 +408,13 @@ def process(root, out, tag, e0_dir):
     ):
         raise ValueError("A raw packet lacks a verified physical source: " + tag)
     center_changes = exact_center_distances(geometry, d["q0"], cells)
+    fixed = read(root / STUDY / "612_round2/fixed_mount_voxels.json")
+    if fixed["urdf_sha256"] != geometry.sha:
+        raise ValueError("Fixed-mount set came from another robot")
+    mount = {tuple(v["index"]) for v in fixed["voxels"]}
+    startup_unsupported = {
+        tuple(c["index"]) for c in cells if c[VARIANTS[0]]["definite"]
+    }
     source = dict(
         shared,
         archive=meta["archive"],
@@ -421,6 +428,9 @@ def process(root, out, tag, e0_dir):
         contact_events=meta["contacts"],
         grid_cells=len(d["prior"]),
         initial_cells=int(np.count_nonzero(d["prior"])),
+        fixed_mount_cell_count=len(mount),
+        initial_unsupported_unique_coarse_cells=len(startup_unsupported),
+        initial_unsupported_cells_in_mount_mask=len(startup_unsupported & mount),
         accepted_raw_packets=len(d["packets"]),
         all_verified_physical_packets=body["exact_source_packets"],
         source_provenance_evidence=body["packet_provenance_source"],
@@ -495,6 +505,7 @@ def process(root, out, tag, e0_dir):
                 x_m=c["center_xyz"][0],
                 y_m=c["center_xyz"][1],
                 z_m=c["center_xyz"][2],
+                moving_link_cube_in_fixed_mount_mask=tuple(c["index"]) in mount,
                 q0_center_signed_distance_mm=c["center_signed_distance_m"] * 1e3,
                 current_bootstrap_radius_mm=c["current_radius_m"] * 1e3,
                 minimum_same_link_radius_to_cover_center_mm=c[
@@ -779,7 +790,7 @@ def markdown(path, rows, reports, source_rows):
         "",
         f"共 {count} 个已启动的任务窗口，逐帧重放 {sum(r['measured_frames'] for r in source_rows):,} 个实测姿态。按原始编号保留 {signed:,} 条签发、{refused:,} 条终审拒绝、{raw:,} 条独立的送审前拒绝和 {cancelled:,} 条独立取消。所有票据与几何来源可按原始包 SHA-256 复查。",
         "",
-        "以 D2 的同种子原始双场景为主对照。每格先列障碍场，再列空场。帧数和连续次数为每组三窗的合计；深度为三窗最大值（mm），额外停顿的代理为各窗中位（墙秒），查询耗时为单姿态、缓存已有时的各窗中位（微秒）。",
+        "以 D2 的同种子原始双场景为主对照。每格先列障碍场，再列空场。帧数和连续次数为每组三窗的合计。深度为三窗最大值（mm），额外停顿的代理为各窗中位（墙秒），查询耗时为单姿态、缓存已有时的各窗中位（微秒）。",
         "",
         "| 判据与起始先验 | 起始通过窗 | 未支持实测帧（次数） | 最大见证深度 mm | 原签发被拒 | 原终审拒绝仍被判未支持 | 原轨迹实际在动的受影响墙秒 | 查询 μs |",
         "|---|---|---|---|---|---|---|---|",
@@ -816,15 +827,15 @@ def markdown(path, rows, reports, source_rows):
         lines.append("| " + " | ".join(vals) + " |")
     lines += [
         "",
-        "方案 1 的深度是 UNKNOWN 格心侵入膨胀后连杆的距离。方案 2、3 的深度是在 50 mm 格内找到的真实连杆表面点到该格边界的距离。两类深度的物理含义不同。表中签发和原拒绝分别给出各自分母。[完整分组表](policy_table.csv) 另列采样中无法定性的上界、送审前拒绝、取消及 D4 开发与最终定向窗口。",
+        "方案 1 的深度是 UNKNOWN 格心侵入膨胀后连杆的距离。方案 2、3 的深度是在 50 mm 格内找到的真实连杆表面点到该格边界的距离。小块新进入的体积也可能位于粗格深处，因此深度还需结合体积阅读。表中签发和原拒绝分别给出各自分母。[完整分组表](policy_table.csv) 另列采样中无法定性的上界、送审前拒绝、取消及 D4 开发与最终定向窗口。",
         "",
-        "起始整格按原始地图初始快照取值，连续版本直接测量 q0 几何及逐链膨胀。在标记格内，连续版本能剔除扩展体之外的角落；未标记相邻格内也可能含有真实 q0 几何。两种先验的覆盖集合没有全局包含关系。起始表列出每个未标为可用的完整体素、来源连杆、格心距和该连杆单独覆盖这个格心所需的最小膨胀量。50 mm 格的半对角是 43.301 mm。[起始逐格](initial_uncovered_cells.csv)",
+        "起始整格按原始地图初始快照取值，连续版本直接测量 q0 几何及逐链膨胀。在标记格内，连续版本能剔除扩展体之外的角落。未标记相邻格内也可能含有真实 q0 几何。两种先验的覆盖集合没有全局包含关系。起始表列出每个未标为可用的完整体素、来源连杆、格心距和该连杆单独覆盖这个格心所需的最小膨胀量。50 mm 格的半对角是 43.301 mm。固定连杆从机体查询中排除，运动连杆与固定安装区体素的相交仍然参与审核。[起始逐格](initial_uncovered_cells.csv)",
         "",
-        "体积以 10 mm 子格中心采样，每个命中的中心代表 1 cm³；子格中心到角点最远 8.660 mm。射线只有在子格内部走过正长度才归为穿越，测得射线端点不证明小格填满。每个实测中心在每个版本里只计一类；实体总体积按世界坐标取并集。同一位置优先计起始先验。同步保留整格 ToF 已用证据、真实射线通过的子格、此前无接触实测机体同位置扫过的部分、地面可解释格及其余部分。已知占据单列，已有整格 ToF 支持的部分也单列。当前姿态不能给自身或假设轨迹增加历史证据。地图首层立方体跨 −25 到 +25 mm，实际地面支撑上限为 +7 mm，完全受支撑解释的 50 mm 格数为 0。近地汇总选格心高 0、50、100 mm。[体积、深度和分位数](measured_categories.csv) · [按连杆与高度的体积](link_height_volumes.csv) · [近地](near_ground.csv)",
+        "体积以 10 mm 子格中心采样，每个命中的中心代表 1 cm³。子格中心到角点最远 8.660 mm。射线只有在子格内部走过正长度才归为穿越，测得射线端点不证明小格填满。每个实测中心在每个版本里只计一类。实体总体积按世界坐标取并集。同一位置优先计起始先验。同步保留整格 ToF 已用证据、真实射线通过的子格、此前无接触实测机体同位置扫过的部分、地面可解释格及其余部分。已知占据单列，已有整格 ToF 支持的部分也单列。当前姿态不能给自身或假设轨迹增加历史证据。地图首层立方体跨 −25 到 +25 mm，实际地面支撑上限为 +7 mm，完全受支撑解释的 50 mm 格数为 0。近地汇总选格心高 0、50、100 mm。[体积、深度和分位数](measured_categories.csv) · [按连杆与高度的体积](link_height_volumes.csv) · [近地](near_ground.csv)",
         "",
-        "实测帧间隔约 10 ms。曲线保留每个原始结点，并按原跟踪器插值使采样间隔不超过 10 ms。判据 2、3 在真实 URDF 表面可提供正深度见证；有体积中心或正深度见证即可证明存在未支持穿入。仅有几何上界的情况保留为未定；亚采样体积和帧间运动仍有分辨率边界。原终审时冻结当时可用的真实地图与机体扫掠史。每条原轨迹的首个见证按轨迹相位给出；对已签发轨迹才可用执行戳对齐实测执行。后来的跟踪器覆盖可能使原轨迹的后段没有实际执行。[逐轨迹首次见证](curve_first_violations.csv) · [逐窗首段与分母](per_window.csv) · [实测连续事件](never_events.csv)",
+        "实测帧间隔约 10 ms。曲线保留每个原始结点，并按原跟踪器插值使采样间隔不超过 10 ms。判据 2、3 在真实 URDF 表面可提供正深度见证。有体积中心或正深度见证即可证明存在未支持穿入。仅有几何上界的情况保留为未定。亚采样体积和帧间运动仍有分辨率边界。原终审时冻结当时可用的真实地图与机体扫掠史。每条原轨迹的首个见证按轨迹相位给出。对已签发轨迹才可用执行戳对齐实测执行。后来的跟踪器覆盖可能使原轨迹的后段没有实际执行。[逐轨迹首次见证](curve_first_violations.csv) · [逐窗首段与分母](per_window.csv) · [实测连续事件](never_events.csv)",
         "",
-        "停顿代理在原跟踪器实际接收后继的墙钟时刻之间计算，假定扣下不通过的原轨迹并保持原始后继时刻。表格只计这些区间里实测原本在动的秒数，另有原本就静止的秒数。闭环可能另选轨迹、改变观测并改变后续签发；新增静止时长只能界于 0 与原窗口实际在动时长之间。查询微基准另给 p90、p99、缓存外 FK；不含 ROS、队列、建图及其他终审。[逐窗查询](query_latency.csv) · [旧格心口径及 E1 口径](center_scope.csv)",
+        "停顿代理在原跟踪器实际接收后继的墙钟时刻之间计算，假定扣下不通过的原轨迹并保持原始后继时刻。表格只计这些区间里实测原本在动的秒数，另有原本就静止的秒数。闭环可能另选轨迹、改变观测并改变后续签发。新增静止时长只能界于 0 与原窗口实际在动时长之间。查询微基准另给 p90、p99、缓存外 FK。不含 ROS、队列、建图及其他终审。[逐窗查询](query_latency.csv) · [旧格心口径及 E1 口径](center_scope.csv)",
         "",
         "窗口构成为 "
         + "、".join(g + " " + str(n) for g, n in sorted(groupcounts.items()))
