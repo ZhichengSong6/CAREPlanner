@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from zipfile import ZipFile
 
@@ -19,6 +20,11 @@ ORIGINALS = ("full48_sensing_arrival_611_matched", "empty014v611")
 ORIGIN = np.array([-0.95, -0.95, 0.0])
 RESOLUTION = 0.05
 SWITCH = "CARE_ENVELOPE_ATTRIBUTION"
+ACCEPT = re.compile(
+    r"accepted committed trajectory seq=(\d+) execution_stamp_ns=(\d+)\b"
+)
+DUAL_CLOCK = re.compile(r"\[\d+\.\d+,\s*(\d+\.\d+)\]:")
+ROSOUT_CLOCK = re.compile(r"^(\d+\.\d+)\s")
 
 
 def cell_index(point):
@@ -200,6 +206,99 @@ def runs(selected, identity):
         yield start, last
 
 
+def read_acceptances(lines, stamp_pattern, wanted):
+    entries = {}
+    for text in lines:
+        identity = ACCEPT.search(text)
+        if not identity:
+            continue
+        stamp = int(identity[2])
+        clock = stamp_pattern.search(text)
+        if stamp not in wanted or not clock:
+            continue
+        entry = dict(
+            exec_ns=stamp,
+            track_seq=int(identity[1]),
+            tracker_accept_ros_s=float(clock[1]),
+        )
+        if stamp in entries and entries[stamp] != entry:
+            raise ValueError(f"Conflicting tracker acceptances for execution {stamp}")
+        entries[stamp] = entry
+    return entries
+
+
+def tracker_acceptances(score_file, archive, run, tag, signed_stamps):
+    """Read only tracker identities; unrelated planner accounting may be incomplete."""
+    if score_file.is_file():
+        rows = (
+            json.loads(score_file.read_text()).get("timeline", {}).get("trajectories")
+        )
+        if rows is not None:
+            by_stamp = {int(row["exec_ns"]): row for row in rows}
+            if len(by_stamp) != len(rows) or set(by_stamp) - signed_stamps:
+                raise ValueError(
+                    "The score timeline contains a duplicate or unsigned trajectory"
+                )
+            return by_stamp, dict(
+                source="score_timeline", file=str(score_file), count=len(rows)
+            )
+
+    member = "logs/low_level_tracker.log"
+    with archive.open(member) as stream:
+        rows = read_acceptances(
+            (line.decode(errors="replace") for line in stream),
+            DUAL_CLOCK,
+            signed_stamps,
+        )
+    primary = len(rows)
+    rotations = []
+    missing = signed_stamps - rows.keys()
+    if missing:
+        logdir = (
+            run / "baseline/fixed/runtime/outputs/cdf_model_ab" / (tag + "_ros_logs")
+        )
+        for path in sorted(logdir.glob("*/rosout.log*")):
+            if path.parent.name == "latest" or not path.is_file():
+                continue
+            with path.open(errors="replace") as stream:
+                fallback = read_acceptances(stream, ROSOUT_CLOCK, missing)
+            if fallback:
+                for stamp, row in fallback.items():
+                    if stamp in rows and rows[stamp] != row:
+                        raise ValueError(
+                            f"Conflicting rosout acceptances for execution {stamp}"
+                        )
+                rows.update(fallback)
+                rotations.append(str(path))
+    unmatched = sorted(signed_stamps - rows.keys())
+    first_phase = {}
+    for _, sample in ros_fields(archive, "tracker_summary"):
+        stamp = int(sample["execution_stamp_ns"])
+        if stamp not in rows or sample["source"] != "active_trajectory":
+            continue
+        if int(sample["seq"]) != rows[stamp]["track_seq"]:
+            raise ValueError(
+                f"Tracker command identity differs from its acceptance for {stamp}"
+            )
+        tick = int(sample["sample_ros_ns"])
+        if stamp not in first_phase or tick < first_phase[stamp][0]:
+            first_phase[stamp] = (tick, float(sample["phase_s"]))
+    for stamp, (tick, phase) in first_phase.items():
+        rows[stamp]["tracker_accept_log_ros_s"] = rows[stamp]["tracker_accept_ros_s"]
+        rows[stamp]["tracker_accept_ros_s"] = round(tick * 1e-9 - phase, 9)
+    return rows, dict(
+        source="archived_tracker_accepts",
+        archive_member=member,
+        direct_count=primary,
+        rosout_count=len(rows) - primary,
+        rosout_files=rotations,
+        signed_count=len(signed_stamps),
+        unmatched_signed_stamps_ns=unmatched,
+        first_active_phase_count=len(first_phase),
+        accept_log_only_stamps_ns=sorted(rows.keys() - first_phase.keys()),
+    )
+
+
 def analyze(workspace, base, out, tag, body_folder=None, score_folder=None):
     study = workspace / "outputs/r1_unknown_task_lookahead_20261117"
     sys.path.insert(
@@ -211,9 +310,7 @@ def analyze(workspace, base, out, tag, body_folder=None, score_folder=None):
     )
     from audit_original_window_time import joint_samples
 
-    score = json.loads(
-        ((score_folder or base / "window_scores") / (tag + ".json")).read_text()
-    )
+    score_file = (score_folder or base / "window_scores") / (tag + ".json")
     report_name = tag + "_whole_body.json"
     body_file = (
         body_folder / report_name
@@ -287,6 +384,43 @@ def analyze(workspace, base, out, tag, body_folder=None, score_folder=None):
         )
     with ZipFile(archive_path) as archive:
         signed = signed_queries(archive, qs)
+        winning, tracker_meta = tracker_acceptances(
+            score_file, archive, run, tag, set(signed)
+        )
+        if tracker_meta.get("unmatched_signed_stamps_ns"):
+            unseen = []
+            for candidate in high:
+                x, y, height = candidate["center_m"]
+                ix, iy, iz = cell_index(candidate["center_m"])
+                unseen.append(
+                    dict(
+                        scene=tag,
+                        index_x=ix,
+                        index_y=iy,
+                        index_z=iz,
+                        x_m=x,
+                        y_m=y,
+                        height_m=height,
+                        high_band=0.5 - 1e-8 <= height <= 0.8 + 1e-8,
+                        unsupported_joint_samples=candidate["samples"],
+                        classification="unresolved",
+                        reason="tracker_acceptance_not_recorded",
+                    )
+                )
+            return (
+                unseen,
+                [],
+                [],
+                dict(
+                    tag=tag,
+                    status="unresolved_tracker_acceptance",
+                    tracker=tracker_meta,
+                    candidate=query_meta,
+                    execution=exec_meta,
+                    checked_signed_segments=0,
+                    archive_sha256=receipt["result"]["archive_sha256"],
+                ),
+            )
         audited_paths = trajectory_knots(archive, "audited_candidate_trajectory")
         committed_paths = trajectory_knots(archive, "committed_trajectory")
         joint = joint_samples(archive)
@@ -309,7 +443,6 @@ def analyze(workspace, base, out, tag, body_folder=None, score_folder=None):
         }
         if policies != {("primitive", 0.0, 0.0)}:
             raise ValueError("Execution contract changed")
-    winning = {int(r["exec_ns"]): r for r in score["timeline"]["trajectories"]}
     window = receipt["result"]["benchmark_window"]
     ns = np.rint(joint[:, 0] * 1e9).astype(np.int64)
     before = np.flatnonzero(ns <= window["start_ros_ns"])[-1]
@@ -494,6 +627,7 @@ def analyze(workspace, base, out, tag, body_folder=None, score_folder=None):
             status="complete",
             candidate=query_meta,
             execution=exec_meta,
+            tracker=tracker_meta,
             geometry_urdf_sha256=urdf_sha,
             joint_samples=int(len(q)),
             archive_sha256=receipt["result"]["archive_sha256"],
@@ -577,12 +711,14 @@ def export(root, base, out, tags, body_folder=None, score_folder=None):
         ws = wb.create_sheet(title)
         if not items:
             continue
-        keys = list(items[0])
+        keys = list(dict.fromkeys(k for item in items for k in item))
         ws.append(keys)
         for r in items:
             ws.append(
                 [
-                    str(r[k]) if k.endswith("_ns") and r[k] is not None else r[k]
+                    str(r[k])
+                    if k.endswith("_ns") and r.get(k) is not None
+                    else r.get(k)
                     for k in keys
                 ]
             )

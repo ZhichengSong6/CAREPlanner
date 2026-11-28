@@ -2,6 +2,9 @@
 """The 10 mm diagnostic needs positive path evidence before excluding an online violation."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+import json
 import sys
 import unittest
 
@@ -10,11 +13,78 @@ import numpy as np
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from attribute_envelope_evidence import classify, map_state, successful_sweep
+from attribute_envelope_evidence import (
+    classify,
+    map_state,
+    successful_sweep,
+    tracker_acceptances,
+)
 from signed_path_clearance import SignedGeometry, center_curve, midpoints_and_bounds
 
 
 class EnvelopeEvidenceTests(unittest.TestCase):
+    def test_missing_score_uses_tracker_and_independent_rosout(self):
+        with TemporaryDirectory() as folder:
+            run = Path(folder)
+            path = run / "window_score.json"
+            archived = run / "window.zip"
+            first = (
+                "accepted committed trajectory seq=2 execution_stamp_ns=123 duration=.4"
+            )
+            second = (
+                "accepted committed trajectory seq=3 execution_stamp_ns=456 duration=.4"
+            )
+            with ZipFile(archived, "w") as z:
+                z.writestr(
+                    "logs/low_level_tracker.log",
+                    "[100.3, 1.012]: " + first + "\n" + second + "\n",
+                )
+                z.writestr(
+                    "run/tracker_summary.csv",
+                    "1031000000,execution_stamp_ns=123 source=active_trajectory seq=2 sample_ros_ns=1030000000 phase_s=0.02\n",
+                )
+            rotation = (
+                run
+                / "baseline/fixed/runtime/outputs/cdf_model_ab/A_ros_logs/uuid/rosout.log.1"
+            )
+            rotation.parent.mkdir(parents=True)
+            rotation.write_text("1.013 INFO " + first + "\n2.014 INFO " + second + "\n")
+            with ZipFile(archived) as z:
+                rows, info = tracker_acceptances(path, z, run, "A", {123, 456, 789})
+            self.assertEqual(rows[123]["tracker_accept_log_ros_s"], 1.012)
+            self.assertEqual(rows[123]["tracker_accept_ros_s"], 1.010)
+            self.assertEqual(
+                rows[456], dict(exec_ns=456, track_seq=3, tracker_accept_ros_s=2.014)
+            )
+            self.assertEqual((info["direct_count"], info["rosout_count"]), (1, 1))
+            self.assertEqual(info["unmatched_signed_stamps_ns"], [789])
+            self.assertEqual(info["accept_log_only_stamps_ns"], [456])
+
+    def test_existing_timeline_takes_precedence_and_requires_signed_ids(self):
+        with TemporaryDirectory() as folder:
+            run = Path(folder)
+            score = run / "score.json"
+            score.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "trajectories": [
+                                {
+                                    "exec_ns": 82,
+                                    "track_seq": 4,
+                                    "tracker_accept_ros_s": 1.2,
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+            rows, info = tracker_acceptances(score, None, run, "A", {81, 82})
+            self.assertEqual(set(rows), {82})
+            self.assertEqual(info["source"], "score_timeline")
+            with self.assertRaises(ValueError):
+                tracker_acceptances(score, None, run, "A", {81})
+
     def test_midpoint_bound_includes_quadratic_overshoot(self):
         q = np.array([[0.0], [0.0]])
         c = center_curve(q, np.array([[1.0], [-1.0]]), np.array([0.0, 0.4]))
