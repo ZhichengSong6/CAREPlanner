@@ -45,12 +45,27 @@ def freeze(root, tag, output):
     )
     from local_chain_rays import cell_key, cell_center
     from viewpoint_goal import frontier_cell
+    from scan_viewpoint_frontiers import active_r1_receipt
 
-    stage = (
-        root
-        / STUDY
-        / ("612_round5/e1" if tag.startswith("c615e1") else "612_round4/d2")
+    stages = [
+        "612_round5/e1r",
+        "612_round5/e1",
+        "612_round4/d2",
+        "612_round3",
+        "612_round2",
+    ]
+    stage = next(
+        (
+            root / STUDY / name
+            for name in stages
+            if (root / STUDY / name / "a2" / (tag + ".json")).is_file()
+        ),
+        None,
     )
+    if stage is None:
+        raise FileNotFoundError(
+            "No original, geometry-audited obstacle recording for " + tag
+        )
     case, archive, rec, model = resolve(root, tag, stage / "window_inputs")
     geo = RobotGeometry(model)
     d2 = stage
@@ -155,11 +170,13 @@ def freeze(root, tag, output):
             / (tag + "_observation.jsonl")
         )
         source_events = []
+        published = None
         for line in trace_path.read_text().splitlines():
             j = json.loads(line)
             f = j["fields"]
             event = j["stage"]
             t = int(round(j["ros_s"] * 1e9))
+            published, confirmed = active_r1_receipt(event, f, published)
             if (
                 event in ("generated", "scheduled", "seen_query")
                 and f.get("observation_token")
@@ -167,7 +184,7 @@ def freeze(root, tag, output):
             ):
                 key = f["observation_token"]
                 cells = set(map(cell_key, f["points"]))
-                if event in ("scheduled", "seen_query"):
+                if confirmed:
                     source_events.append((t, key, cells, event))
                 obligations[key] = (cells, "r1_" + event + "_actual_points")
         # Evaluate when the original R1 actively scheduled or queried its
@@ -182,6 +199,7 @@ def freeze(root, tag, output):
         checks += [(t, None, pts, "vbc_frontier_only") for t, _, pts in bundles if pts]
         checks.sort(key=lambda row: row[0])
         history = OrderedDict()
+        seen_bundle_stamps = set()
         bi = 0
         last = 0
         selected = {}
@@ -192,6 +210,9 @@ def freeze(root, tag, output):
             while bi < len(bundles) and bundles[bi][0] <= t:
                 stamp, key, pts = bundles[bi]
                 bi += 1
+                if key in seen_bundle_stamps:
+                    continue
+                seen_bundle_stamps.add(key)
                 history[key] = pts
                 history.move_to_end(key)
                 if len(history) > 8:

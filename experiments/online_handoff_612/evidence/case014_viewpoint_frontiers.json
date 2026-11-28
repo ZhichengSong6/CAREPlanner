@@ -1,0 +1,900 @@
+{
+  "schema": "case014_viewpoint_optical_fixtures_v1",
+  "cohort_count": 32,
+  "cohort_by_window": [
+    {
+      "tag": "c612aclutter1",
+      "stage": "612_round2",
+      "vbc": {
+        "22,20,19": 3,
+        "21,19,15": 4,
+        "21,20,14": 3,
+        "22,19,19": 14,
+        "21,19,16": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612aclutter2",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 12,
+        "21,19,15": 4,
+        "21,20,14": 4,
+        "22,20,19": 4,
+        "21,19,16": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612aclutter3",
+      "stage": "612_round2",
+      "vbc": {
+        "22,20,19": 3,
+        "21,19,15": 4,
+        "21,20,14": 3,
+        "22,19,19": 6,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612bclutter1",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 9
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612bclutter2",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 15
+      },
+      "token": {
+        "22,19,19": 3
+      }
+    },
+    {
+      "tag": "c612bclutter3",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 6,
+        "21,19,15": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612dclutter1",
+      "stage": "612_round2",
+      "vbc": {
+        "22,20,19": 3,
+        "21,19,15": 4,
+        "21,20,14": 2,
+        "22,19,19": 19,
+        "21,19,16": 1
+      },
+      "token": {
+        "22,19,19": 6
+      }
+    },
+    {
+      "tag": "c612dclutter2",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 12,
+        "22,20,19": 2,
+        "21,19,15": 2,
+        "21,20,14": 2,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612dclutter3",
+      "stage": "612_round2",
+      "vbc": {
+        "21,19,15": 5,
+        "22,19,19": 12,
+        "21,20,16": 1,
+        "21,20,14": 3,
+        "22,19,18": 1,
+        "22,20,19": 3,
+        "21,19,16": 3
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612tclutter1",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 15,
+        "21,19,15": 2,
+        "21,20,14": 2,
+        "22,20,19": 2,
+        "21,19,16": 1
+      },
+      "token": {
+        "22,19,19": 1
+      }
+    },
+    {
+      "tag": "c612tclutter2",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 13,
+        "22,20,19": 3,
+        "21,19,15": 3,
+        "21,20,14": 3
+      },
+      "token": {}
+    },
+    {
+      "tag": "c612tclutter3",
+      "stage": "612_round2",
+      "vbc": {
+        "22,20,19": 3,
+        "21,19,15": 3,
+        "21,20,14": 2,
+        "22,19,19": 6,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "full48_sensing_arrival_611_matched",
+      "stage": "612_round2",
+      "vbc": {
+        "22,19,19": 13,
+        "22,20,19": 2,
+        "21,19,15": 2,
+        "21,20,14": 2,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613cclutter1",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 12,
+        "21,19,15": 2,
+        "21,20,14": 2,
+        "22,20,19": 2,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613cclutter2",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 11,
+        "21,19,15": 4,
+        "21,20,14": 3,
+        "22,20,19": 3,
+        "21,19,16": 3
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613cclutter3",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 14,
+        "21,19,15": 3,
+        "21,20,14": 3,
+        "22,20,19": 3,
+        "21,19,16": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613fclutter1",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 8,
+        "21,19,15": 3,
+        "21,20,14": 3,
+        "22,20,19": 3,
+        "21,19,16": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613mclutter1",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 5,
+        "21,19,15": 4,
+        "21,20,14": 4,
+        "22,20,19": 4,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613mclutter2",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 13,
+        "21,19,15": 3,
+        "22,20,19": 1,
+        "21,20,14": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613mclutter3",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 13,
+        "21,19,15": 4,
+        "21,20,14": 3,
+        "22,20,19": 4,
+        "21,19,16": 3
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613sclutter1",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 6,
+        "22,20,19": 2,
+        "21,19,15": 2,
+        "21,20,14": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613sclutter2",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 7,
+        "21,19,15": 2,
+        "21,20,14": 1,
+        "22,20,19": 1,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613sclutter3",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 14,
+        "22,20,19": 2,
+        "21,19,15": 2,
+        "21,20,14": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613vclutter1",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 14,
+        "22,20,19": 4,
+        "21,19,15": 4,
+        "21,20,14": 4,
+        "21,19,16": 2
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613vclutter2",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 12,
+        "21,19,15": 4,
+        "21,20,14": 4,
+        "22,20,19": 4,
+        "21,19,16": 4
+      },
+      "token": {}
+    },
+    {
+      "tag": "c613vclutter3",
+      "stage": "612_round3",
+      "vbc": {
+        "22,19,19": 6,
+        "21,19,15": 1,
+        "21,20,14": 1,
+        "22,20,19": 1,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c614d2clutter1",
+      "stage": "612_round4/d2",
+      "vbc": {
+        "21,19,15": 3,
+        "22,19,19": 13,
+        "22,20,19": 2,
+        "21,20,14": 2,
+        "21,19,16": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c614d2clutter2",
+      "stage": "612_round4/d2",
+      "vbc": {
+        "22,19,19": 13,
+        "21,19,15": 3,
+        "21,20,14": 3,
+        "22,20,19": 3,
+        "21,19,16": 1
+      },
+      "token": {
+        "22,19,19": 3
+      }
+    },
+    {
+      "tag": "c614d2clutter3",
+      "stage": "612_round4/d2",
+      "vbc": {
+        "22,19,19": 13,
+        "21,19,15": 4,
+        "21,20,14": 3,
+        "22,20,19": 4,
+        "21,19,16": 3
+      },
+      "token": {
+        "22,19,19": 2
+      }
+    },
+    {
+      "tag": "c615e1clutter1",
+      "stage": "612_round5/e1",
+      "vbc": {
+        "21,20,16": 4,
+        "22,18,19": 7,
+        "21,19,16": 7,
+        "22,19,20": 3,
+        "22,19,19": 4,
+        "22,20,18": 1,
+        "21,19,15": 6,
+        "21,20,14": 6,
+        "22,20,19": 6,
+        "22,21,19": 1
+      },
+      "token": {}
+    },
+    {
+      "tag": "c615e1clutter2",
+      "stage": "612_round5/e1",
+      "vbc": {
+        "21,20,16": 7,
+        "22,18,19": 13,
+        "22,19,18": 2,
+        "22,19,19": 13,
+        "22,20,18": 1,
+        "21,19,15": 11,
+        "21,20,14": 11,
+        "22,20,19": 11,
+        "21,19,16": 11,
+        "22,19,20": 6
+      },
+      "token": {}
+    },
+    {
+      "tag": "c615e1rclutter1",
+      "stage": "612_round5/e1r",
+      "vbc": {
+        "21,20,16": 4,
+        "22,18,19": 5,
+        "22,19,18": 1,
+        "22,19,20": 1,
+        "22,19,19": 3,
+        "22,20,18": 1,
+        "21,19,15": 4,
+        "21,20,14": 4,
+        "22,20,19": 4,
+        "21,19,16": 5,
+        "22,21,19": 1
+      },
+      "token": {}
+    }
+  ],
+  "stage": "frozen obstacle trials prior to directed E4",
+  "tracking_envelope_sha256": "6db02e36d3240d3d757527ed43da76047910f0a3e52d55ed0d085c39d5ed7873",
+  "task_roi_sha256": "2cbdcac28a444b7bea36ce1fb0c7f00e4b3003814ece3c64be07de989b34c597",
+  "survey_sha256": "b94f8aaa66e1a4c9a6d6856016d029eab2184639fe59309a69c5a5d10f5b5068",
+  "selected_frontier": [
+    21,
+    20,
+    14
+  ],
+  "online_search_commit": "4595982",
+  "selection": "Original in-corridor VBC frontier with a witnessed optical background in the historical map; every proposed online pose must independently pass E1 and the native gates.",
+  "method": "Each optical witness is counterfactual. Its calibrated finite pixel traverses a closed unknown target and reaches a previously observed occupied cell. It provides no O1 or safety release.",
+  "witnesses": [
+    {
+      "tag": "c614d2clutter2",
+      "ros_ns": 24470000000,
+      "target_cell": [
+        21,
+        20,
+        14
+      ],
+      "target_xyz_m": [
+        0.10000000000000009,
+        0.050000000000000044,
+        0.7000000000000001
+      ],
+      "snapshot_sha256": "314cbc58afab5045769bc1f7a54de280030000e0fbcfa7f16654a9c15178a896",
+      "snapshot": "c614d2clutter2_24470000000.npz",
+      "archive_sha256": "3b57da488e22f917bbd13051badaea26a4d8fd88eed532dd752c82a9c71e684e",
+      "token_bound": false,
+      "supporting_last_eight_bundle_stamps": [
+        24447000000
+      ],
+      "observed_free_face_neighbours": 1,
+      "closed_cell_task_corridor_distance_m": 0.12602070314094638,
+      "bag_sha256": "977ac23835a0fb74044d52849d0617dc57787b7d4bf62a6150da4af7358cb77a",
+      "witness": {
+        "q": [
+          -2.9713714122772217,
+          0.04159263148903847,
+          -3.14,
+          -0.43867743015289307,
+          0.8955700993537903,
+          2.5954885482788086,
+          0.493133544921875
+        ],
+        "sensor_id": 7,
+        "whole_voxel_G_m": 0.011680593979698548,
+        "predicted_ray": {
+          "sensor_id": 7,
+          "pixel_uv": [
+            88,
+            240
+          ],
+          "origin_m": [
+            -0.1548104383621066,
+            0.02304171393112193,
+            0.8355586691351217
+          ],
+          "direction": [
+            0.8648225899894127,
+            0.15301866757784466,
+            -0.4781915674880785
+          ],
+          "target_entry_m": 0.2657313083888339,
+          "target_exit_m": 0.3235466344207453,
+          "background_range_m": 0.43917728648456844,
+          "background_optical_z_m": 0.4151766966017034,
+          "background_kind": "known_occupied",
+          "background_cell": [
+            24,
+            21,
+            13
+          ],
+          "known_occluder_before_target": false,
+          "primitive_occluder_before_return": false,
+          "sampled_pixels_through_target": 42,
+          "pixels_with_supported_return": 24,
+          "foreground_unknown_cells": 4
+        },
+        "links": {
+          "link1": {
+            "reserve_m": 0.010203234865812805,
+            "kind": "unknown",
+            "point": [
+              18,
+              17,
+              4
+            ],
+            "required_m": 0.0023814765509035762,
+            "clearance_m": 0.012584711416716382,
+            "primitive": 4
+          },
+          "link2": {
+            "reserve_m": 0.005765525362598254,
+            "kind": "unknown",
+            "point": [
+              20,
+              21,
+              4
+            ],
+            "required_m": 0.004519186054176807,
+            "clearance_m": 0.01028471141677506,
+            "primitive": 6
+          },
+          "link3": {
+            "reserve_m": 0.01665229073997335,
+            "kind": "unknown",
+            "point": [
+              17,
+              20,
+              11
+            ],
+            "required_m": 0.009246512813391429,
+            "clearance_m": 0.02589880355336478,
+            "primitive": 9
+          },
+          "link4": {
+            "reserve_m": -0.026070015330459065,
+            "kind": "unknown",
+            "point": [
+              17,
+              19,
+              14
+            ],
+            "required_m": 0.01460596680318918,
+            "clearance_m": -0.011464048527269885,
+            "primitive": 13
+          },
+          "wrist_link1": {
+            "reserve_m": -0.02593820067281679,
+            "kind": "unknown",
+            "point": [
+              16,
+              18,
+              18
+            ],
+            "required_m": 0.018810433581725412,
+            "clearance_m": -0.007127767091091378,
+            "primitive": 19
+          },
+          "wrist_link2": {
+            "reserve_m": -0.02482872227323547,
+            "kind": "unknown",
+            "point": [
+              15,
+              18,
+              18
+            ],
+            "required_m": 0.019323524545102968,
+            "clearance_m": -0.005505197728132502,
+            "primitive": 20
+          },
+          "wrist_link3": {
+            "reserve_m": -0.02393057205090106,
+            "kind": "unknown",
+            "point": [
+              16,
+              18,
+              17
+            ],
+            "required_m": 0.02066172083629391,
+            "clearance_m": -0.003268851214607146,
+            "primitive": 21
+          }
+        },
+        "worst_link": "link4",
+        "worst_reserve_m": -0.026070015330459065,
+        "passes_E1_at_endpoint": false,
+        "measured_ray": false,
+        "native_release": false
+      },
+      "optical_record_sha256": "734bfc55f551e6f9e873bc45bc3d3d2a335f12830acc3a2c967542be883ecf16"
+    },
+    {
+      "tag": "c614d2clutter2",
+      "ros_ns": 24470000000,
+      "target_cell": [
+        21,
+        19,
+        15
+      ],
+      "target_xyz_m": [
+        0.10000000000000009,
+        1.1102230246251565e-16,
+        0.75
+      ],
+      "snapshot_sha256": "314cbc58afab5045769bc1f7a54de280030000e0fbcfa7f16654a9c15178a896",
+      "snapshot": "c614d2clutter2_24470000000.npz",
+      "archive_sha256": "3b57da488e22f917bbd13051badaea26a4d8fd88eed532dd752c82a9c71e684e",
+      "token_bound": false,
+      "supporting_last_eight_bundle_stamps": [
+        24447000000
+      ],
+      "observed_free_face_neighbours": 1,
+      "closed_cell_task_corridor_distance_m": 0.1214502042625307,
+      "bag_sha256": "977ac23835a0fb74044d52849d0617dc57787b7d4bf62a6150da4af7358cb77a",
+      "witness": {
+        "q": [
+          3.14,
+          -0.011319071054458618,
+          -0.22939616441726685,
+          0.8365315794944763,
+          0.06257349252700806,
+          -2.545865774154663,
+          0.1357155591249466
+        ],
+        "sensor_id": 7,
+        "whole_voxel_G_m": 0.048151029282803,
+        "predicted_ray": {
+          "sensor_id": 7,
+          "pixel_uv": [
+            128,
+            240
+          ],
+          "origin_m": [
+            -0.185964550786425,
+            -0.09315792759427347,
+            0.7975441139276999
+          ],
+          "direction": [
+            0.920309496346024,
+            0.34320757881304687,
+            -0.18772050708596966
+          ],
+          "target_entry_m": 0.2835617276824295,
+          "target_exit_m": 0.33789127681619247,
+          "background_range_m": 0.6528008890982739,
+          "background_optical_z_m": 0.6219564042208572,
+          "background_kind": "known_occupied",
+          "background_cell": [
+            27,
+            22,
+            13
+          ],
+          "known_occluder_before_target": false,
+          "primitive_occluder_before_return": false,
+          "sampled_pixels_through_target": 39,
+          "pixels_with_supported_return": 12,
+          "foreground_unknown_cells": 5
+        },
+        "links": {
+          "link1": {
+            "reserve_m": 0.02003876397584022,
+            "kind": "unknown",
+            "point": [
+              18,
+              21,
+              5
+            ],
+            "required_m": 0.0023814765509035762,
+            "clearance_m": 0.022420240526743795,
+            "primitive": 4
+          },
+          "link2": {
+            "reserve_m": 0.01268068711857737,
+            "kind": "unknown",
+            "point": [
+              19,
+              21,
+              5
+            ],
+            "required_m": 0.004519186054176807,
+            "clearance_m": 0.017199873172754176,
+            "primitive": 5
+          },
+          "link3": {
+            "reserve_m": -7.128517656161334e-05,
+            "kind": "unknown",
+            "point": [
+              19,
+              17,
+              10
+            ],
+            "required_m": 0.009246512813391429,
+            "clearance_m": 0.009175227636829816,
+            "primitive": 10
+          },
+          "link4": {
+            "reserve_m": -0.028396273530473484,
+            "kind": "unknown",
+            "point": [
+              17,
+              19,
+              13
+            ],
+            "required_m": 0.01460596680318918,
+            "clearance_m": -0.013790306727284304,
+            "primitive": 13
+          },
+          "wrist_link1": {
+            "reserve_m": -0.017379094086592405,
+            "kind": "unknown",
+            "point": [
+              14,
+              17,
+              16
+            ],
+            "required_m": 0.018810433581725412,
+            "clearance_m": 0.0014313394951330077,
+            "primitive": 19
+          },
+          "wrist_link2": {
+            "reserve_m": -0.024721828296225164,
+            "kind": "known_occupied",
+            "point": [
+              14,
+              18,
+              16
+            ],
+            "required_m": 0.0,
+            "clearance_m": -0.024721828296225164,
+            "primitive": 20
+          },
+          "wrist_link3": {
+            "reserve_m": -0.027443006391201015,
+            "kind": "unknown",
+            "point": [
+              15,
+              17,
+              16
+            ],
+            "required_m": 0.02066172083629391,
+            "clearance_m": -0.006781285554907104,
+            "primitive": 24
+          }
+        },
+        "worst_link": "link4",
+        "worst_reserve_m": -0.028396273530473484,
+        "passes_E1_at_endpoint": false,
+        "measured_ray": false,
+        "native_release": false
+      },
+      "optical_record_sha256": "7e887f988b1f0c99487bc579c460fe401df9612f5db5843821e4d3a4b355d5cc"
+    },
+    {
+      "tag": "c614d2clutter2",
+      "ros_ns": 24470000000,
+      "target_cell": [
+        21,
+        19,
+        16
+      ],
+      "target_xyz_m": [
+        0.10000000000000009,
+        1.1102230246251565e-16,
+        0.8
+      ],
+      "snapshot_sha256": "314cbc58afab5045769bc1f7a54de280030000e0fbcfa7f16654a9c15178a896",
+      "snapshot": "c614d2clutter2_24470000000.npz",
+      "archive_sha256": "3b57da488e22f917bbd13051badaea26a4d8fd88eed532dd752c82a9c71e684e",
+      "token_bound": false,
+      "supporting_last_eight_bundle_stamps": [
+        24447000000
+      ],
+      "observed_free_face_neighbours": 2,
+      "closed_cell_task_corridor_distance_m": 0.09074477467470468,
+      "bag_sha256": "977ac23835a0fb74044d52849d0617dc57787b7d4bf62a6150da4af7358cb77a",
+      "witness": {
+        "q": [
+          2.790668249130249,
+          0.2697466313838959,
+          -1.302975058555603,
+          0.3559466600418091,
+          -0.2929176688194275,
+          -2.1401891708374023,
+          -0.31984812021255493
+        ],
+        "sensor_id": 7,
+        "whole_voxel_G_m": 0.015465077688805423,
+        "predicted_ray": {
+          "sensor_id": 7,
+          "pixel_uv": [
+            192,
+            240
+          ],
+          "origin_m": [
+            -0.17740950438185787,
+            -0.07544085692558028,
+            0.8700365841330967
+          ],
+          "direction": [
+            0.9169435256460806,
+            0.24151083560363895,
+            -0.31762727694857656
+          ],
+          "target_entry_m": 0.27527268291033474,
+          "target_exit_m": 0.29920787989654607,
+          "background_range_m": 0.6229155580103239,
+          "background_optical_z_m": 0.5688308584923538,
+          "background_kind": "known_occupied",
+          "background_cell": [
+            27,
+            21,
+            13
+          ],
+          "known_occluder_before_target": false,
+          "primitive_occluder_before_return": false,
+          "sampled_pixels_through_target": 41,
+          "pixels_with_supported_return": 5,
+          "foreground_unknown_cells": 4
+        },
+        "links": {
+          "link1": {
+            "reserve_m": 0.005292344540288199,
+            "kind": "unknown",
+            "point": [
+              21,
+              20,
+              4
+            ],
+            "required_m": 0.0023814765509035762,
+            "clearance_m": 0.007673821091191775,
+            "primitive": 4
+          },
+          "link2": {
+            "reserve_m": 0.002304481090299404,
+            "kind": "unknown",
+            "point": [
+              21,
+              20,
+              4
+            ],
+            "required_m": 0.004519186054176807,
+            "clearance_m": 0.006823667144476211,
+            "primitive": 6
+          },
+          "link3": {
+            "reserve_m": -0.02345374193272496,
+            "kind": "unknown",
+            "point": [
+              17,
+              19,
+              10
+            ],
+            "required_m": 0.009246512813391429,
+            "clearance_m": -0.014207229119333531,
+            "primitive": 9
+          },
+          "link4": {
+            "reserve_m": -0.03161407793440044,
+            "kind": "unknown",
+            "point": [
+              17,
+              20,
+              12
+            ],
+            "required_m": 0.01460596680318918,
+            "clearance_m": -0.017008111131211263,
+            "primitive": 13
+          },
+          "wrist_link1": {
+            "reserve_m": -0.014963445234574995,
+            "kind": "unknown",
+            "point": [
+              14,
+              19,
+              17
+            ],
+            "required_m": 0.018810433581725412,
+            "clearance_m": 0.003846988347150417,
+            "primitive": 17
+          },
+          "wrist_link2": {
+            "reserve_m": -0.03168752026905115,
+            "kind": "unknown",
+            "point": [
+              14,
+              18,
+              17
+            ],
+            "required_m": 0.019323524545102968,
+            "clearance_m": -0.012363995723948189,
+            "primitive": 20
+          },
+          "wrist_link3": {
+            "reserve_m": -0.02423463257204169,
+            "kind": "unknown",
+            "point": [
+              14,
+              18,
+              18
+            ],
+            "required_m": 0.02066172083629391,
+            "clearance_m": -0.0035729117357477793,
+            "primitive": 21
+          }
+        },
+        "worst_link": "wrist_link2",
+        "worst_reserve_m": -0.03168752026905115,
+        "passes_E1_at_endpoint": false,
+        "measured_ray": false,
+        "native_release": false
+      },
+      "optical_record_sha256": "7c4fdcb9d49492a0b2a09e9d2953edf46f403794c59ecff5d5ab66cac956e93e"
+    }
+  ]
+}
