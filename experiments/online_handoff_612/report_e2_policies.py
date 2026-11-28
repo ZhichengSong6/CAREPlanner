@@ -12,7 +12,13 @@ from audit_mount_envelope import replay
 from audit_volumetric_unknown import URDF, models, transforms
 from compute_fixed_mount_mask import ORIGIN, RESOLUTION, RobotGeometry, distance, radius
 from directional_guards import STUDY, load_inputs, read
-from e2_evidence_replay import CLASSES, VARIANTS, MISSING, signature
+from e2_evidence_replay import (
+    CLASSES,
+    VARIANTS,
+    MISSING,
+    same_link_center_distances,
+    signature,
+)
 from e2_window_inputs import historical, write
 
 POLICIES = ("scheme1", "scheme2", "scheme3")
@@ -408,6 +414,7 @@ def process(root, out, tag, e0_dir):
     ):
         raise ValueError("A raw packet lacks a verified physical source: " + tag)
     center_changes = exact_center_distances(geometry, d["q0"], cells)
+    same_link_center_distances(geometry, transforms(geometry, d["q0"][None])[0], cells)
     fixed = read(root / STUDY / "612_round2/fixed_mount_voxels.json")
     if fixed["urdf_sha256"] != geometry.sha:
         raise ValueError("Fixed-mount set came from another robot")
@@ -430,6 +437,15 @@ def process(root, out, tag, e0_dir):
         initial_cells=int(np.count_nonzero(d["prior"])),
         fixed_mount_cell_count=len(mount),
         initial_unsupported_unique_coarse_cells=len(startup_unsupported),
+        initial_unmarked_and_closed_link_cell_pairs=sum(
+            not (c["prior_flag"] or c["certified_tof_at_start"] or c["hit_at_start"])
+            for c in cells
+        ),
+        initial_unmarked_all_link_cube_face_only_pairs=sum(
+            not (c["prior_flag"] or c["certified_tof_at_start"] or c["hit_at_start"])
+            and c["boundary_contact_only"]
+            for c in cells
+        ),
         initial_unsupported_cells_in_mount_mask=len(startup_unsupported & mount),
         accepted_raw_packets=len(d["packets"]),
         all_verified_physical_packets=body["exact_source_packets"],
@@ -506,6 +522,10 @@ def process(root, out, tag, e0_dir):
                 y_m=c["center_xyz"][1],
                 z_m=c["center_xyz"][2],
                 moving_link_cube_in_fixed_mount_mask=tuple(c["index"]) in mount,
+                boundary_contact_only_by_solid_support=c["boundary_contact_only"],
+                full_link_coarse_depth_upper_mm=c[
+                    "body_depth_upper_from_complete_link_aabbs_mm"
+                ],
                 q0_center_signed_distance_mm=c["center_signed_distance_m"] * 1e3,
                 current_bootstrap_radius_mm=c["current_radius_m"] * 1e3,
                 minimum_same_link_radius_to_cover_center_mm=c[
@@ -831,7 +851,7 @@ def markdown(path, rows, reports, source_rows):
         "",
         "起始整格按原始地图初始快照取值，连续版本直接测量 q0 几何及逐链膨胀。在标记格内，连续版本能剔除扩展体之外的角落。未标记相邻格内也可能含有真实 q0 几何。两种先验的覆盖集合没有全局包含关系。起始表列出每个未标为可用的完整体素、来源连杆、格心距和该连杆单独覆盖这个格心所需的最小膨胀量。50 mm 格的半对角是 43.301 mm。固定连杆从机体查询中排除，运动连杆与固定安装区体素的相交仍然参与审核。[起始逐格](initial_uncovered_cells.csv)",
         "",
-        "体积以 10 mm 子格中心采样，每个命中的中心代表 1 cm³。子格中心到角点最远 8.660 mm。射线只有在子格内部走过正长度才归为穿越，测得射线端点不证明小格填满。每个实测中心在每个版本里只计一类。实体总体积按世界坐标取并集。同一位置优先计起始先验。同步保留整格 ToF 已用证据、真实射线通过的子格、此前无接触实测机体同位置扫过的部分、地面可解释格及其余部分。已知占据单列，已有整格 ToF 支持的部分也单列。当前姿态不能给自身或假设轨迹增加历史证据。地图首层立方体跨 −25 到 +25 mm，实际地面支撑上限为 +7 mm，完全受支撑解释的 50 mm 格数为 0。近地汇总选格心高 0、50、100 mm。[体积、深度和分位数](measured_categories.csv) · [按连杆与高度的体积](link_height_volumes.csv) · [近地](near_ground.csv)",
+        "体积以 10 mm 子格中心采样，每个命中的中心代表 1 cm³。子格中心到角点最远 8.660 mm。射线只有在子格内部走过正长度才归为穿越，测得射线端点不证明小格填满。每个实测中心在每个版本里只计一类。实体总体积按世界坐标取并集。同一位置优先计起始先验。同步保留整格 ToF 已用证据、真实射线通过的子格、此前无接触实测机体同位置扫过的部分、地面可解释格及其余部分。已知占据单列，已有整格 ToF 支持的部分也单列。当前姿态不能给自身或假设轨迹增加历史证据。地图首层立方体跨 −25 到 +25 mm，实际地面支撑上限为 +7 mm，完全受支撑解释的 50 mm 格数为 0。近地汇总选格心高 0、50、100 mm。[体积、深度和分位数](measured_categories.csv) · [按连杆与高度的体积](link_height_volumes.csv) · [近地](near_ground.csv) · [K2 全窗与原52](k2.md)",
         "",
         "实测帧间隔约 10 ms。曲线保留每个原始结点，并按原跟踪器插值使采样间隔不超过 10 ms。判据 2、3 在真实 URDF 表面可提供正深度见证。有体积中心或正深度见证即可证明存在未支持穿入。仅有几何上界的情况保留为未定。亚采样体积和帧间运动仍有分辨率边界。原终审时冻结当时可用的真实地图与机体扫掠史。每条原轨迹的首个见证按轨迹相位给出。对已签发轨迹才可用执行戳对齐实测执行。后来的跟踪器覆盖可能使原轨迹的后段没有实际执行。[逐轨迹首次见证](curve_first_violations.csv) · [逐窗首段与分母](per_window.csv) · [实测连续事件](never_events.csv)",
         "",
@@ -937,6 +957,9 @@ def render(root, out, tags, jobs):
         ),
     )
     markdown(out / "report.md", fields, data, receipts)
+    from report_e2_k2 import generate
+
+    generate(root, out, tags)
 
 
 if __name__ == "__main__":
