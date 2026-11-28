@@ -228,6 +228,16 @@ def generate(root, out, tags):
             "",
             "主表在完整 50 mm 方格内查询实测 URDF 连杆本体，以 10 mm 中心估算体积。已认证的 ToF 整格和已知占据单列。剩余子体积按起始先验、真实射线穿过、既往无接触本体扫过、已知地面及无上述证据依次唯一分类。方案1的逐连杆 E1 裕量只用于格心比较，独立列在三方案表中。E1 首版与修订版、E4 的定向窗在组表中分别给出。未进入任务窗的启动保留原始错误与哈希。[三方案表](policy_table.csv) · [启动排除清单](excluded_launches.json)",
         ]
+    from report_e2_d0_matched import generate as compare_d0
+
+    d0_files = root / STUDY / "612_round4/d0/frames"
+    overlap = [t for t in tags if (d0_files / (t + ".npz")).is_file()]
+    if overlap:
+        compare_d0(root, out, overlap)
+        lines += [
+            "",
+            "原 D0 与 E2 的实测时间戳逐条精确关联，另列纯体积、纯表面和并集的旧新帧数与连续次数。[D0 同帧对照](k2_d0_matched.md)",
+        ]
     (out / "k2.md").write_text("\n".join(lines) + "\n")
 
 
