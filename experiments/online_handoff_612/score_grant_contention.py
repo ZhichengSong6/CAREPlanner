@@ -62,21 +62,42 @@ def score(root):
     for path in sorted((root / "native").glob("c613[ms]*.json")):
         native = json.loads(path.read_text())["grant"]
         tag = path.stem
+        funnel = root / "funnel" / path.name
+        direction_rows = json.loads(funnel.read_text()) if funnel.is_file() else {}
+        operations = {
+            r["request_id"]: "replace" for r in direction_rows.get("requests", [])
+        }
+        operations.update(
+            {
+                i: "owner_promotion"
+                for i in direction_rows.get("native_owner_promotions_excluded", [])
+            }
+        )
         for event in native["rows"]:
             base, observed = breakdown(event)
-            grants.append(dict(tag=tag, **base))
-            acquires.extend(dict(tag=tag, **detail) for detail in observed)
+            operation = operations.get(event["request_id"], "unresolved")
+            grants.append(dict(tag=tag, operation=operation, **base))
+            acquires.extend(
+                dict(tag=tag, operation=operation, **detail) for detail in observed
+            )
         for missed in native["missing"]:
             grants.append(
                 dict(
                     tag=tag,
                     request_id=missed,
+                    operation=operations.get(missed, "unresolved"),
                     has_separate_acquire_trace=False,
                     unprocessed_or_missing_receipt=True,
                 )
             )
     write_table(root / "c5_lock_grants.csv", grants)
-    write_table(root / "c5_lock_acquires.csv", acquires)
+    path = root / "c5_lock_acquires.csv"
+    if acquires:
+        write_table(path, acquires)
+    else:
+        temp = path.with_suffix(".writing")
+        temp.write_text("tag,operation,request_id,lock,acquired,call_ms,holder_stack\n")
+        temp.replace(path)
 
 
 if __name__ == "__main__":
