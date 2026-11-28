@@ -8,13 +8,16 @@ import sys
 from pathlib import Path
 
 
-ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure")
+ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure",
+                 "chain_target", "chain")
 
 
 def round3_switches(stage):
     if stage not in ROUND3_STAGES:
         raise ValueError("Unknown round-three stage: " + stage)
-    slow_measure = stage == "slow_measure"
+    chain = stage in ("chain_target", "chain")
+    directed = stage == "chain_target"
+    slow_measure = stage == "slow_measure" or chain
     if slow_measure:
         stage = "snapshot"
     switches = {
@@ -31,7 +34,27 @@ def round3_switches(stage):
     }
     if slow_measure:
         switches["CARE_SLOW_MOTION_DIAGNOSTICS"] = True
-    return {name: str(enabled).lower() for name, enabled in switches.items()}
+    if chain:
+        switches["CARE_LOCAL_OBSERVATION_CHAIN"] = True
+    environment = {name: str(enabled).lower() for name, enabled in switches.items()}
+    if directed:
+        environment["CARE_LOCAL_OBSERVATION_CHAIN_CELL"] = "17,20,11"
+    return environment
+
+
+def record_chain_packets(script):
+    """Include the gate's original payload alongside its source/TF provenance in the same bag."""
+    anchor = " /care_planner/perception/tof_ray_observations/source_provenance "
+    topic = " /care_planner/perception/task_tof_ray_observations "
+    lines = script.splitlines(keepends=True)
+    indices = [i for i, line in enumerate(lines) if "exec rosbag record " in line
+               and "geometry_observations.bag" in line and anchor in line]
+    if len(indices) != 1:
+        raise ValueError("Cannot identify the original geometry recorder")
+    i = indices[0]
+    if topic not in lines[i]:
+        lines[i] = lines[i].replace(anchor, topic + anchor.lstrip(), 1)
+    return "".join(lines)
 
 
 def checked_snapshot(source_tree, native, digest):
@@ -164,6 +187,18 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None):
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
         changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
+        if stage in ("chain_target", "chain"):
+            recorder = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
+            script = runtime / recorder
+            original_digest = digest(script)
+            temp = script.with_suffix(".with_raw_rays")
+            temp.write_text(record_chain_packets(script.read_text()))
+            shutil.copymode(script, temp)
+            os.replace(temp, script)
+            changed.append(recorder)
+            deployment["geometry_recorder"] = dict(
+                original_sha256=original_digest, with_raw_packets_sha256=digest(script)
+            )
         if stage in ("p1a", "dispatch") or round3:
             common = (
                 "vbc_blocker_aware_acquisition_impl.py",

@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from run_baseline import checked_snapshot, round3_switches
+from run_baseline import checked_snapshot, round3_switches, record_chain_packets
 from trace_round3_window import (
     joined_exhaustions,
     native_events,
@@ -21,6 +21,23 @@ from trace_round3_window import (
 
 
 class RoundThreeWindowTest(unittest.TestCase):
+    def test_chain_directed_run_preserves_frozen_configuration(self):
+        base = round3_switches("slow_measure")
+        chain = round3_switches("chain")
+        self.assertEqual(chain, dict(base, CARE_LOCAL_OBSERVATION_CHAIN="true"))
+        self.assertEqual(round3_switches("chain_target"),dict(chain, CARE_LOCAL_OBSERVATION_CHAIN_CELL="17,20,11"))
+        self.assertNotIn("CARE_LOCAL_OBSERVATION_CHAIN", round3_switches("snapshot"))
+
+    def test_only_evidence_bag_gets_original_gate_packet(self):
+        first = "exec rosbag record geometry_observations.bag /clock /care_planner/perception/tof_ray_observations/source_provenance /tf\n"
+        other = "exec rosbag record other.bag /clock\n"
+        result = record_chain_packets(first + other)
+        self.assertTrue(result.endswith(other))
+        self.assertEqual(result.count("/care_planner/perception/task_tof_ray_observations"),1)
+        self.assertEqual(record_chain_packets(result),result)
+        with self.assertRaises(ValueError):
+            record_chain_packets(other)
+
     def test_each_treatment_adds_exactly_one_behavior(self):
         order = ("measure_first", "measure", "contract", "budget", "snapshot")
         flags = (
