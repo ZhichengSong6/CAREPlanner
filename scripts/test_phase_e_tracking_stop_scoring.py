@@ -110,10 +110,9 @@ class StopTests(unittest.TestCase):
             for i, t in enumerate([40_000_000, 60_000_000])
         }
         bounds = dict(status="far", lower_extra_m=0.015, upper_extra_m=0.016)
-        with (
-            patch.object(audit, "known_bounds", return_value=(None, None, None, None)),
-            patch.object(audit, "stop_bounds", return_value=bounds),
-        ):
+        map_fixture = patch.object(audit, "known_bounds", return_value=(None,) * 4)
+        sweep_fixture = patch.object(audit, "stop_bounds", return_value=bounds)
+        with map_fixture, sweep_fixture:
             r = audit.stop_result(e, samples, None, None, np.ones(7), 100, {}, ())
             self.assertEqual(
                 (r["spatial_status"], len(r["independent_physics_samples"])),
