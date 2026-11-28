@@ -112,6 +112,11 @@ def freeze(root, out, tag):
             )
         },
         "strict_success": receipt["result"]["strict_success"],
+        "sampled_absolute_body_unknown": {
+            k: v
+            for k, v in read(out / "a2" / (tag + ".json"))["absolute_body"].items()
+            if k in ("samples", "unobserved_samples", "unobserved_unique")
+        },
         "final_position_error_m": receipt["result"]["final_position_error_m"],
         "contacts": receipt["result"]["contact_events"],
         "execution_vbc": receipt["result"]["execution_vbc"],
@@ -266,6 +271,23 @@ def write_report(out, record, group, slow_groups):
         "| 配置 | 场景 | 窗口数 | 跟踪器保持 | 执行中低参考 | 参考已动、实测近静止 |",
         "|---|---|---:|---:|---:|---:|",
     ]
+    failures = [
+        (tag, r)
+        for tag, r in record["frozen_new_runs"].items()
+        if r["execution_vbc"]["unsafe"]
+        or r["sampled_absolute_body_unknown"]["unobserved_samples"]
+    ]
+    for tag, r in failures:
+        b = r["sampled_absolute_body_unknown"]
+        v = r["execution_vbc"]
+        text = f"**{tag} 未通过绝对护栏。** 执行 VBC 判违规 {v['unsafe']}/{v['records']} 条，实测机体覆盖未先观测中心 {b['unobserved_samples']}/{b['samples']} 个样本，共 {b['unobserved_unique']} 个体素，接触事件 {len(r['contacts'])} 次。"
+        incident = out / (tag + "_safety_incident.json")
+        if incident.exists():
+            e = read(incident)
+            c = e["actual_signed_curve_to_center"]
+            m = e["measured_body_analytic"]
+            text += f"已签发曲线距该中心的连续最小净距介于 {1000 * c['continuous_lower_m']:.3f} 与 {1000 * c['sampled_upper_m']:.3f} mm，实际机体最深越过该中心 {abs(1000 * m['most_inside_distance_m']):.3f} mm。[原图回执与逐轨迹核查]({incident.name})"
+        lines[2:2] = [text, ""]
     for (stage, scene), items in sorted(group.items()):
         if stage not in ("D2 native measurement", "snapshot", "C5", "C5 snapshot"):
             continue
@@ -284,7 +306,7 @@ def write_report(out, record, group, slow_groups):
         "",
         "两组各三次、种子一致。其余历史配置的计算结果保存在 [分组表](m2_by_group_and_scene.csv)。",
         "",
-        "| 新增场景 | 任务前缀低速 | 认证刹车中低速 | 零速尾段 | 前缀内 GCDF 有力乘子 | 当时所有 GCDF 行都是软 UNKNOWN | 独立 VBC 几何行有力乘子 |",
+        "| 新增场景 | 任务前缀低速 | 认证刹车中低速 | 零速尾段 | 前缀内 GCDF 约束有正乘子 | 当时所有 GCDF 行都是软 UNKNOWN | 独立 VBC 几何行有正乘子 |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for scene, items in sorted(slow_groups.items()):
