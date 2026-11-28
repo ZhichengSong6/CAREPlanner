@@ -155,6 +155,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tag", required=True)
 parser.add_argument("--output-dir", required=True, type=Path)
 parser.add_argument(
+    "--mount-output-dir",
+    type=Path,
+    help="Output root for CARE_FIXED_MOUNT_AUDIT fixed-support and moving-link reports",
+)
+parser.add_argument(
     "--source-report",
     type=Path,
     help="Original body replay that authenticated a subsequently compacted adapter log",
@@ -501,6 +506,23 @@ np.savez_compressed(
 (args.output_dir / (args.tag + "_whole_body.json")).write_text(
     json.dumps(report, indent=2) + "\n"
 )
+if os.environ.get("CARE_FIXED_MOUNT_AUDIT", "false") == "true":
+    from audit_mount_envelope import classify_window
+    from compute_fixed_mount_mask import RobotGeometry, mask_record, write_json
+
+    urdf = (
+        STUDY
+        / "fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"
+    )
+    output = args.mount_output_dir or args.output_dir
+    geometry = RobotGeometry(urdf)
+    mask = mask_record(geometry, LO, RES, 0.01, SHAPE.tolist())
+    mask_sha = write_json(output / "fixed_mount_voxels.json", mask)
+    classified = classify_window(
+        geometry, mask, mask_sha, args.tag, archive, report,
+        args.output_dir / (args.tag + "_first_free.npz"),
+    )
+    write_json(output / "a2" / (args.tag + ".json"), classified)
 print(
     json.dumps(
         {
