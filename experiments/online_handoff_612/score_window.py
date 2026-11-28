@@ -469,6 +469,7 @@ def score(
     metrics = dict(
         M0_60s_qualified=False if not result["strict_success"] else None,
         M1_on_time_fraction=ontime / len(children) if children else None,
+        signed_without_tracker_acceptance=d["unaccepted"],
         M1_on_time=ontime,
         M1_eligible=len(children),
         M2_near_static_s=summary["near_static_s"],

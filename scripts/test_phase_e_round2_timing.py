@@ -19,6 +19,7 @@ sys.path[:0] = [
 os.environ.setdefault("CARE_612_ANALYSIS_TMP", "/tmp")
 from handoff_data import (
     REPLAN_REQUEST,
+    classify_unaccepted,
     counter_dispositions,
     finish_request_counters,
     match_raw_headers,
@@ -46,6 +47,12 @@ class RoundTimingTests(unittest.TestCase):
         with archive("") as z:self.assertEqual(records(z),[])
         with archive("1000,request_id=1") as z:
             with self.assertRaises(ValueError):records(z)
+
+    def test_signed_during_braking_requires_a_distinct_tracker_receipt(self):
+        accepted={11:{"seq":7},33:{"seq":9}}
+        self.assertEqual(classify_unaccepted([11,22,33],accepted,{11,33},{},[(24,11)])[22]["stopping_execution_ns"],11)
+        with self.assertRaises(ValueError):classify_unaccepted([11,22,33],accepted,{11,22},{},[(24,11)])
+        with self.assertRaises(ValueError):classify_unaccepted([11,22,33],accepted,{11},{},[(34,11)])
 
     def test_m4_includes_flight_from_cpp_authorization_and_receiver_contention(self):
         window = dict(

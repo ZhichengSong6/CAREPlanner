@@ -69,6 +69,26 @@ def tracker_duration(line, start, seq, previous):
     return previous["dur"] if previous and previous["seq"] == seq else None
 
 
+def classify_unaccepted(signed,accepted,tracker_stamps,requests,stop_refusals):
+    missing=set(signed)-set(accepted)
+    if not missing:return {}
+    if missing & (set(tracker_stamps)|{r["st"] for r in requests.values()}):
+        raise ValueError("Missing receive receipt despite native tracker ownership")
+    ordered=sorted(signed)
+    evidence={}
+    for stamp in missing:
+        i=ordered.index(stamp)
+        end=ordered[i+1] if i+1<len(ordered) else stamp+100000001
+        # The tracker logs the previously stopping owner. Associate only one
+        # native refusal before the next signed header, with the same prior owner.
+        proof=[(t,owner) for t,owner in stop_refusals if stamp<=t<end and
+               t-stamp<=100000000 and i and owner==ordered[i-1] and owner in tracker_stamps]
+        if len(proof)!=1:raise ValueError(f"No unique tracker refusal for signed execution {stamp}")
+        t,owner=proof[0]
+        evidence[stamp]=dict(reason="refused_during_verified_braking",refusal_ros_ns=t,stopping_execution_ns=owner)
+    return evidence
+
+
 def match_raw_headers(publications, headers):
     """Match ordered single-publisher streams, rejecting loss, reordering and ambiguous neighbors."""
     stamps = sorted(headers)
@@ -400,12 +420,20 @@ def load(name):
             st == "cancelled" for _, st in c["events"]
         ):
             c["result"] = "cancelled"
+    tracker_stamps={int(r["execution_stamp_ns"]) for _,r in rows(p,"tracker_summary")}
+    stop_refusals=[(round(float(timestr)*1e9),int(owner)) for timestr,owner in re.findall(
+        r",\s*([\d.]+)\]: Reject new execution while stopping token=(\d+)",(p/"low_level_tracker.log").read_text())]
+    unaccepted=classify_unaccepted(commitdata,acc,tracker_stamps,req,stop_refusals)
     commits = []
     for c in candidate_by_tx.values():
         st = c["st"]
         if st is None:
             continue
-        assert st in acc and st in commitdata
+        assert st in commitdata
+        if st in unaccepted:
+            c["tracker_received"]=False
+            continue
+        assert st in acc
         a = acc[st]
         v = c["v"]
         m = commitdata[st]
@@ -469,7 +497,7 @@ def load(name):
         ct["pause"] = round(samples[-1][0] - samples[-1][1] - ct["at"], 9)
     commits.sort(key=lambda ct: ct["at"])
     byst = {ct["st"]: ct for ct in commits}
-    assert set(byst) == set(acc) and set(byst) == set(commitdata)
+    assert set(byst)==set(acc) and (set(byst)|set(unaccepted))==set(commitdata)
     for i, ct in enumerate(commits):
         if i + 1 < len(commits):
             ct["next"] = commits[i + 1]
