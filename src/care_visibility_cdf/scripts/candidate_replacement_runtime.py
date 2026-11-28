@@ -5,6 +5,7 @@ trajectories nor removes obligations/witnesses. All replacement poses must pass
 the existing live-map solver, final GCDF, exact VBC and tracker path.
 """
 import json
+import os
 import threading
 import time
 from collections import deque

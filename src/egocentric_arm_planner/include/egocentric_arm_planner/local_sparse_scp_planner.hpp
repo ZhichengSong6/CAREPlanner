@@ -30,6 +30,7 @@
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
+#include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
 #include "egocentric_arm_planner/execution_response_monitor.hpp"
 #include "egocentric_arm_planner/repair_candidate_failure.hpp"
@@ -443,6 +444,28 @@ private:
   std::string candidate_replacement_trigger_observation_token_;
   bool candidate_replacement_enabled_ = false;
   bool candidate_replacement_execution_v2_ = false;
+  bool replacement_budget_v3_ = false, replacement_budget_bonus_ = false;
+  ReplacementCommitBudget replacement_budget_;
+  struct ReplacementProof { std::string kind, token; unsigned long long request=0, raw=0, audit=0, epoch=0; ReplacementCommitBudget::Points points; };
+  std::map<std::string,ReplacementProof> replacement_proof_;
+  ros::Publisher replacement_task_disposition_pub_;
+  std::string replacement_task_state_, replacement_task_lineage_, replacement_task_reason_;
+  bool replacement_terminal_ack_=false;
+  ros::Time replacement_terminal_intent_;
+  double replacement_terminal_speed_=-1.;
+  ReplacementContinuationWake replacement_wakeup_;
+  bool replacement_submitting_work_=false;
+  ReplacementContinuationWake::Snapshot replacementWakeSnapshotLocked() const;
+  void queueReplacementContinuationLocked(const std::string& trigger,unsigned long long execution=0);
+  void awaitReplacementEvidenceLocked(const std::string& cause);
+  void replacementDebitLocked(const ReplacementCommitBudget::Debit& debit);
+  void replacementDispositionLocked(const std::string& state,const std::string& cause,
+                                    const std::string& lineage,unsigned long long execution=0);
+  void publishDispositionLocked(const std::string& phase,unsigned long long execution);
+  void evaluateReplacementExhaustionLocked(const std::string& cause);
+  void replacementEvidenceLocked();
+  ReplacementCommitBudget::Points replacementPointsLocked() const;
+  bool replacementTerminalLocked() const;
   bool replacement_contract_enabled_ = false;
   ReplacementContractState replacement_contract_;
   ReplacementLeaseIdentity replacement_lease_;

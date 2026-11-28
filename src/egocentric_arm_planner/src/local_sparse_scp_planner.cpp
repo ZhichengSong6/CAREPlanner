@@ -492,11 +492,15 @@ bool LocalSparseSCPPlanner::initialize(
           ROS_INFO_STREAM("[TASK_ROUTE] accepted observed route token=" << msg->header.frame_id);
         });
   }
-  if(terminal_retention_enabled_ || primitive_observation_guard_.knownGroundEnabled() || replacement_contract_enabled_) {
+  if(terminal_retention_enabled_ || primitive_observation_guard_.knownGroundEnabled() || replacement_contract_enabled_ || replacement_budget_v3_) {
     terminal_goal_sub_=nh_.subscribe("/care_planner/ee_target_pose",1,&LocalSparseSCPPlanner::terminalGoalCallback,this);
   }
   if(terminal_retention_enabled_) {
     terminal_audit_sub_=nh_.subscribe("/care_planner/optimized_trajectory",16,&LocalSparseSCPPlanner::terminalAuditCallback,this);
+  }
+  if (replacement_budget_v3_)
+    replacement_task_disposition_pub_=nh_.advertise<std_msgs::String>("/care_planner/task_disposition",8,true);
+  if (terminal_retention_enabled_ || replacement_budget_v3_) {
     terminal_commit_sub_=nh_.subscribe("/care_planner/committed_trajectory",16,&LocalSparseSCPPlanner::terminalCommitCallback,this);
   }
   if (repair_prefix_binding_enabled_) {
@@ -795,7 +799,7 @@ bool LocalSparseSCPPlanner::loadConfig() {
     safe_frontier_recovery_.budget_observer = [this](const char* result, int before,
                                                      int old_segments, bool previous_final) {
       const auto& b = safe_frontier_recovery_;
-      ROS_INFO_STREAM("[REPLACEMENT_BUDGET] result=" << result << " wall_ns=" << ros::WallTime::now().toNSec()
+      ROS_INFO_STREAM("[REPLACEMENT_BUDGET] ledger="<<(replacement_budget_v3_?"steering_geometry":"legacy_shared")<<" result=" << result << " wall_ns=" << ros::WallTime::now().toNSec()
           << " mode_epoch=" << mode_epoch_ << " lineage=" << latest_vbc_obligation_id_
           << " budget_key=" << b.key << " request_id=" << diagnostic_budget_request_
           << " attempts_before=" << before << " attempts_after=" << b.attempts
@@ -806,6 +810,10 @@ bool LocalSparseSCPPlanner::loadConfig() {
   }
   const char* timing = std::getenv("CARE_HANDOFF_TIMING");
   handoff_timing_enabled_ = timing && std::string(timing) == "true";
+  const char* budget=std::getenv("CARE_REPLACEMENT_BUDGET_V3");
+  replacement_budget_v3_=budget && std::string(budget)=="true";
+  const char* bonus=std::getenv("CARE_REPLACEMENT_BUDGET_EVIDENCE_BONUS");
+  replacement_budget_bonus_=replacement_budget_v3_ && bonus && std::string(bonus)=="true";
   const char* contract = std::getenv("CARE_REPLACEMENT_LOCAL_DIRECTION_CONTRACT");
   replacement_contract_enabled_ = contract && std::string(contract) == "true";
   const char* replacement_v2=std::getenv("CARE_REPLACEMENT_EXECUTION_V2");
@@ -1491,6 +1499,7 @@ void LocalSparseSCPPlanner::singleWaypointQCallback(
           "abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos)
     latest_observation_token_ = msg->layout.dim.front().label;
   has_single_waypoint_q_ = true;
+  if (replacement_budget_v3_) replacement_budget_.tokenChanged(latest_observation_token_,mode_epoch_);
   vbc_failure_direction_memory_.observeContext(vbcFailureContextLocked());
   if (changed || previous_token != latest_observation_token_) {
     normal_unknown_no_progress_.reset();
@@ -1735,7 +1744,12 @@ void LocalSparseSCPPlanner::terminalGoalCallback(const geometry_msgs::PoseStampe
   goal.translation()=position;goal.linear()=orientation.toRotationMatrix();
   if(terminal_goal_valid_ && (goal.matrix()-terminal_goal_.matrix()).cwiseAbs().maxCoeff()<=1e-9)return;
   terminal_goal_=goal;terminal_goal_valid_=true;++terminal_goal_revision_;
-  if (replacement_contract_enabled_) {
+  if (replacement_contract_enabled_ || replacement_budget_v3_) {
+    if (!replacement_task_state_.empty()) {
+      replacement_task_state_="task_active";replacement_task_reason_="new_goal";publishDispositionLocked("released",0);
+    }
+    replacement_budget_=ReplacementCommitBudget();replacement_proof_.clear();replacement_wakeup_=ReplacementContinuationWake();
+    replacement_task_state_.clear();replacement_task_lineage_.clear();replacement_terminal_ack_=false;
     replacement_contract_ = ReplacementContractState();
     liveness_.terminal_reason = "none";
   }
@@ -1780,7 +1794,16 @@ void LocalSparseSCPPlanner::terminalAuditCallback(const trajectory_msgs::JointTr
 void LocalSparseSCPPlanner::terminalCommitCallback(const trajectory_msgs::JointTrajectoryConstPtr& msg) {
   if(!msg)return;
   std::lock_guard<std::mutex> lock(mutex_);
-  terminal_retention_.commit(*msg);armTerminalLocked();
+  if (replacement_budget_v3_ && !msg->header.stamp.isZero() && !msg->points.empty() &&
+      msg->header.frame_id==terminal_base_frame_) {
+    std::vector<int> mapping;
+    if (buildTrajectoryMapping(*msg,mapping) && std::all_of(msg->points.begin(),msg->points.end(),
+        [&](const trajectory_msgs::JointTrajectoryPoint& point) {
+          return point.positions.size()==msg->joint_names.size() &&
+              std::all_of(point.positions.begin(),point.positions.end(),[](double q){return std::isfinite(q);});
+        })) replacementDebitLocked(replacement_budget_.executedMessage(msg->header.stamp.toNSec()));
+  }
+  if (terminal_retention_enabled_) { terminal_retention_.commit(*msg);armTerminalLocked(); }
 }
 
 bool LocalSparseSCPPlanner::retainTerminalLocked() {
@@ -1919,7 +1942,7 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
   {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    if (liveness_diagnostics_enabled_) {
+    if (liveness_diagnostics_enabled_ || replacement_budget_v3_) {
       liveness_.tracker_received = ros::SteadyTime::now().toSec();
       liveness_.tracker_state = tracker_fields["execution_state"];
       liveness_.tracker_source = tracker_fields["source"];
@@ -1928,6 +1951,20 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
       parseUnsignedToken(msg->data,"sample_ros_ns",&sample);
       liveness_.tracker_sample_ns = sample;
       if (liveness_.tracker_state.find("HOLD")==std::string::npos) liveness_.interrupt();
+      else if (replacement_budget_v3_ && replacementTerminalLocked() && !replacement_terminal_ack_ &&
+               !plan_running_ && !plan_requested_ && has_joint_state_) {
+        const auto age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
+        const auto& v=latest_joint_state_.velocity;
+        const auto now_ns=ros::Time::now().toNSec();
+        if (sample && sample>=replacement_terminal_intent_.toNSec() && now_ns>=sample && now_ns-sample<=200000000 &&
+            age>=0. && age<=.2 && v.size()==latest_joint_state_.name.size() &&
+            v.size()>=static_cast<std::size_t>(dof_) &&
+            std::all_of(v.begin(),v.end(),[](double u){return std::isfinite(u) && std::abs(u)<=.01;})) {
+          replacement_terminal_speed_=0.;
+          for (double speed:v) replacement_terminal_speed_=std::max(replacement_terminal_speed_,std::abs(speed));
+          replacement_terminal_ack_=true;publishDispositionLocked("tracker_hold_observed",execution_stamp_ns);
+        }
+      }
     }
     if(complete && has_execution_stamp && tracker_fields["execution_aborted"]=="0")
       known_ground_hold_.completed(execution_stamp_ns);
@@ -2684,7 +2721,9 @@ void LocalSparseSCPPlanner::livenessTimer(const ros::WallTimerEvent&) {
       <<" state_evidence_retry_pending="<<(state_evidence_retry_pending_.empty()?"none":state_evidence_retry_pending_)
       <<" state_evidence_retry_key="<<key<<" state_evidence_retry_used="<<state_evidence_retry_used_.count(key)
       <<" safe_frontier_active="<<safe_frontier_recovery_.active<<" safe_frontier_blocked="<<safe_frontier_recovery_.blocked()
-      <<" replacement_attempts="<<safe_frontier_recovery_.attempts<<" replacement_remaining="<<std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts)
+      <<" replacement_attempts="<<safe_frontier_recovery_.attempts<<" replacement_remaining="<<(replacement_budget_v3_ ?
+          replacement_budget_.remaining(replacementLineageLocked()) : std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts))
+      <<" replacement_budget_kind="<<(replacement_budget_v3_?"committed_only":"legacy")
       <<" budget_key="<<safe_frontier_recovery_.key<<" lineage="<<latest_vbc_obligation_id_<<" mode_epoch="<<mode_epoch_
       <<" last_request_seq="<<liveness_.receipt_count<<" last_request_wall_s="<<std::fixed<<std::setprecision(6)<<liveness_.last_receipt
       <<" last_request_disposition="<<liveness_.disposition<<" last_request_reason="<<liveness_.disposition_reason);
@@ -2739,6 +2778,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
 
   {
     std::unique_lock<std::mutex> lock(mutex_);
+    if (replacement_budget_v3_) replacementEvidenceLocked();
     checkKnownGroundHoldLocked();
     refreshPlanBlockLocked();
     if(terminal_retention_.armed && (terminal_tracker_token_==terminal_retention_.armed || terminal_tracker_completed_) &&
@@ -2781,6 +2821,8 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           ros::WallTime::now() < candidate_replacement_wall_deadline_) return;
       if(applied) {
         candidate_replacement_pending_ = false;
+        if (replacement_budget_v3_ && !replacement_lease_.owner)
+          replacement_budget_.applied(replacement_lease_,candidate_replacement_new_token_,plan_sequence_);
         safe_frontier_recovery_.finishViewReplacement(true);
         requestPlanLocked("candidate_replacement_applied");
       } else {
@@ -3279,17 +3321,171 @@ void LocalSparseSCPPlanner::observationProgressCallback(const std_msgs::StringCo
   }
 }
 
+bool LocalSparseSCPPlanner::replacementTerminalLocked() const {
+  return ((replacement_contract_enabled_ || replacement_budget_v3_) && !replacement_contract_.terminal.empty()) ||
+      (replacement_budget_v3_ && replacement_task_state_=="task_terminal_blocked_unobservable");
+}
+
+ReplacementCommitBudget::Points LocalSparseSCPPlanner::replacementPointsLocked() const {
+  ReplacementCommitBudget::Points points;
+  for (const auto& point : latest_vbc_obligation_points_)
+    points.insert({std::llround(point.x()*1e5),std::llround(point.y()*1e5),std::llround(point.z()*1e5)});
+  return points;
+}
+
+void LocalSparseSCPPlanner::publishDispositionLocked(const std::string& phase,unsigned long long execution) {
+  if (!replacement_budget_v3_) return;
+  const auto proof=replacement_proof_.find(replacement_task_lineage_);
+  const ReplacementProof evidence=proof==replacement_proof_.end() ? ReplacementProof() : proof->second;
+  std::ostringstream text;
+  text<<"state="<<replacement_task_state_<<" stage="<<phase<<" reason="<<replacement_task_reason_
+      <<" terminal="<<replacementTerminalLocked()<<" wall_ns="<<ros::WallTime::now().toNSec()
+      <<" mode_epoch="<<mode_epoch_<<" lineage="<<replacement_task_lineage_<<" obligation_id="<<latest_vbc_obligation_id_
+      <<" live_blocker_count="<<latest_vbc_obligation_points_.size()<<" remaining="<<replacement_budget_.remaining(replacement_task_lineage_)
+      <<" geometry_attempts="<<safe_frontier_recovery_.attempts<<" proof="<<(evidence.kind.empty()?"none":evidence.kind)
+      <<" proof_request_id="<<evidence.request<<" proof_raw_candidate_stamp_ns="<<evidence.raw
+      <<" proof_audited_trajectory_stamp_ns="<<evidence.audit<<" proof_mode_epoch="<<evidence.epoch
+      <<" proof_observation_token="<<(evidence.token.empty()?"none":evidence.token)<<" proof_blocker_count="<<evidence.points.size()
+      <<" execution_stamp_ns="<<execution<<" tracker_sample_ns="<<liveness_.tracker_sample_ns
+      <<" tracker_source="<<liveness_.tracker_source<<" measured_speed_inf="<<replacement_terminal_speed_
+      <<" intent_ros_ns="<<replacement_terminal_intent_.toNSec()<<" plan_running="<<plan_running_<<" plan_requested="<<plan_requested_;
+  text<<" plan_request_reason="<<plan_request_reason_<<" wake_armed="<<replacement_wakeup_.waiting
+      <<" reference_stamp_ns="<<(has_reference_?latest_reference_.header.stamp.toNSec():0)
+      <<" observation_token="<<latest_observation_token_;
+  std_msgs::String status;status.data=text.str();replacement_task_disposition_pub_.publish(status);
+  ROS_WARN_STREAM("[TASK_DISPOSITION] "<<status.data);
+}
+
+void LocalSparseSCPPlanner::replacementDispositionLocked(const std::string& state,const std::string& cause,
+    const std::string& lineage,unsigned long long execution) {
+  if (state==replacement_task_state_ && lineage==replacement_task_lineage_ && cause==replacement_task_reason_) return;
+  replacement_task_state_=state; replacement_task_lineage_=lineage; replacement_task_reason_=cause;
+  replacement_terminal_ack_=false;replacement_terminal_speed_=-1.;replacement_terminal_intent_=ros::Time::now();
+  if (replacementTerminalLocked()) {
+    // No uncommitted solve may leave the terminal task. Existing signed
+    // executions keep their ordinary safety monitoring and certified stop.
+    liveness_.terminal_reason=state;replacement_wakeup_.waiting=false;
+    ++plan_sequence_;plan_running_=false;plan_requested_=false;waiting_for_cdf_=false;
+    pending_batch_.reset();candidate_replacement_trigger_pending_=false;candidate_replacement_retry_pending_=false;
+    plan_request_reason_=state;
+  }
+  publishDispositionLocked("intent",execution);
+}
+
+ReplacementContinuationWake::Snapshot LocalSparseSCPPlanner::replacementWakeSnapshotLocked() const {
+  ReplacementContinuationWake::Snapshot current;
+  current.goal=terminal_goal_revision_;current.epoch=mode_epoch_;current.lineage=replacementLineageLocked();
+  current.reference=has_reference_ ? latest_reference_.header.stamp.toNSec() : 0;
+  current.token=latest_observation_token_;current.points=replacementPointsLocked();
+  const double fraction=safe_frontier_recovery_.feedback_best[0];
+  if (fraction>=0. && fraction<=1.) current.seen_fraction=std::llround(fraction*1e6);
+  return current;
+}
+
+void LocalSparseSCPPlanner::awaitReplacementEvidenceLocked(const std::string& cause) {
+  if (replacementTerminalLocked()) return;
+  const auto current=replacementWakeSnapshotLocked();
+  if (replacement_wakeup_.waiting && replacement_wakeup_.previous.matches(current)) return;
+  replacement_wakeup_.arm(current);
+  replacementDispositionLocked("task_continue_known_space",cause,current.lineage,
+                               replacement_budget_.lastSigned(current.lineage));
+  publishDispositionLocked("awaiting_required_evidence",replacement_budget_.lastSigned(current.lineage));
+}
+
+void LocalSparseSCPPlanner::queueReplacementContinuationLocked(const std::string& trigger,unsigned long long execution) {
+  if (replacementTerminalLocked() || replacement_submitting_work_) return;
+  replacement_submitting_work_=true;
+  const auto lineage=replacementLineageLocked();
+  if (!plan_running_ && !plan_requested_) requestPlanLocked("task_continue_known_space");
+  replacement_submitting_work_=false;
+  if (replacementTerminalLocked()) return;
+  if (plan_running_ || plan_requested_) {
+    replacement_wakeup_.waiting=false;
+    replacementDispositionLocked("task_continue_known_space",trigger,lineage,execution);
+    publishDispositionLocked(plan_running_?"plan_already_running":"plan_request_accepted",execution);
+  } else awaitReplacementEvidenceLocked(plan_request_reason_);
+}
+
+void LocalSparseSCPPlanner::replacementDebitLocked(const ReplacementCommitBudget::Debit& d) {
+  if (!d) return;
+  const auto& lease=d.source.lease;
+  ROS_INFO_STREAM("[REPLACEMENT_COMMITTED] wall_ns="<<ros::WallTime::now().toNSec()
+      <<" request_id="<<lease.id<<" lineage="<<lease.lineage<<" mode_epoch="<<lease.epoch
+      <<" query_stamp_ns="<<lease.query<<" old_token="<<lease.old_token<<" new_token="<<d.source.token
+      <<" plan_seq="<<d.source.plan<<" raw_candidate_stamp_ns="<<d.source.raw
+      <<" audited_trajectory_stamp_ns="<<d.audit<<" execution_stamp_ns="<<d.execution
+      <<" committed_before="<<d.before<<" committed_after="<<d.after<<" remaining="<<d.remaining);
+  if (!d.remaining && !replacementTerminalLocked() && lease.lineage==replacementLineageLocked()) {
+    replacement_budget_.noteExhaustion(lease.lineage,mode_epoch_,replacementPointsLocked());
+    queueReplacementContinuationLocked("last_signed_replacement",d.execution);
+  }
+}
+
+void LocalSparseSCPPlanner::evaluateReplacementExhaustionLocked(const std::string& cause) {
+  if (replacementTerminalLocked() || !repair_mode_ || probe_mode_ || latest_vbc_obligation_id_<0 ||
+      latest_vbc_obligation_points_.empty()) return;
+  const auto lineage=replacementLineageLocked();
+  const auto signed_execution=replacement_budget_.lastSigned(lineage);
+  const bool tracking=signed_execution && liveness_.tracker_execution_ns==signed_execution &&
+      liveness_.tracker_source=="active_trajectory" && ros::SteadyTime::now().toSec()-liveness_.tracker_received<=.2 &&
+      !vbc_execution_hold_ && !gcdf_execution_hold_ && !execution_response_monitor_.blocked;
+  if (tracking && !safe_frontier_recovery_.blocked() && !repair_no_progress_.blocked() &&
+      !final_vbc_no_progress_.progress.blocked()) {
+    queueReplacementContinuationLocked(cause,signed_execution);
+    return;
+  }
+  // Exhaustion alone never certifies an unknown region or physical
+  // unobservability. Demand a current authenticated failed geometric search
+  // or a repeated VBC counterexample at an actual unresolved obligation.
+  const auto evidence=replacement_proof_.find(lineage);
+  if (evidence==replacement_proof_.end() || evidence->second.epoch!=mode_epoch_ ||
+      evidence->second.token!=latest_observation_token_ || evidence->second.points!=replacementPointsLocked()) {
+    ROS_INFO_STREAM_THROTTLE(2.,"[REPLACEMENT_TERMINAL_EVIDENCE_MISSING] cause="<<cause<<" lineage="<<lineage
+        <<" observation_token="<<latest_observation_token_<<" mode_epoch="<<mode_epoch_);
+    if (cause=="replacement_commits_exhausted" && !replacement_submitting_work_ &&
+        !safe_frontier_recovery_.blocked() && !repair_no_progress_.blocked() && !final_vbc_no_progress_.progress.blocked())
+      queueReplacementContinuationLocked(cause,signed_execution);
+    else awaitReplacementEvidenceLocked(cause);
+    return;
+  }
+  replacement_budget_.noteExhaustion(lineage,mode_epoch_,replacementPointsLocked());
+  replacementDispositionLocked("task_terminal_blocked_unobservable",cause,lineage);
+}
+
+void LocalSparseSCPPlanner::replacementEvidenceLocked() {
+  if (replacement_wakeup_.waiting && !replacementTerminalLocked() &&
+      replacement_wakeup_.consume(replacementWakeSnapshotLocked()))
+    queueReplacementContinuationLocked("new_reference_or_observation_evidence");
+  if (latest_vbc_obligation_id_<0 || replacement_task_state_.empty() ||
+      replacement_task_state_=="task_terminal_software_fault") return;
+  const auto lineage=replacementLineageLocked();
+  if (lineage!=replacement_task_lineage_) return;
+  const auto e=replacement_budget_.newEvidence(lineage,mode_epoch_,replacementPointsLocked(),replacement_budget_bonus_);
+  if (!e.eligible) return;
+  ROS_INFO_STREAM("[REPLACEMENT_BUDGET_EVIDENCE] lineage="<<lineage<<" mode_epoch="<<mode_epoch_
+      <<" reason="<<e.reason<<" credited="<<e.credited<<" remaining="<<replacement_budget_.remaining(lineage));
+  if (!e.credited) return;
+  replacement_task_state_="task_active";replacement_task_reason_=e.reason;replacement_terminal_ack_=false;
+  liveness_.terminal_reason="none";publishDispositionLocked("released",0);
+  // Re-enter normal request, context, measured-state and certification gates.
+  // A spent geometric search may ask for a newly authenticated viewing target.
+  if (!safe_frontier_recovery_.blocked() || !requestQpReplacementLocked("observation_no_progress"))
+    requestPlanLocked("candidate_replacement_new_observation_evidence");
+}
+
 std::string LocalSparseSCPPlanner::replacementLineageLocked() const {
   return std::to_string(terminal_goal_revision_) + "/obligation/" + std::to_string(latest_vbc_obligation_id_);
 }
 
 std::string LocalSparseSCPPlanner::finishReplacementLocked(
     bool refresh_failed_target, const std::string& reason, bool unapplied_resource) {
+  if (replacement_budget_v3_ && !replacement_lease_.owner && !replacement_lease_.lineage.empty())
+    replacement_budget_.invalid(replacement_lease_.lineage,ros::SteadyTime::now().toSec());
   candidate_replacement_pending_=false;
   candidate_replacement_retry_pending_=false;
   safe_frontier_recovery_.finishViewReplacement(false);
   selectRepairTargetLocked();
-  if(candidate_replacement_execution_v2_ && unapplied_resource) {
+  if(!replacement_budget_v3_ && candidate_replacement_execution_v2_ && unapplied_resource) {
     const bool refunded=safe_frontier_recovery_.refundUnappliedReplacement(candidate_replacement_charge_);
     ROS_WARN_STREAM("[replacement_unapplied] reason="<<reason<<" refunded="<<refunded
         <<" attempts="<<safe_frontier_recovery_.attempts
@@ -3301,13 +3497,14 @@ std::string LocalSparseSCPPlanner::finishReplacementLocked(
       candidate_replacement_retry_context_.blocks(repairTargetKeyLocked(),
           latest_observation_token_,mode_epoch_,repair_no_progress_.active.progress);
   std::string event=reason;
-  if(current_failure && candidate_replacement_execution_v2_ &&
+  if(current_failure && !replacement_budget_v3_ && candidate_replacement_execution_v2_ &&
       !safe_frontier_recovery_.canRetryUnappliedReplacement()) {
     event="replacement_generation_resource_exhausted_hold";
   } else if(current_failure && qpReplacementRetryCurrentLocked()) {
     candidate_replacement_retry_pending_=true;
     event="repair_qp_replacement_refresh_scheduled";
-  } else if(current_failure && !safe_frontier_recovery_.canReserveReplacement()) {
+  } else if(current_failure && (replacement_budget_v3_ ? replacement_budget_.remaining(replacementLineageLocked())==0 :
+                               !safe_frontier_recovery_.canReserveReplacement())) {
     event="repair_qp_candidate_exhausted_hold";
   }
   requestPlanLocked(reason);
@@ -3332,27 +3529,40 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
       ROS_INFO_STREAM("[REPLACEMENT_RESULT] request_id="<<id<<" wall_ns="<<ros::WallTime::now().toNSec()
           <<" mode_epoch="<<mode_epoch_<<" lineage="<<latest_vbc_obligation_id_<<" budget_key="<<safe_frontier_recovery_.key
           <<" result="<<fields["generation_result"]<<" new_token="<<fields["new_token"]
-          <<" before="<<candidate_replacement_charge_.before<<" remaining="<<std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts));
+          <<" before="<<candidate_replacement_charge_.before<<" remaining="<<(replacement_budget_v3_ ?
+              replacement_budget_.remaining(replacement_lease_.lineage) : std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts))
+          <<" budget_kind="<<(replacement_budget_v3_?"committed_only":"legacy"));
     if((!candidate_replacement_execution_v2_ && ros::Time::now()>=candidate_replacement_deadline_) ||
         ros::WallTime::now()>=candidate_replacement_wall_deadline_) {
       const auto event=finishReplacementLocked(true,"candidate_replacement_expired",true);
       lock.unlock();publishSummary(event);return;
     }
-    if (replacement_contract_enabled_ && !replacement_lease_.owner) {
+    if ((replacement_contract_enabled_ || replacement_budget_v3_) && !replacement_lease_.owner) {
       if (!parseUnsignedToken(msg->data,"mode_epoch",&epoch) ||
           !parseUnsignedToken(msg->data,"query_stamp_ns",&query) ||
           !replacement_lease_.matches(id,epoch,query,fields["observation_token"])) {
         ROS_WARN_STREAM("[REPLACEMENT_RESULT_IGNORED] request_id="<<id<<" reason=lease_identity");
         return;
       }
-      if (fields["generation_result"]=="contract_error") {
+      const auto& result=fields["generation_result"];
+      if (replacement_budget_v3_ && fields["new_token"]=="none") {
+        replacement_budget_.invalid(replacement_lease_.lineage,ros::SteadyTime::now().toSec());
+        if (result=="geometry_rejected:no_accepted_view" || result=="geometry_rejected:selected_direction_no_progress")
+          replacement_proof_[replacement_lease_.lineage]=ReplacementProof{
+              result,replacement_lease_.old_token,id,0,0,epoch,replacementPointsLocked()};
+      }
+      if (result=="contract_error") {
         if (fields["new_token"]!="none" || fields["contract_error_field"].empty()) return;
         diagnostic_budget_request_=id;
         safe_frontier_recovery_.cancelContractReservation(candidate_replacement_charge_);
         diagnostic_budget_request_=0;
         const auto count=replacement_contract_.fail(replacement_lease_.lineage,ros::SteadyTime::now().toSec());
         const bool terminal=!replacement_contract_.terminal.empty();
-        if (terminal) liveness_.terminal_reason=replacement_contract_.terminal;
+        if (terminal) {
+          liveness_.terminal_reason=replacement_contract_.terminal;
+          if (replacement_budget_v3_) replacementDispositionLocked(replacement_contract_.terminal,
+              "contract_error_limit",replacement_lease_.lineage);
+        }
         const auto event=finishReplacementLocked(false,terminal ? replacement_contract_.terminal :
                                                 "replacement_contract_error_retry",false);
         ROS_WARN_STREAM("[REPLACEMENT_CONTRACT] request_id="<<id<<" lineage="<<replacement_lease_.lineage
@@ -3364,8 +3574,12 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
         lock.unlock();publishSummary(event);return;
       }
     }
-    if (fields["new_token"].find("care_obs_v1_") == 0)
+    if (fields["new_token"].find("care_obs_v1_") == 0) {
+      if (replacement_budget_v3_ && !replacement_lease_.owner &&
+          (fields["generation_result"]!="applied_requires_existing_gates" ||
+           fields["new_token"]==replacement_lease_.old_token)) return;
       candidate_replacement_new_token_ = fields["new_token"];
+    }
     else { // Generation rejection still costs its reserved attempt.
       const bool geometric_failure = fields["new_token"] == "none" &&
           (fields["generation_result"] == "no_geometric_candidate" ||
@@ -3446,36 +3660,47 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   // trigger/pending handshake still freezes planning until the new token is
   // published or the request expires.
   auto replacement_charge=safe_frontier_recovery_.replacementCharge();
-  const bool resource_available=!candidate_replacement_execution_v2_ || owner_promotion_request ||
+  const bool resource_available=replacement_budget_v3_ || !candidate_replacement_execution_v2_ || owner_promotion_request ||
       safe_frontier_recovery_.canRetryUnappliedReplacement();
   if (liveness_diagnostics_enabled_) diagnostic_budget_request_=id;
   const auto lineage = replacementLineageLocked();
-  const bool contract_terminal = replacement_contract_enabled_ && !replacement_contract_.terminal.empty();
+  const bool contract_terminal = replacementTerminalLocked();
+  const bool v3_cooling = replacement_budget_v3_ && !owner_promotion_request &&
+      replacement_budget_.cooling(lineage,ros::SteadyTime::now().toSec());
+  const bool v3_capacity = !replacement_budget_v3_ || owner_promotion_request ||
+      replacement_budget_.hasGrantCapacity(lineage);
   const bool contract_cooling = replacement_contract_enabled_ && !owner_promotion_request &&
       replacement_contract_.cooling(lineage,ros::SteadyTime::now().toSec());
-  const bool granted = valid && !contract_terminal && !contract_cooling && resource_available && (owner_promotion_request
+  const bool granted = valid && !contract_terminal && !contract_cooling && !v3_cooling &&
+      v3_capacity && resource_available && (owner_promotion_request
       ? owner_promotion_reason && safe_frontier_recovery_.authorizeOwnerPromotion()
+      : replacement_budget_v3_ ? safe_frontier_recovery_.segments<SafeFrontierRecovery::max_segments
       : final_vbc_request
       ? safe_frontier_recovery_.reserveReplacementAfterVbc(
             candidate_replacement_trigger_direction_advanced_)
       : safe_frontier_recovery_.reserveReplacement());
   if (liveness_diagnostics_enabled_) diagnostic_budget_request_=0;
   const std::string denial = granted ? "none" : !valid ? "stale_context" :
-      contract_terminal ? "task_terminal_software_fault" : contract_cooling ? "contract_error_cooldown" :
+      contract_terminal ? "task_terminal" : contract_cooling ? "contract_error_cooldown" :
+      v3_cooling ? "invalid_generation_cooldown" : !v3_capacity ?
+      (replacement_budget_.remaining(lineage) ? "outstanding_candidate_capacity" : "replacement_commits_exhausted") :
       !resource_available ? "generation_resource_exhausted" :
       owner_promotion_request ? "owner_unavailable" : "recovery_budget_exhausted";
   std_msgs::String reply;
   std::ostringstream s;
   s << "request_id=" << id << " granted=" << granted << " mode_epoch=" << mode_epoch_
-    << " query_stamp_ns=" << query << " attempts=" << safe_frontier_recovery_.attempts
+    << " query_stamp_ns=" << query << " attempts=" << (replacement_budget_v3_ && !owner_promotion_request ?
+        std::min(5, std::max(1,6-replacement_budget_.remaining(lineage))) : safe_frontier_recovery_.attempts)
     << " segments=" << safe_frontier_recovery_.segments
     << " owner_promotion=" << static_cast<int>(owner_promotion_request)
     << " denial_reason=" << denial;
+  if (replacement_budget_v3_) s<<" budget_kind=committed_only remaining="<<replacement_budget_.remaining(lineage)
+      <<" lineage="<<lineage;
   if (granted) {
-    if (replacement_contract_enabled_)
+    if (replacement_contract_enabled_ || replacement_budget_v3_)
       replacement_lease_ = ReplacementLeaseIdentity{id,epoch,query,fields["observation_token"],lineage,owner_promotion_request};
     if(!owner_promotion_request)safe_frontier_recovery_.beginViewReplacement();
-    if(!owner_promotion_request)safe_frontier_recovery_.sealReplacementCharge(replacement_charge);
+    if(!owner_promotion_request && !replacement_budget_v3_)safe_frontier_recovery_.sealReplacementCharge(replacement_charge);
     candidate_replacement_charge_=replacement_charge;
     candidate_replacement_reserved_qp_ = qp_request;
     candidate_replacement_reserved_failure_ = repair_candidate_failure_;
@@ -3492,6 +3717,8 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
         << candidate_replacement_wall_deadline_.toNSec();
   } else if (matches_pending_trigger) {
     candidate_replacement_trigger_pending_ = false;
+    if (replacement_budget_v3_ && denial=="replacement_commits_exhausted")
+      evaluateReplacementExhaustionLocked("replacement_commits_exhausted");
     requestPlanLocked("candidate_replacement_denied");
   }
   reply.data=s.str(); candidate_replacement_grant_pub_.publish(reply);
@@ -3526,6 +3753,7 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
           msg->planned_prefix_context!=original.planned.planned_prefix_context)return;
       auto received=msg->trajectory,published=original.planned.trajectory;
       received.header.seq=published.header.seq=0;if(received!=published)return;
+      if (replacement_budget_v3_) replacement_budget_.rejected(raw);
       ground_admission_.erase(it);admission_pending_.erase(raw);
       final_vbc_no_progress_.pending.erase(raw);gcdf_feedback_pending_.erase(raw);
       safe_frontier_recovery_.pending.erase(raw); // unknown proof is not a direction counterexample
@@ -3560,6 +3788,7 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
     auto received=msg->trajectory, published=original.planned.trajectory;
     received.header.seq=published.header.seq=0; // publisher-local, not identity
     if(received!=published)return;
+    if (replacement_budget_v3_) replacement_budget_.rejected(raw);
     admission_pending_.erase(sent);final_vbc_no_progress_.pending.erase(failure);gcdf_feedback_pending_.erase(raw);
     // An unexecuted scheduling timeout contains no geometric counterexample.
     // The unchanged task watchdog bounds retries; retain all direction evidence.
@@ -3593,6 +3822,8 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
     if (!parseUnsignedToken(msg->data, "raw_candidate_stamp_ns", &raw_safe) ||
         !parseUnsignedToken(msg->data, "execution_stamp_ns", &execution)) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (replacement_budget_v3_ && parseUnsignedToken(msg->data,"audited_trajectory_stamp_ns",&audited))
+      replacementDebitLocked(replacement_budget_.certified(raw_safe,audited,execution));
     if((fields["verification_view"]=="full_horizon" ||
         (repair_goal_stopping_enabled_ && repair_mode_ && !probe_mode_ &&
          fields["verification_view"]=="repair_prefix_brake_hold")) &&
@@ -3611,6 +3842,16 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
     if (safe_frontier_recovery_enabled_ && repair_mode_ && !probe_mode_)
       safe_frontier_recovery_.certify(raw_safe, execution);
     return;
+  }
+  if (replacement_budget_v3_ && fields["committed"]=="0" &&
+      (fields["result"]=="unsafe" || fields["result"]=="protocol_invalid" ||
+       fields["result"]=="timeout")) {
+    unsigned long long raw=0,audit=0;
+    if (parseUnsignedToken(msg->data,"raw_candidate_stamp_ns",&raw) && raw &&
+        parseUnsignedToken(msg->data,"audited_trajectory_stamp_ns",&audit) && audit) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      replacement_budget_.rejected(raw);
+    }
   }
   const bool state_failure=fields["result"]=="timeout" && fields["safety_gate"]=="state_evidence";
   const bool restore_counterexample=fields["result"]=="protocol_invalid" &&
@@ -3890,6 +4131,12 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
             << " observation_token=" << latest_observation_token_
             << " repeated_points=" << inherited.repeated.size());
     }
+    if (replacement_budget_v3_ && failure_counted && !repeated_points.empty() &&
+        std::any_of(repeated_points.begin(),repeated_points.end(),[&](const Eigen::Vector3d& point) {
+          return std::any_of(latest_vbc_obligation_points_.begin(),latest_vbc_obligation_points_.end(),
+              [&](const Eigen::Vector3d& p){return (p-point).lpNorm<Eigen::Infinity>()<=1e-5;});
+        })) replacement_proof_[replacementLineageLocked()]=ReplacementProof{
+            "final_vbc_repeated_live_point",latest_observation_token_,0,raw,audited,mode_epoch_,replacementPointsLocked()};
     const bool replacement_trigger = failure_counted && candidate_replacement_enabled_ &&
         safe_frontier_recovery_enabled_ && repair_observation_phase_ &&
         latest_vbc_obligation_id_ >= 0 && !repeated_points.empty() &&
@@ -4275,7 +4522,7 @@ std::string LocalSparseSCPPlanner::handleHandoffResidualLocked(unsigned long lon
 
 bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason,
     unsigned long long rejected_raw, unsigned long long rejected_audit) {
-  if (replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) return false;
+  if (replacementTerminalLocked()) return false;
   const bool path_counterexample=reason=="geometric_restore_path_counterexample" ||
       reason=="geometric_restore_proof_resource_exhausted" ||
       reason=="geometric_restore_handoff_residual_insufficient";
@@ -4283,7 +4530,13 @@ bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason
       (rejected_raw || rejected_audit)) return false;
   if (!safe_frontier_recovery_enabled_ || latest_vbc_obligation_id_ < 0 ||
       latest_observation_token_.find("care_obs_v1_") != 0 ||
-      latest_vbc_obligation_points_.empty() || safe_frontier_recovery_.blocked()) return false;
+      latest_vbc_obligation_points_.empty() ||
+      (safe_frontier_recovery_.blocked() && !(replacement_budget_v3_ && replacement_budget_bonus_ &&
+        replacement_task_state_=="task_active" && replacement_task_reason_!="new_goal"))) return false;
+  if (replacement_budget_v3_ && replacement_budget_.remaining(replacementLineageLocked())==0) {
+    evaluateReplacementExhaustionLocked("replacement_commits_exhausted");
+    return false;
+  }
   candidate_replacement_trigger_pending_ = true;
   candidate_replacement_trigger_reason_ = reason;
   candidate_replacement_trigger_observation_token_ = latest_observation_token_;
@@ -4320,7 +4573,8 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
   return candidate_replacement_enabled_ && safe_frontier_recovery_enabled_ &&
       repair_mode_ && !probe_mode_ && repair_observation_phase_ &&
       !repair_no_progress_.blocked() && !final_vbc_no_progress_.progress.blocked() &&
-      safe_frontier_recovery_.canReserveReplacement() &&
+      (replacement_budget_v3_ ? replacement_budget_.remaining(replacementLineageLocked())>0 :
+                                safe_frontier_recovery_.canReserveReplacement()) &&
       candidate_replacement_retry_context_.blocks(repairTargetKeyLocked(),
           latest_observation_token_, mode_epoch_, repair_no_progress_.active.progress) &&
       repair_candidate_failure_.blocks(repairTargetKeyLocked(),
@@ -4329,8 +4583,8 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
-  if (replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) {
-    plan_requested_=false; plan_request_reason_=replacement_contract_.terminal; return;
+  if (replacementTerminalLocked()) {
+    plan_requested_=false; plan_request_reason_=liveness_.terminal_reason; return;
   }
   if(primitive_observation_guard_.knownGroundEnabled() && ground_resource_blocked_ &&
       ground_retry_goal_==terminal_goal_revision_) {
@@ -4402,6 +4656,10 @@ void LocalSparseSCPPlanner::requestPlanLocked(
     plan_request_reason_ = candidate_replacement_enabled_ && latest_vbc_obligation_id_ >= 0
         ? "repair_candidate_replacement_exhausted_hold"
         : "repair_safe_stall_reselect_hold";
+    if (replacement_budget_v3_ && latest_vbc_obligation_id_>=0) {
+      evaluateReplacementExhaustionLocked("steering_directions_exhausted");
+      if (replacementTerminalLocked()) plan_request_reason_=replacement_task_state_;
+    }
     recordPlanBlockLocked("safe_frontier_blocked");
     publishLocalR1HandoffLocked(true);
     return;
@@ -4466,7 +4724,7 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) ||
+    if (replacementTerminalLocked() ||
         execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
         candidate_replacement_pending_ || candidate_replacement_trigger_pending_ ||
         plan_running_ || !plan_requested_) {
@@ -8577,7 +8835,10 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
   candidate_trajectory_pub_.publish(msg);
-  if (replacement_contract_enabled_)
+  if (replacement_budget_v3_)
+    replacement_budget_.published(plan_sequence_,msg.header.stamp.toNSec(),plan_mode_epoch_,plan_observation_token_,
+                                 observation_token,latest_observation_token_,replacementLineageLocked());
+  if (replacement_contract_enabled_ || replacement_budget_v3_)
     ROS_INFO_STREAM("[REPLACEMENT_DIRECTION_RAW] plan_seq="<<plan_sequence_
         <<" observation_token="<<plan_observation_token_<<" candidate_observation_token="<<observation_token
         <<" mode_epoch="<<plan_mode_epoch_<<" raw_candidate_stamp_ns="<<msg.header.stamp.toNSec());
