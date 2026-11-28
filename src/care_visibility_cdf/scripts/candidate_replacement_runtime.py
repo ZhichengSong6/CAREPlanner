@@ -898,16 +898,45 @@ class CandidateReplacement:
     def process(self):
         if self.idle_tick():
             return
+        work = self._advance_legacy()
+        if work is None:
+            return
+        p, grant, inputs = work
+        model_lock = self.node._progressive_shared_lock
+        if not model_lock.acquire(blocking=False):
+            self.tick_skip_reason = 'model_lock'
+            with self.lock:
+                p.pop('legacy_solving')
+            return
+        application = None
+        try:
+            application = self._legacy_model_result(p, inputs)
+        finally:
+            model_lock.release()
+            with self.lock:
+                if application is not None:
+                    p['legacy_application'] = application
+                p.pop('legacy_solving')
+        # Recheck the original lease, owner, token and measured seed under
+        # publication locks. On contention the same solved result stays queued.
+        self._advance_legacy(expected=p)
+
+    def _advance_legacy(self, expected=None):
         with self.owner_step() as available:
             if not available:
                 return
+            if expected is not None and self.pending is not expected:
+                return
+            if self.pending is not None and self.pending.get('legacy_solving'):
+                return
             try:
-                self._process_pending()
+                return self._process_pending()
             finally:
-                # Retire and hand off atomically before other offers can
-                # occupy the slot. Joint/tracker callbacks use seed_gate.lock.
-                self._process_waiting_qp_trigger()
-                self._process_waiting_blocker()
+                if self.pending is None or not self.pending.get('legacy_solving'):
+                    # Retire and hand off atomically before other offers can
+                    # occupy the slot. Joint/tracker callbacks use seed_gate.lock.
+                    self._process_waiting_qp_trigger()
+                    self._process_waiting_blocker()
 
     def _process_pending(self):
         # Queue-only transport callback; generation runs on the existing node timer.
@@ -937,6 +966,9 @@ class CandidateReplacement:
             grant = p.get('generation_grant', self.grant)
             self.record_grant_processing(p, grant)
             self.grant = None
+            if 'legacy_application' in p:
+                self._apply_legacy_result(p, grant, *p.pop('legacy_application'))
+                return
             if grant['granted'] != '1':
                 self.pending = None
                 self.log('reservation_denied', **grant)
@@ -973,8 +1005,18 @@ class CandidateReplacement:
                         self.log('generation_waiting_for_stable_seed', request_id=p['request_id'],
                                  grant=grant, **detail)
                     return
-                self.log('generation_stable_seed_ready', request_id=p['request_id'], **detail)
-                self._generate(p, grant)
+                if not self.dedicated_tick or not p.get('seed_ready_logged'):
+                    self.log('generation_stable_seed_ready', request_id=p['request_id'], **detail)
+                    if self.dedicated_tick:
+                        p['seed_ready_logged'] = True
+                if self.dedicated_tick:
+                    inputs = self._legacy_generation_inputs(p, grant)
+                    if inputs is not None:
+                        p['generation_grant'] = grant
+                        p['legacy_solving'] = True
+                        return p, grant, inputs
+                else:
+                    self._generate(p, grant)
 
     @staticmethod
     def _validate_generation_grant(p, grant):
@@ -1107,109 +1149,131 @@ class CandidateReplacement:
                      new_token=new_token, **detail)
 
     def _generate(self, p, grant):
+        # Legacy inline scheduler keeps the publication lock across inference.
+        with self.node._schedule_publish_lock:
+            inputs = self._legacy_generation_inputs(p, grant)
+            if inputs is not None:
+                with self.node._progressive_shared_lock:
+                    application = self._legacy_model_result(p, inputs)
+                self._apply_legacy_result(p, grant, *application)
+
+    def _legacy_expired(self, p, grant):
+        return (self.now() >= int(grant['deadline_ns'])*1e-9 or
+                time.monotonic()-p['offered_wall'] >= 2.5)
+
+    def _legacy_generation_inputs(self, p, grant):
         n = self.node
-        new_token = 'none'
-        reason = 'context_changed'
-        detail = {}
-        generation_started_wall = time.monotonic()
+        started = time.monotonic()
+        prepared, reason, detail = False, 'context_changed', {}
         try:
-            deadline = int(grant['deadline_ns'])*1e-9
             self._validate_generation_grant(p, grant)
-            if self.now() >= deadline or time.monotonic()-p['offered_wall'] >= 2.5:
+            if self._legacy_expired(p, grant):
                 reason = 'generation_expired'; return
-            with n._schedule_publish_lock:
-                with n._obligation_lock:
-                    if not self._current(p):
-                        return
-                measured, stamp = getattr(n, '_trace_measured', (None, float('nan')))
-                if measured is None or not 0. <= self.now()-stamp <= .2:
-                    reason = 'stale_measured_state'; return
-                seed = np.asarray(measured, dtype=float).copy()
-                if seed.shape != (7,) or not np.all(np.isfinite(seed)):
-                    reason = 'invalid_measured_state'; return
-                with n._lock:
-                    trajectory, received, _ = n._preferred_trajectory_locked()
-                if trajectory is None:
-                    reason = 'no_trajectory'; return
-                with n._progressive_shared_lock:
-                    n._seed_override = seed
-                    replacement_override = dict(
-                        excluded=sorted(self.families[p['lineage']]),
-                        tried_mount_groups=sorted({
-                            sensor_mount_group_id(sensor_id)
-                            for sensor_id in self.families[p['lineage']]}),
-                        previous_q=p['previous_q'].tolist(),
-                        # One reservation still solves one branch.  When the
-                        # proposed diverse head scores far below an untried
-                        # head at the measured seed, try the plausible head.
-                        score_gap_override=0.75,
-                        minimum_conservative_g=float(getattr(
-                            n, 'per_sensor_replacement_min_conservative_g', 0.0)))
-                    preferred = high_witness_sensor_preference(
-                        p['event']['points'],
-                        getattr(n, 'per_sensor_high_witness_priority_enabled', False),
-                        getattr(n, 'per_sensor_high_witness_z_min', .85))
-                    if preferred:
-                        replacement_override['preferred_sensor_ids'] = preferred
-                        replacement_override['ee_sensor_priority_first'] = True
-                        replacement_override['preference_reason'] = (
-                            'repeated_exact_vbc_high_witness')
-                    n._candidate_replacement_override = replacement_override
-                    try:
-                        inference_started_wall = time.monotonic()
-                        result = n._generate_active_set_waypoint(p['points'], trajectory, .1, received)
-                        inference_ended_wall = time.monotonic()
-                    finally:
-                        n._seed_override = None
-                        n._candidate_replacement_override = None
-                hybrid = result.get('per_sensor_hybrid', {})
-                for attempt in hybrid.get('attempts', []):
-                    self.families[p['lineage']].add(int(attempt['sensor_id']))
-                detail = dict(hybrid=hybrid, points=p['points'].tolist(), measured_seed=seed.tolist(),
-                              measured_seed_stamp=stamp, generation_end_ros_s=self.now(),
-                              model_compute_wall_s=inference_ended_wall-inference_started_wall,
-                              generation_started_wall=generation_started_wall)
-                if hybrid.get('accepted') is not True:
-                    reason = 'no_geometric_candidate'; return
-                q = np.asarray(hybrid['selected_q_vis'], dtype=float)
-                if q.shape != (7,) or not np.all(np.isfinite(q)):
-                    reason = 'invalid_candidate'; return
-                poses = self.poses.setdefault(p['lineage'], [])
-                if any(np.max(np.abs(q-old)) <= .01 for old in [p['previous_q']]+poses):
-                    reason = 'candidate_not_distinct'; return
-                if self.now() >= deadline or time.monotonic()-p['offered_wall'] >= 2.5:
-                    reason = 'generation_expired'; return
-                live, live_stamp = getattr(n, '_trace_measured', (None, float('nan')))
-                detail.update(application_measured_stamp=live_stamp,
-                              application_measured_q=None if live is None else np.asarray(live).tolist(),
-                              seed_delta_inf=None if live is None else float(np.max(np.abs(np.asarray(live)-seed))))
-                if (live is None or not 0. <= self.now()-live_stamp <= .2 or
-                        np.max(np.abs(np.asarray(live)-seed)) > .01):
-                    reason = 'measured_state_changed'; return
-                with n._obligation_lock:
-                    if not self._current(p):
-                        return
-                    ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
-                    # Preserve identity, safety points, ancestor stack and edges.
-                    ob['q_vis'] = q.copy()
-                    ob['q_vis_joint_mask'] = np.asarray(
-                        hybrid.get('selected_joint_mask', [1.0] * 7),
-                        dtype=float).reshape(7).copy()
-                    ob['q_zero'] = np.asarray(result['q_zero'], dtype=float).copy()
-                    ob['per_sensor_selected_sensor_id'] = int(hybrid['selected_sensor_id'])
-                    ob['per_sensor_selected_sensor_frame'] = hybrid['selected_sensor_frame']
-                    ob['per_sensor_selected_rank'] = int(hybrid['selected_rank'])
-                    n._dependency_pins[p['active_id']] = dict(region=p['region'],
-                        **observation_target_state(ob), preserve_on_growth=True)
-                    n._progressive_shared_cache_key = None
-                    n._progressive_shared_cache = None
-                    poses.append(q.copy())
-                n._publish_schedule()  # NEVER publish while holding obligation Lock.
-                new_token = n._trace_published_target['observation_token']
-                reason = 'applied_requires_existing_gates'
+            with n._obligation_lock:
+                if not self._current(p):
+                    return
+            measured, stamp = getattr(n, '_trace_measured', (None, float('nan')))
+            if measured is None or not 0. <= self.now()-stamp <= .2:
+                reason = 'stale_measured_state'; return
+            seed = np.asarray(measured, dtype=float).copy()
+            if seed.shape != (7,) or not np.all(np.isfinite(seed)):
+                reason = 'invalid_measured_state'; return
+            with n._lock:
+                trajectory, received, _ = n._preferred_trajectory_locked()
+            if trajectory is None:
+                reason = 'no_trajectory'; return
+            excluded = sorted(self.families[p['lineage']])
+            override = dict(excluded=excluded,
+                tried_mount_groups=sorted({sensor_mount_group_id(i) for i in excluded}),
+                previous_q=p['previous_q'].tolist(), score_gap_override=.75,
+                minimum_conservative_g=float(getattr(
+                    n, 'per_sensor_replacement_min_conservative_g', 0.)))
+            preferred = high_witness_sensor_preference(p['event']['points'],
+                getattr(n, 'per_sensor_high_witness_priority_enabled', False),
+                getattr(n, 'per_sensor_high_witness_z_min', .85))
+            if preferred:
+                override.update(preferred_sensor_ids=preferred, ee_sensor_priority_first=True,
+                                preference_reason='repeated_exact_vbc_high_witness')
+            prepared = True
+            return trajectory, received, seed, stamp, override, started
         except Exception as exc:
-            reason = 'generation_error'
-            detail['error'] = str(exc)
+            reason, detail = 'generation_error', dict(error=str(exc))
+        finally:
+            if not prepared:
+                self._finish_generation(p, grant, reason, detail)
+
+    def _legacy_model_result(self, p, inputs):
+        trajectory, received, seed, stamp, override, started = inputs
+        n = self.node
+        try:
+            n._seed_override, n._candidate_replacement_override = seed, override
+            model_start = time.monotonic()
+            try:
+                result = n._generate_active_set_waypoint(p['points'], trajectory, .1, received)
+                model_end = time.monotonic()
+            finally:
+                n._seed_override = n._candidate_replacement_override = None
+            detail = dict(hybrid=result.get('per_sensor_hybrid', {}), points=p['points'].tolist(),
+                measured_seed=seed.tolist(), measured_seed_stamp=stamp, generation_end_ros_s=self.now(),
+                model_compute_wall_s=model_end-model_start, generation_started_wall=started)
+            return result, seed, detail
+        except Exception as exc:
+            return None, seed, dict(error=str(exc))
+
+    def _apply_legacy_result(self, p, grant, result, seed, detail):
+        # Called with the publication lock and replacement owner lock held.
+        n = self.node
+        reason, new_token = 'context_changed', 'none'
+        try:
+            if result is None:
+                reason = 'generation_error'; return
+            hybrid = detail['hybrid']
+            for attempt in hybrid.get('attempts', []):
+                self.families[p['lineage']].add(int(attempt['sensor_id']))
+            if self.dedicated_tick:
+                if self._legacy_expired(p, grant):
+                    reason = 'generation_expired'; return
+                if not self._current(p):
+                    return
+            if hybrid.get('accepted') is not True:
+                reason = 'no_geometric_candidate'; return
+            q = np.asarray(hybrid['selected_q_vis'], dtype=float)
+            if q.shape != (7,) or not np.all(np.isfinite(q)):
+                reason = 'invalid_candidate'; return
+            poses = self.poses.setdefault(p['lineage'], [])
+            if any(np.max(np.abs(q-old)) <= .01 for old in [p['previous_q']]+poses):
+                reason = 'candidate_not_distinct'; return
+            if self._legacy_expired(p, grant):
+                reason = 'generation_expired'; return
+            live, live_stamp = getattr(n, '_trace_measured', (None, float('nan')))
+            detail.update(application_measured_stamp=live_stamp,
+                application_measured_q=None if live is None else np.asarray(live).tolist(),
+                seed_delta_inf=None if live is None else float(np.max(np.abs(np.asarray(live)-seed))))
+            if (live is None or not 0. <= self.now()-live_stamp <= .2 or
+                    np.max(np.abs(np.asarray(live)-seed)) > .01):
+                reason = 'measured_state_changed'; return
+            with n._obligation_lock:
+                if not self._current(p):
+                    return
+                ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
+                # Preserve identity, safety points, ancestor stack and edges.
+                ob['q_vis'] = q.copy()
+                ob['q_vis_joint_mask'] = np.asarray(
+                    hybrid.get('selected_joint_mask', [1.0] * 7),
+                    dtype=float).reshape(7).copy()
+                ob['q_zero'] = np.asarray(result['q_zero'], dtype=float).copy()
+                ob['per_sensor_selected_sensor_id'] = int(hybrid['selected_sensor_id'])
+                ob['per_sensor_selected_sensor_frame'] = hybrid['selected_sensor_frame']
+                ob['per_sensor_selected_rank'] = int(hybrid['selected_rank'])
+                n._dependency_pins[p['active_id']] = dict(region=p['region'],
+                    **observation_target_state(ob), preserve_on_growth=True)
+                n._progressive_shared_cache_key = n._progressive_shared_cache = None
+                poses.append(q.copy())
+            n._publish_schedule()
+            new_token = n._trace_published_target['observation_token']
+            reason = 'applied_requires_existing_gates'
+        except Exception as exc:
+            reason = 'generation_error'; detail['error'] = str(exc)
         finally:
             self._finish_generation(p, grant, reason, detail, new_token)
 
