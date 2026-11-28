@@ -820,6 +820,17 @@ bool LocalSparseSCPPlanner::loadConfig() {
   replacement_budget_bonus_=replacement_budget_v3_ && bonus && std::string(bonus)=="true";
   const char* contract = std::getenv("CARE_REPLACEMENT_LOCAL_DIRECTION_CONTRACT");
   replacement_contract_enabled_ = contract && std::string(contract) == "true";
+  const char* chain=std::getenv("CARE_LOCAL_OBSERVATION_CHAIN");
+  observation_chain_enabled_=replacement_budget_v3_ && replacement_contract_enabled_ &&
+      chain && std::string(chain)=="true";
+  if (observation_chain_enabled_) {
+    // The blocker centres come from this VBC selector's centre lattice.
+    const std::string grid="/trajectory_vbc_selector_node/trajectory_vbc/map_";
+    nh_.param(grid+"x_min",chain_grid_first_center_.x(),-.95);
+    nh_.param(grid+"y_min",chain_grid_first_center_.y(),-.95);
+    nh_.param(grid+"z_min",chain_grid_first_center_.z(),0.);
+    nh_.param(grid+"resolution",chain_grid_m_,.05);
+  }
   const char* replacement_v2=std::getenv("CARE_REPLACEMENT_EXECUTION_V2");
   candidate_replacement_execution_v2_=replacement_v2 && std::string(replacement_v2)=="true";
   const char* task_first=std::getenv("CARE_TASK_FIRST_RESEARCH");
@@ -1318,6 +1329,8 @@ void LocalSparseSCPPlanner::vbcObligationPointsCallback(
   latest_vbc_obligation_points_seq_ = seq;
   latest_vbc_obligation_id_ = obligation_id;
   latest_vbc_obligation_points_ = std::move(points);
+  if (observation_chain_.active() && !chainContextLocked(observation_chain_.key))
+    finishChainLocked("target_invalid");
   vbc_failure_direction_memory_.observeContext(vbcFailureContextLocked());
   if (!changed) return;
   normal_unknown_no_progress_.reset();
@@ -1504,6 +1517,8 @@ void LocalSparseSCPPlanner::singleWaypointQCallback(
     latest_observation_token_ = msg->layout.dim.front().label;
   has_single_waypoint_q_ = true;
   if (replacement_budget_v3_) replacement_budget_.tokenChanged(latest_observation_token_,mode_epoch_);
+  if(observation_chain_.active() && latest_observation_token_!=observation_chain_.key.token)
+    finishChainLocked("token_invalid");
   vbc_failure_direction_memory_.observeContext(vbcFailureContextLocked());
   if (changed || previous_token != latest_observation_token_) {
     normal_unknown_no_progress_.reset();
@@ -1748,6 +1763,7 @@ void LocalSparseSCPPlanner::terminalGoalCallback(const geometry_msgs::PoseStampe
   goal.translation()=position;goal.linear()=orientation.toRotationMatrix();
   if(terminal_goal_valid_ && (goal.matrix()-terminal_goal_.matrix()).cwiseAbs().maxCoeff()<=1e-9)return;
   terminal_goal_=goal;terminal_goal_valid_=true;++terminal_goal_revision_;
+  if(observation_chain_.active())finishChainLocked("task_goal_changed");
   if (replacement_contract_enabled_ || replacement_budget_v3_) {
     if (!replacement_task_state_.empty()) {
       replacement_task_state_="task_active";replacement_task_reason_="new_goal";publishDispositionLocked("released",0);
@@ -1805,7 +1821,11 @@ void LocalSparseSCPPlanner::terminalCommitCallback(const trajectory_msgs::JointT
         [&](const trajectory_msgs::JointTrajectoryPoint& point) {
           return point.positions.size()==msg->joint_names.size() &&
               std::all_of(point.positions.begin(),point.positions.end(),[](double q){return std::isfinite(q);});
-        })) replacementDebitLocked(replacement_budget_.executedMessage(msg->header.stamp.toNSec()));
+        })) {
+      const auto execution=msg->header.stamp.toNSec();
+      replacementDebitLocked(replacement_budget_.executedMessage(execution));
+      if (observation_chain_.active() && observation_chain_.delivered(execution)) chainCommitLocked();
+    }
   }
   if (terminal_retention_enabled_) { terminal_retention_.commit(*msg);armTerminalLocked(); }
 }
@@ -1954,6 +1974,16 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
       unsigned long long sample=0;
       parseUnsignedToken(msg->data,"sample_ros_ns",&sample);
       liveness_.tracker_sample_ns = sample;
+      if(observation_chain_.phase==LocalObservationChain::Phase::Executing &&
+          execution_stamp_ns>observation_chain_.execution && tracker_fields["source"]=="active_trajectory")
+        finishChainLocked("tracker_execution_superseded",true);
+      if(observation_chain_.active() && sample && execution_stamp_ns) {
+        const bool stopped=tracker_fields["execution_aborted"]=="1" ||
+            tracker_fields["execution_state"]=="STOPPED_HOLD";
+        chainTrackerLocked(execution_stamp_ns,sample,complete &&
+            tracker_fields["source"]=="trajectory_complete_hold" &&
+            tracker_fields["execution_aborted"]=="0",stopped);
+      }
       if (liveness_.tracker_state.find("HOLD")==std::string::npos) liveness_.interrupt();
       else if (replacement_budget_v3_ && replacementTerminalLocked() && !replacement_terminal_ack_ &&
                !plan_running_ && !plan_requested_ && has_joint_state_) {
@@ -2784,6 +2814,11 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
   {
     std::unique_lock<std::mutex> lock(mutex_);
     if (replacement_budget_v3_) replacementEvidenceLocked();
+    if (observation_chain_.active()) {
+      if (!chainContextLocked(observation_chain_.key)) finishChainLocked("token_or_target_invalid");
+      else if (ros::SteadyTime::now().toSec()>=observation_chain_.expires_wall)
+        finishChainLocked("chain_response_timeout",true);
+    }
     checkKnownGroundHoldLocked();
     refreshPlanBlockLocked();
     if(terminal_retention_.armed && (terminal_tracker_token_==terminal_retention_.armed || terminal_tracker_completed_) &&
@@ -3111,6 +3146,15 @@ std::string LocalSparseSCPPlanner::repairTargetKeyLocked() const {
     }
   } else if (latest_single_waypoint_active_ && has_single_waypoint_q_) {
     s << latest_observation_token_;
+    if(observation_chain_.active() && observation_chain_.step.number &&
+       observation_chain_.key.token==latest_observation_token_) {
+      // Only the local QP target changes. Point-scoped VBC witnesses, the
+      // region/epoch steering ledger and the actual observation token persist.
+      s << ":local_chain:" << observation_chain_.key.request << ':' << observation_chain_.step.number;
+      for(double q:observation_chain_.step.target)s<<':'<<q;
+      for(double mask:observation_chain_.step.mask)s<<":m"<<mask;
+      return s.str();
+    }
     for (int j = 0; j < latest_single_waypoint_q_.size(); ++j)
       s << ':' << latest_single_waypoint_q_[j];
     for (int j = 0; j < latest_single_waypoint_joint_mask_.size(); ++j)
@@ -3422,7 +3466,8 @@ void LocalSparseSCPPlanner::replacementDebitLocked(const ReplacementCommitBudget
       <<" committed_before="<<d.before<<" committed_after="<<d.after<<" remaining="<<d.remaining);
   if (!d.remaining && !replacementTerminalLocked() && lease.lineage==replacementLineageLocked()) {
     replacement_budget_.noteExhaustion(lease.lineage,mode_epoch_,replacementPointsLocked());
-    queueReplacementContinuationLocked("last_signed_replacement",d.execution);
+    if(!observation_chain_.active() || observation_chain_.key.request!=lease.id)
+      queueReplacementContinuationLocked("last_signed_replacement",d.execution);
   }
 }
 
@@ -3516,6 +3561,179 @@ std::string LocalSparseSCPPlanner::finishReplacementLocked(
   return event;
 }
 
+bool LocalSparseSCPPlanner::chainContextLocked(const LocalObservationChain::Key& key) const {
+  if (!repair_mode_ || probe_mode_ || replacementTerminalLocked() || !latest_schedule_.empty() ||
+      !latest_single_waypoint_active_ || !has_single_waypoint_q_ || key.epoch!=mode_epoch_ ||
+      key.token!=latest_observation_token_ || key.obligation!=latest_vbc_obligation_id_ ||
+      !std::isfinite(chain_grid_m_) || chain_grid_m_<=0.)return false;
+  return std::any_of(latest_vbc_obligation_points_.begin(),latest_vbc_obligation_points_.end(),
+      [&](const Eigen::Vector3d& point){
+        for(int axis=0;axis<3;++axis)
+          if(std::floor((point[axis]-chain_grid_first_center_[axis])/chain_grid_m_+.5)!=key.cell[axis])return false;
+        return true;
+      });
+}
+
+void LocalSparseSCPPlanner::chainEventLocked(const std::string& state,const std::string& reason) {
+  const auto& chain=observation_chain_;
+  std::ostringstream out;
+  out<<std::setprecision(14)<<"action=chain_event state="<<state<<" reason="<<reason
+     <<" request_id="<<chain.key.request<<" mode_epoch="<<chain.key.epoch<<" query_stamp_ns="<<chain.key.query
+     <<" observation_token="<<chain.key.token<<" obligation_id="<<chain.key.obligation
+     <<" cell="<<chain.key.cell[0]<<','<<chain.key.cell[1]<<','<<chain.key.cell[2]
+     <<" step="<<std::max(1u,chain.step.number)<<" sensor_id="<<chain.step.sensor
+     <<" start_margin_m="<<chain.step.start<<" target_margin_m="<<chain.step.target_margin
+     <<" end_margin_m="<<chain.actual_margin<<" seed_stamp_ns="<<chain.step.seed_stamp
+     <<" plan_seq="<<chain.plan<<" raw_candidate_stamp_ns="<<chain.raw
+     <<" audited_trajectory_stamp_ns="<<chain.audit<<" execution_stamp_ns="<<chain.execution
+     <<" completed_stamp_ns="<<chain.completed<<" chain_start_ns="<<chain.opened
+     <<" measured_stamp_ns="<<chain.feedback_stamp<<" packet_stamp_ns="<<chain.echo_stamp
+     <<" source_rays="<<chain.rays.all<<" source_hits="<<chain.rays.hits
+     <<" selected_rays="<<chain.rays.selected<<" selected_hits="<<chain.rays.selected_hits
+     <<" free_traversals="<<chain.rays.free<<" selected_free_traversals="<<chain.rays.selected_free
+     <<" weak_steps="<<chain.weak<<" chain_committed="<<chain.first_committed
+     <<" remaining="<<replacement_budget_.remaining(chain.lease.lineage)<<" wall_ns="<<ros::WallTime::now().toNSec();
+  std_msgs::String reply;reply.data=out.str();candidate_replacement_grant_pub_.publish(reply);
+  ROS_INFO_STREAM("[LOCAL_OBSERVATION_CHAIN] "<<reply.data);
+}
+
+void LocalSparseSCPPlanner::finishChainLocked(const std::string& cause,bool rejected,unsigned message_step) {
+  auto& chain=observation_chain_;
+  if (!chain.active())return;
+  const auto execution=chain.execution;
+  const auto lineage=chain.lease.lineage;
+  if(chain.phase==LocalObservationChain::Phase::Ready && chain.step.number &&
+      (!message_step || message_step==chain.step.number+1)) {
+    // Python is choosing the next step. A real echo, token change, or failed
+    // search in this interval belongs to this unissued step. Never attach
+    // the preceding step's signed trajectory to it.
+    const unsigned next=chain.step.number+1;
+    const int head=chain.step.sensor;
+    chain.step=LocalObservationChain::Step();chain.step.number=next;chain.step.sensor=head;
+    chain.raw=chain.audit=chain.execution=chain.plan=chain.completed=chain.feedback_stamp=0;
+    chain.actual_margin=std::numeric_limits<double>::quiet_NaN();
+    if(cause!="target_echo")chain.rays=LocalObservationChain::Rays();
+  }
+  if(rejected)chainEventLocked("rejected",cause);
+  chainEventLocked("stopped",cause);
+  if (chain.phase==LocalObservationChain::Phase::Planning && chain.plan && plan_running_ &&
+      chain.plan==plan_sequence_) {
+    ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+  }
+  // A first raw already in the original auditor can still become a real
+  // signed execution after an echo or token switch. Its ledger join survives.
+  if(!chain.first_committed) replacement_budget_.invalid(lineage,ros::SteadyTime::now().toSec());
+  chain=LocalObservationChain();
+  selectRepairTargetLocked();
+  if(cause=="task_goal_changed" || replacementTerminalLocked())return;
+  if(replacement_budget_.remaining(lineage)==0 && lineage==replacementLineageLocked() &&
+      repair_mode_ && !probe_mode_ && latest_vbc_obligation_id_>=0 && !latest_vbc_obligation_points_.empty())
+    evaluateReplacementExhaustionLocked("replacement_commits_exhausted");
+  else queueReplacementContinuationLocked("local_chain_"+cause,execution);
+}
+
+void LocalSparseSCPPlanner::chainCommitLocked() {
+  auto& chain=observation_chain_;
+  chain.expires_wall=ros::SteadyTime::now().toSec()+10.;
+  chainEventLocked("committed","signed_and_delivered");
+  // The tracker may run before the final-verifier topic reaches this node.
+  const auto it=chain.tracker_events.find(chain.execution);
+  if(it!=chain.tracker_events.end() && it->second.stamp) {
+    const auto tracker=it->second;
+    chainTrackerLocked(chain.execution,tracker.stamp,tracker.complete,tracker.aborted);
+  }
+}
+
+void LocalSparseSCPPlanner::chainTrackerLocked(unsigned long long execution,unsigned long long sample,
+                                               bool complete,bool aborted) {
+  using Phase=LocalObservationChain::Phase;
+  auto& chain=observation_chain_;
+  if(!execution || sample<execution || (!complete && !aborted))return;
+  if(chain.phase==Phase::Auditing) {
+    if(chain.tracker_events.size()>=32 && !chain.tracker_events.count(execution))chain.tracker_events.erase(chain.tracker_events.begin());
+    chain.tracker_events[execution]={sample,complete,aborted};
+    return;
+  }
+  if(chain.phase!=Phase::Executing || execution!=chain.execution)return;
+  if(aborted){finishChainLocked("tracker_execution_aborted",true);return;}
+  if(chain.finish(execution,sample)) {
+    chain.expires_wall=ros::SteadyTime::now().toSec()+10.;
+    chainEventLocked("completed","tracker_trajectory_complete_hold");
+  }
+}
+
+void LocalSparseSCPPlanner::chainMessageLocked(const LocalObservationChain::Fields& fields) {
+  using Chain=LocalObservationChain;
+  Chain::Key key;unsigned number=0;
+  if(!Chain::readKey(fields,key,number))return;
+  const auto action=fields.at("action");
+  auto& chain=observation_chain_;
+  const auto now=ros::Time::now().toNSec();
+  if(!chain.active()) {
+    if(action=="chain_echo") {
+      Chain::Rays rays;Chain::Stamp packet=0;
+      if(!Chain::readRays(fields,rays) || !rays.hits || !Chain::field(fields,"packet_stamp_ns",packet) ||
+         packet<candidate_chain_grant_ns_ || packet>now)return;
+    }
+    if((action!="chain_step" && action!="chain_stop" && action!="chain_echo") || number!=1 || !candidate_replacement_pending_ ||
+        candidate_replacement_id_!=key.request || ros::WallTime::now()>=candidate_replacement_wall_deadline_ ||
+        !replacement_lease_.matches(key.request,key.epoch,key.query,key.token) ||
+        replacement_lease_.lineage!=replacementLineageLocked() ||
+        !chain.bind(key,replacement_lease_,candidate_chain_grant_ns_)) return;
+    // Consume this exact scheduling lease, keeping the original q_vis and
+    // token. A proposal still needs the normal REPAIR solver and all audits.
+    candidate_replacement_pending_=false;candidate_replacement_new_token_.clear();
+    safe_frontier_recovery_.finishViewReplacement(action=="chain_step");
+  } else if(!chain.key.matches(key))return;
+  if(!chainContextLocked(key)){finishChainLocked("token_or_target_invalid");return;}
+  if(action=="chain_step") {
+    if(chain.phase!=Chain::Phase::Ready || number!=chain.step.number+1)return;
+    Chain::Step next;
+    if(!Chain::readStep(fields,number,next) || next.seed_stamp>now ||
+        !chain.accept(key,next)) {finishChainLocked("local_step_contract",true);return;}
+    chain.expires_wall=ros::SteadyTime::now().toSec()+10.;
+    requestPlanLocked("local_observation_chain_step");
+    if(!plan_requested_ && !plan_running_) {
+      finishChainLocked("scheduling_"+plan_request_reason_,true);return;
+    }
+    chainEventLocked("accepted","local_repair_queued");
+    return;
+  }
+  // Python can stop a first lease before dispatching its first goal; a
+  // geometry search after a completed step may likewise fail at step N+1.
+  const bool current=number==std::max(1u,chain.step.number);
+  const bool next=chain.phase==Chain::Phase::Ready && number==chain.step.number+1;
+  if(!current && !((action=="chain_stop" || action=="chain_echo") && next))return;
+  if(action=="chain_echo") {
+    Chain::Rays rays;Chain::Stamp packet=0;
+    if(Chain::readRays(fields,rays) && Chain::field(fields,"packet_stamp_ns",packet) &&
+        chain.endpoint(packet,now,rays)) {
+      chain.rays=rays;chain.echo_stamp=packet;finishChainLocked("target_echo",false,number);
+    }
+  } else if(action=="chain_feedback") {
+    Chain::Rays rays;double end=0.;Chain::Stamp stamp=0;
+    if(!Chain::readRays(fields,rays) || !Chain::field(fields,"end_margin_m",end) ||
+        !Chain::field(fields,"measured_stamp_ns",stamp) || stamp>now)return;
+    if(rays.hits) {
+      Chain::Stamp packet=0;
+      if(!Chain::field(fields,"packet_stamp_ns",packet) || !chain.endpoint(packet,now,rays))return;
+      chain.echo_stamp=packet;
+    }
+    const auto disposition=chain.feedback(stamp,end,rays);
+    if(disposition.empty())return;
+    if(disposition=="ready") {
+      chain.expires_wall=ros::SteadyTime::now().toSec()+10.;chainEventLocked("ready","measured_progress");
+    } else finishChainLocked(disposition);
+  } else if(action=="chain_stop") {
+    std::string reason;if(!Chain::text(fields,"reason",reason))return;
+    // Geometric search may stop a chain but cannot assert that a packet
+    // hit a cell, or declare the entire task physically unobservable.
+    if(reason.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_:-")!=std::string::npos ||
+        reason=="target_echo")return;
+    finishChainLocked(reason,false,number);
+  }
+}
+
 void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringConstPtr& msg) {
   if (!candidate_replacement_enabled_ || !msg) return;
   std::map<std::string, std::string> fields;
@@ -3528,6 +3746,11 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   unsigned long long id=0, epoch=0, query=0;
   if (!parseUnsignedToken(msg->data,"request_id",&id) || !id) return;
   std::unique_lock<std::mutex> lock(mutex_);
+  if(fields["action"].compare(0,6,"chain_")==0) {
+    if(observation_chain_enabled_)chainMessageLocked(fields);
+    return;
+  }
+  if(observation_chain_.active() && fields["action"]!="finish")return;
   if (fields["action"] == "finish") {
     if (!candidate_replacement_pending_ || id != candidate_replacement_id_) return;
     if (liveness_diagnostics_enabled_)
@@ -3711,6 +3934,7 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
     candidate_replacement_reserved_failure_ = repair_candidate_failure_;
     candidate_replacement_trigger_pending_ = false;
     candidate_replacement_pending_=true; candidate_replacement_id_=id;
+    if(observation_chain_enabled_)candidate_chain_grant_ns_=ros::Time::now().toNSec();
     candidate_replacement_epoch_=mode_epoch_; candidate_replacement_new_token_.clear();
     candidate_replacement_deadline_=ros::Time::now()+ros::Duration(candidate_replacement_execution_v2_?10.:2.);
     candidate_replacement_wall_deadline_=ros::WallTime::now()+ros::WallDuration(candidate_replacement_execution_v2_?10.:3.);
@@ -3762,7 +3986,10 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
       ground_admission_.erase(it);admission_pending_.erase(raw);
       final_vbc_no_progress_.pending.erase(raw);gcdf_feedback_pending_.erase(raw);
       safe_frontier_recovery_.pending.erase(raw); // unknown proof is not a direction counterexample
-      if(ground_retry_goal_!=terminal_goal_revision_)return;
+      if(ground_retry_goal_!=terminal_goal_revision_) {
+        if(observation_chain_.active() && observation_chain_.raw==raw)finishChainLocked(msg->action,true);
+        return;
+      }
       ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
       if(ground_resource_retries_>=2 && !task_first_research_) {
         geometry_resource_blocked_reason_=metric?"metric_proof_unavailable_hold":"ground_proof_unavailable_hold";
@@ -3775,6 +4002,7 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
       ROS_INFO_STREAM("[GEOMETRY_RESOURCE] raw="<<raw<<" action="<<msg->action
           <<" goal="<<terminal_goal_revision_<<" retries="<<ground_resource_retries_
           <<" requested="<<plan_requested_<<" reason="<<plan_request_reason_);
+      if(observation_chain_.active() && observation_chain_.raw==raw)finishChainLocked(msg->action,true);
       return;
     }
     const auto sent=admission_pending_.find(raw);
@@ -3807,11 +4035,34 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
         <<" sequence="<<msg->sequence<<" action="<<msg->action<<" audit_started=0 direction_advanced="<<advanced
         <<" attempts="<<safe_frontier_recovery_.attempts<<" segments="<<safe_frontier_recovery_.segments
         <<" requested="<<plan_requested_<<" reason="<<event);
+    if(observation_chain_.active() && observation_chain_.raw==raw)finishChainLocked(msg->action,true);
   }
   publishSummary(event);
 }
 
 void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringConstPtr& msg) {
+  // Record every ordinary witness, retry and resource disposition before
+  // changing the local objective and its progress ticket.
+  handleFinalVerification(msg);
+  if(!observation_chain_enabled_ || !msg)return;
+  std::map<std::string,std::string> fields;
+  std::istringstream input(msg->data);std::string word;
+  while(input>>word) {
+    const auto eq=word.find('=');
+    if(eq!=std::string::npos && !fields.emplace(word.substr(0,eq),word.substr(eq+1)).second)return;
+  }
+  unsigned long long raw=0,audited=0;
+  if(fields["committed"]!="0" || (fields["result"]!="unsafe" && fields["result"]!="protocol_invalid" &&
+      fields["result"]!="timeout") || !parseUnsignedToken(msg->data,"raw_candidate_stamp_ns",&raw) ||
+      !raw || !parseUnsignedToken(msg->data,"audited_trajectory_stamp_ns",&audited) || !audited)return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if(observation_chain_.active() && observation_chain_.raw==raw) {
+    observation_chain_.audit=audited;
+    finishChainLocked(fields["safety_gate"]+"_"+fields["result"],true);
+  }
+}
+
+void LocalSparseSCPPlanner::handleFinalVerification(const std_msgs::StringConstPtr& msg) {
   if (!msg) return;
   // Exact field tokens, not substring/nearest-time matching. No malformed or
   // positive outcome can become a final VBC failure.
@@ -3827,8 +4078,10 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
     if (!parseUnsignedToken(msg->data, "raw_candidate_stamp_ns", &raw_safe) ||
         !parseUnsignedToken(msg->data, "execution_stamp_ns", &execution)) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (replacement_budget_v3_ && parseUnsignedToken(msg->data,"audited_trajectory_stamp_ns",&audited))
+    if (replacement_budget_v3_ && parseUnsignedToken(msg->data,"audited_trajectory_stamp_ns",&audited)) {
       replacementDebitLocked(replacement_budget_.certified(raw_safe,audited,execution));
+      if(observation_chain_.certified(raw_safe,audited,execution))chainCommitLocked();
+    }
     if((fields["verification_view"]=="full_horizon" ||
         (repair_goal_stopping_enabled_ && repair_mode_ && !probe_mode_ &&
          fields["verification_view"]=="repair_prefix_brake_hold")) &&
@@ -4144,7 +4397,7 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
               [&](const Eigen::Vector3d& p){return (p-point).lpNorm<Eigen::Infinity>()<=1e-5;});
         })) replacement_proof_[replacementLineageLocked()]=ReplacementProof{
             "final_vbc_repeated_live_point",latest_observation_token_,0,raw,audited,mode_epoch_,replacementPointsLocked()};
-    const bool replacement_trigger = failure_counted && candidate_replacement_enabled_ &&
+    const bool replacement_trigger = failure_counted && !observation_chain_.active() && candidate_replacement_enabled_ &&
         safe_frontier_recovery_enabled_ && repair_observation_phase_ &&
         latest_vbc_obligation_id_ >= 0 && !repeated_points.empty() &&
         !candidate_replacement_pending_ && !candidate_replacement_trigger_pending_ &&
@@ -4291,7 +4544,7 @@ void LocalSparseSCPPlanner::gcdfRejectionFeedbackCallback(
     plan_running_ = false;
     waiting_for_cdf_ = false;
     pending_batch_.reset();
-    if(!msg->overflow && !repeated_points.empty() && candidate_replacement_enabled_ &&
+    if(!observation_chain_.active() && !msg->overflow && !repeated_points.empty() && candidate_replacement_enabled_ &&
         safe_frontier_recovery_enabled_ && repair_observation_phase_ && latest_vbc_obligation_id_>=0 &&
         !candidate_replacement_pending_ && !candidate_replacement_trigger_pending_ && !safe_frontier_recovery_.blocked()) {
       candidate_replacement_trigger_pending_=true;
@@ -4329,6 +4582,10 @@ void LocalSparseSCPPlanner::gcdfRejectionFeedbackCallback(
         << " active_obligation_feedback_ignored="
         << active_obligation_feedback_ignored
         << " overflow=" << repair_witness_overflow_);
+    if(observation_chain_.active() && observation_chain_.raw==raw) {
+      replacement_budget_.rejected(raw);observation_chain_.audit=msg->header.stamp.toNSec();
+      finishChainLocked("gcdf_geometry_rejected",true);
+    }
   }
   publishSummary(event);
 }
@@ -4529,6 +4786,7 @@ std::string LocalSparseSCPPlanner::handleHandoffResidualLocked(unsigned long lon
 
 bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason,
     unsigned long long rejected_raw, unsigned long long rejected_audit) {
+  if(observation_chain_.active())return false;
   if (replacementTerminalLocked()) return false;
   const bool path_counterexample=reason=="geometric_restore_path_counterexample" ||
       reason=="geometric_restore_proof_resource_exhausted" ||
@@ -4590,6 +4848,12 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  if(observation_chain_.active() && !chainContextLocked(observation_chain_.key))
+    finishChainLocked("token_or_target_invalid");
+  if(observation_chain_.active() &&
+      observation_chain_.phase!=LocalObservationChain::Phase::Planning) {
+    plan_requested_=false;return;
+  }
   if (replacementTerminalLocked()) {
     plan_requested_=false; plan_request_reason_=liveness_.terminal_reason; return;
   }
@@ -4837,6 +5101,30 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_repair_observation_phase_ = repair_observation_phase_;
     observation_phase = plan_repair_observation_phase_;
     if (repair && !observation_phase) plan_observation_token_ = "none";
+    if(observation_chain_.active()) {
+      auto& chain=observation_chain_;
+      if(chain.phase!=LocalObservationChain::Phase::Planning || !observation_phase ||
+         !chainContextLocked(chain.key)) {
+        finishChainLocked("repair_observation_context_invalid",true);return false;
+      }
+      Eigen::VectorXd measured;
+      if(!extractMeasuredQ(joint_state,measured) || measured.size()!=7) {
+        finishChainLocked("stale_measured_state",true);return false;
+      }
+      const Eigen::Map<const Eigen::Matrix<double,7,1>> target(chain.step.target.data());
+      const Eigen::Map<const Eigen::Matrix<double,7,1>> mask(chain.step.mask.data());
+      const Eigen::Map<const Eigen::Matrix<double,7,1>> seed(chain.step.seed.data());
+      // The proposal's original R1 displacement is limited at generation. A
+      // changed measured start cannot silently enlarge the commanded step.
+      if((measured-seed).cwiseAbs().maxCoeff()>.05 ||
+          (measured-target).cwiseAbs().maxCoeff()>.05+1e-8) {
+        finishChainLocked("local_step_measured_start_mismatch",true);return false;
+      }
+      single_waypoint_q=target;single_waypoint_joint_mask=mask;
+      frontier=FrontierObjective();
+      frontier.active=true;frontier.frontier_weight_scale=1.;frontier.qvis_weight_scale=1.;
+      frontier.q=target;frontier.joint_mask=mask;
+    }
     plan_probe_mode_ = probe;
     plan_mode_epoch_ = start_mode_epoch;
     reason = plan_request_reason_;
@@ -4848,6 +5136,8 @@ bool LocalSparseSCPPlanner::startPlan() {
     waiting_for_cdf_ = false;
     pending_batch_.reset();
     ++plan_sequence_;
+    if(observation_chain_.phase==LocalObservationChain::Phase::Planning)
+      observation_chain_.plan=plan_sequence_;
   }
 
   // C4.7/C4.9 blocker-aware acquisition intentionally publishes only the
@@ -6292,6 +6582,12 @@ void LocalSparseSCPPlanner::workerLoop() {
 
       if (repair) {
         publishSummary(result.repair_feedback, &result, total_ms);
+        if(observation_chain_enabled_) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if(observation_chain_.phase==LocalObservationChain::Phase::Planning &&
+              observation_chain_.plan==solve_plan_sequence && !publish_next_query && !plan_running_ && !plan_requested_)
+            finishChainLocked("local_qp_no_certifiable_candidate",true);
+        }
       }
       if (!repair) {
         bool stalled = false;
@@ -8831,6 +9127,13 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
     const std::vector<Eigen::Vector3d>& geometric_restore_points,
     bool margin_recovery,
     const std::vector<Eigen::Vector3d>& fixed_start_recovery_points, const SparseSolveResult* source_solve) {
+  if (observation_chain_.phase==LocalObservationChain::Phase::Planning &&
+      observation_chain_.plan==plan_sequence_ &&
+      (!plan_repair_mode_ || plan_probe_mode_ || !plan_repair_observation_phase_ ||
+       plan_observation_token_!=observation_token || observation_token!=observation_chain_.key.token ||
+       !chainContextLocked(observation_chain_.key))) {
+    finishChainLocked("raw_context_changed",true);return;
+  }
   if (repair_prefix_binding_enabled_ && plan_repair_mode_ && !plan_probe_mode_ &&
       !prefixSelectionCurrentLocked(plan_prefix_selection_))return;
   const auto* normal_initial_velocity =
@@ -8927,6 +9230,18 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
   candidate_trajectory_pub_.publish(msg);
+  const bool chain_raw=observation_chain_.phase==LocalObservationChain::Phase::Planning &&
+      observation_chain_.plan==plan_sequence_ && plan_repair_mode_ && !plan_probe_mode_ &&
+      plan_observation_token_==observation_token && observation_token==observation_chain_.key.token &&
+      chainContextLocked(observation_chain_.key) &&
+      observation_chain_.publish(plan_sequence_,msg.header.stamp.toNSec());
+  if(chain_raw) {
+    auto& chain=observation_chain_;
+    if(!chain.first_committed)
+      replacement_budget_.publishedChainFirst(chain.lease,chain.plan,chain.raw);
+    chain.expires_wall=ros::SteadyTime::now().toSec()+10.;
+    chainEventLocked("submitted","native_raw_candidate");
+  }
   if (slow_motion_diagnostics_ && !plan_probe_mode_) {
     const bool same = source_solve && source_solve->slow_solve_id &&
         q.rows()==source_solve->slow_solved_q.rows() && q.cols()==source_solve->slow_solved_q.cols() &&
@@ -8940,7 +9255,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
         <<" solve_id="<<(source_solve?source_solve->slow_solve_id:0)
         <<" same_qp_solution="<<same<<" peak_raw_reference_rad_s="<<std::setprecision(14)<<peak);
   }
-  if (replacement_budget_v3_)
+  if (replacement_budget_v3_ && !chain_raw)
     replacement_budget_.published(plan_sequence_,msg.header.stamp.toNSec(),plan_mode_epoch_,plan_observation_token_,
                                  observation_token,latest_observation_token_,replacementLineageLocked());
   if (replacement_contract_enabled_ || replacement_budget_v3_)

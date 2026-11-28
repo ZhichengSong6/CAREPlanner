@@ -27,6 +27,7 @@
 #include "egocentric_arm_planner/final_vbc_no_progress.hpp"
 #include "egocentric_arm_planner/vbc_failure_direction_memory.hpp"
 #include "egocentric_arm_planner/safe_frontier_recovery.hpp"
+#include "egocentric_arm_planner/local_observation_chain.hpp"
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
@@ -449,6 +450,19 @@ private:
   bool candidate_replacement_execution_v2_ = false;
   bool replacement_budget_v3_ = false, replacement_budget_bonus_ = false;
   ReplacementCommitBudget replacement_budget_;
+  bool observation_chain_enabled_=false;
+  LocalObservationChain observation_chain_;
+  unsigned long long candidate_chain_grant_ns_=0;
+  Eigen::Vector3d chain_grid_first_center_{-.95,-.95,0.};
+  double chain_grid_m_=0.05;
+  bool chainContextLocked(const LocalObservationChain::Key& key) const;
+  void chainMessageLocked(const LocalObservationChain::Fields& fields);
+  void chainEventLocked(const std::string& state,const std::string& reason);
+  void finishChainLocked(const std::string& cause,bool rejected=false,unsigned message_step=0);
+  void chainCommitLocked();
+  void handleFinalVerification(const std_msgs::StringConstPtr& msg);
+  void chainTrackerLocked(unsigned long long execution,unsigned long long sample,
+                          bool complete,bool aborted);
   struct ReplacementProof { std::string kind, token; unsigned long long request=0, raw=0, audit=0, epoch=0; ReplacementCommitBudget::Points points; };
   std::map<std::string,ReplacementProof> replacement_proof_;
   ros::Publisher replacement_task_disposition_pub_;

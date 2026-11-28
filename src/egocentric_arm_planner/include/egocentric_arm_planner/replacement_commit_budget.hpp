@@ -76,6 +76,15 @@ class ReplacementCommitBudget {
     return raw_.emplace(raw,Raw{current_.lease,current_.token,plan,raw}).second;
   }
   void rejected(Stamp raw) { raw_.erase(raw); }
+  // A bounded local chain keeps its original physical observation token.
+  // Only its first owned proposal can open a debit. The same two wire
+  // receipts and per-request ledger as every replacement complete the debit.
+  bool publishedChainFirst(const ReplacementLeaseIdentity& lease,Stamp plan,Stamp raw) {
+    if (lease.owner || !lease.id || !lease.query || !plan || !raw || lease.lineage.empty() ||
+        lease.old_token.find("care_obs_v1_")!=0 || remaining(lease.lineage)<=0 ||
+        accounts_[lease.lineage].committed.count(lease.id)) return false;
+    return raw_.emplace(raw,Raw{lease,lease.old_token,plan,raw}).second;
+  }
   Debit certified(Stamp raw,Stamp audit,Stamp execution) {
     if (!raw || !audit || !execution || !raw_.count(raw)) return {};
     const auto inserted=signed_.emplace(execution,std::make_pair(raw,audit));
