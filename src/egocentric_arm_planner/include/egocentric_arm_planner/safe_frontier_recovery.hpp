@@ -3,6 +3,7 @@
 #include "egocentric_arm_planner/observation_action_progress.hpp"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -35,6 +36,13 @@ struct SafeFrontierRecovery {
   struct Budget { int attempts, segments; bool active, final_stage_replacement_used;
     std::vector<Eigen::VectorXd> failed_directions; std::string direction_token;
     int unapplied_replacements = 0; };
+  // Diagnostics receive mutations at their origin, including two changes in
+  // one reservation callback. Restoring another key is not a budget charge.
+  std::function<void(const char*, int, int, bool)> budget_observer;
+  void budgetEvent(const char* reason, int previous_attempts, int previous_segments,
+                   bool previous_final) const {
+    if (budget_observer) budget_observer(reason, previous_attempts, previous_segments, previous_final);
+  }
   std::string key;
   unsigned long long epoch = 0, last_execution = 0;
   int attempts = 0, generation = 0, tiny_commits = 0, rejected = 0;
@@ -60,7 +68,9 @@ struct SafeFrontierRecovery {
         c.segments!=segments)return false;
     // Retain a genuine earlier direction failure (including initial activation).
     // Only the unused reservation is refunded; motion/segment evidence is kept.
+    const int before=attempts; const bool previous_final=final_stage_replacement_used;
     attempts=std::max(1,c.before); final_stage_replacement_used=c.final_before;
+    budgetEvent("unapplied_refund",before,segments,previous_final);
     ++unapplied_replacements; c.valid=false; return true;
   }
   bool active = false, following_frontier = false;
@@ -311,6 +321,7 @@ struct SafeFrontierRecovery {
   }
   bool reserveReplacement() {
     if (!canReserveReplacement()) return false;
+    const int before=attempts; const bool previous_final=final_stage_replacement_used;
     // A fifth direction may already have been charged by measured-stall
     // recovery. It still gets one sensor-group experiment before hold.
     if (attempts == max_attempts) {
@@ -320,6 +331,7 @@ struct SafeFrontierRecovery {
       ++attempts;
       final_stage_replacement_used = attempts == max_attempts;
     }
+    budgetEvent("reserve_replacement",before,segments,previous_final);
     rejected = 0;
     invalidateMotion();  // preserves attempts and the already used segments
     return true;
@@ -335,6 +347,7 @@ struct SafeFrontierRecovery {
       if (attempts == max_attempts) {
         if (final_stage_replacement_used) return false;
         final_stage_replacement_used = true;
+        budgetEvent("reserve_final_after_vbc",attempts,segments,false);
       }
       return true;
     }
@@ -359,8 +372,10 @@ struct SafeFrontierRecovery {
         detour_direction.norm()>1e-9 && failed_directions.size()<max_attempts)
       failed_directions.push_back(detour_direction.normalized());
     detour_direction.resize(0);
+    const int before=attempts, old_segments=segments; const bool previous_final=final_stage_replacement_used;
     active = true; ++attempts; ++generation; rejected = 0; segments = 0;
     final_stage_replacement_used = false;
+    budgetEvent(reason,before,old_segments,previous_final);
     following_frontier = false;
     target.resize(0); clearWindow(); pending.clear(); certified.clear();
     clearObservationWindow(false);
@@ -458,7 +473,11 @@ struct SafeFrontierRecovery {
     if ((q-anchor).lpNorm<Eigen::Infinity>() >= .01) {
       anchor = q; clearWindow();
       if (!active || blocked()) return false;
-      if (!c.following_frontier && ++segments >= max_segments) {
+      if (!c.following_frontier) {
+        ++segments;
+        budgetEvent("executed_segment",attempts,segments-1,final_stage_replacement_used);
+      }
+      if (!c.following_frontier && segments >= max_segments) {
         const bool unseen_approach=observation_monitor && monitor_detour_observation &&
             geometry_query_time>=0. && now-geometry_query_time>=0. && now-geometry_query_time<=.5 &&
             geometry_best<0. && feedback_query_time>=0. && now-feedback_query_time>=0. &&

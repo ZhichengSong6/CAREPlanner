@@ -348,6 +348,11 @@ bool failureMemoryEvidence(const std::string& text, std::uint64_t* stamp,
 
 LocalSparseSCPPlanner::~LocalSparseSCPPlanner() {
   stopWorker();
+  if (liveness_diagnostics_enabled_) {
+    liveness_timer_.stop();
+    std::lock_guard<std::mutex> lock(mutex_);
+    closeEvidenceExhaustionsLocked("censored_shutdown");
+  }
   if (handoff_timing_enabled_) {
     std::lock_guard<std::mutex> lock(mutex_);
     recordPlanBlockLocked("");
@@ -651,6 +656,26 @@ bool LocalSparseSCPPlanner::initialize(
   bootstrap_init.data = false;
   force_vbc_bootstrap_pub_.publish(bootstrap_init);
 
+  if (liveness_diagnostics_enabled_) {
+    if (!terminal_retention_enabled_ && !primitive_observation_guard_.knownGroundEnabled()) {
+      // A diagnostic subscription must not arm/reset operational goal state.
+      liveness_goal_sub_ = nh_.subscribe<geometry_msgs::PoseStamped>("/care_planner/ee_target_pose", 1,
+          [this](const geometry_msgs::PoseStampedConstPtr& msg) {
+            if (!msg) return;
+            const auto& p=msg->pose.position; const auto& q=msg->pose.orientation;
+            Eigen::Quaterniond rotation(q.w,q.x,q.y,q.z);
+            Eigen::Vector3d position(p.x,p.y,p.z);
+            std::lock_guard<std::mutex> lock(mutex_);
+            liveness_goal_valid_ = msg->header.frame_id==terminal_base_frame_ && position.allFinite() &&
+                rotation.coeffs().allFinite() && rotation.norm()>1e-12;
+            if (liveness_goal_valid_) {
+              liveness_goal_.linear()=rotation.normalized().toRotationMatrix();
+              liveness_goal_.translation()=position;
+            }
+          });
+    }
+    liveness_timer_ = nh_.createWallTimer(ros::WallDuration(.5),&LocalSparseSCPPlanner::livenessTimer,this);
+  }
   timer_ = nh_.createTimer(
       ros::Duration(1.0 / planner_poll_rate_),
       &LocalSparseSCPPlanner::timerCallback, this);
@@ -764,6 +789,21 @@ bool LocalSparseSCPPlanner::loadConfig() {
       rolling_visibility_guidance_enabled_, guidance_mode && std::string(guidance_mode)!="off");
   pnh_.param<bool>("local_planner/candidate_replacement_enabled",
                    candidate_replacement_enabled_, false);
+  const char* liveness = std::getenv("CARE_LIVENESS_DIAGNOSTICS");
+  liveness_diagnostics_enabled_ = liveness && std::string(liveness) == "true";
+  if (liveness_diagnostics_enabled_) {
+    safe_frontier_recovery_.budget_observer = [this](const char* result, int before,
+                                                     int old_segments, bool previous_final) {
+      const auto& b = safe_frontier_recovery_;
+      ROS_INFO_STREAM("[REPLACEMENT_BUDGET] result=" << result << " wall_ns=" << ros::WallTime::now().toNSec()
+          << " mode_epoch=" << mode_epoch_ << " lineage=" << latest_vbc_obligation_id_
+          << " budget_key=" << b.key << " request_id=" << diagnostic_budget_request_
+          << " attempts_before=" << before << " attempts_after=" << b.attempts
+          << " remaining=" << std::max(0, b.max_attempts-b.attempts)
+          << " segments_before=" << old_segments << " segments_after=" << b.segments
+          << " final_reserved_before=" << previous_final << " final_reserved_after=" << b.final_stage_replacement_used);
+    };
+  }
   const char* timing = std::getenv("CARE_HANDOFF_TIMING");
   handoff_timing_enabled_ = timing && std::string(timing) == "true";
   const char* replacement_v2=std::getenv("CARE_REPLACEMENT_EXECUTION_V2");
@@ -1633,10 +1673,12 @@ void LocalSparseSCPPlanner::smoothReplanRequestCallback(
       (measured - observed_task_route_target_).lpNorm<Eigen::Infinity>() > .20;
   if ((probe_mode_ && !measured_camera) || normal_reference_refresh_pending_) {
     ++smooth_handoff_replan_suppressed_probe_count_;
+    recordSmoothReceiptLocked("dropped", probe_mode_ && !measured_camera ? "probe_owner" : "normal_reference_refresh");
     return;
   }
   if (plan_running_ || plan_requested_) {
     ++smooth_handoff_replan_suppressed_busy_count_;
+    recordSmoothReceiptLocked("dropped", plan_running_ ? "plan_running" : "already_queued");
     if (handoff_timing_enabled_) {
       if (plan_running_) ++smooth_busy_running_;
       else ++smooth_busy_queued_;
@@ -1655,6 +1697,9 @@ void LocalSparseSCPPlanner::smoothReplanRequestCallback(
   } else {
     requestPlanLocked(repair_mode_ ? "smooth_handoff_repair" : "smooth_handoff_normal");
   }
+  const bool deferred = plan_requested_ && !state_evidence_retry_pending_.empty();
+  recordSmoothReceiptLocked(deferred ? "deferred" : plan_requested_ ? "accepted" : "dropped",
+                          !plan_requested_ && terminal_retention_.armed ? "terminal_retained" : plan_request_reason_);
 }
 
 std::string LocalSparseSCPPlanner::terminalContextLocked() const {
@@ -1868,6 +1913,16 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
   {
     std::lock_guard<std::mutex> lock(mutex_);
 
+    if (liveness_diagnostics_enabled_) {
+      liveness_.tracker_received = ros::SteadyTime::now().toSec();
+      liveness_.tracker_state = tracker_fields["execution_state"];
+      liveness_.tracker_source = tracker_fields["source"];
+      liveness_.tracker_execution_ns = execution_stamp_ns;
+      unsigned long long sample=0;
+      parseUnsignedToken(msg->data,"sample_ros_ns",&sample);
+      liveness_.tracker_sample_ns = sample;
+      if (liveness_.tracker_state.find("HOLD")==std::string::npos) liveness_.interrupt();
+    }
     if(complete && has_execution_stamp && tracker_fields["execution_aborted"]=="0")
       known_ground_hold_.completed(execution_stamp_ns);
     if(terminal_retention_enabled_ && execution_stamp_ns>=terminal_retention_.newest_commit && has_execution_stamp) {
@@ -2563,8 +2618,74 @@ void LocalSparseSCPPlanner::checkKnownGroundHoldLocked() {
         <<" minimum_m="<<minimum<<" wakeups="<<known_ground_hold_.wakeups<<" requested="<<plan_requested_);
 }
 
+void LocalSparseSCPPlanner::recordSmoothReceiptLocked(const char* disposition, const std::string& reason) {
+  if (!liveness_diagnostics_enabled_) return;
+  ++liveness_.receipt_count;
+  liveness_.last_receipt=ros::WallTime::now().toSec();
+  liveness_.disposition=disposition; liveness_.disposition_reason=reason;
+  ROS_INFO_STREAM("[SMOOTH_REQUEST_RECEIPT] receipt_seq="<<liveness_.receipt_count
+      <<" wall_ns="<<ros::WallTime::now().toNSec()<<" disposition="<<disposition<<" reason="<<reason
+      <<" execution_stamp_ns="<<liveness_.tracker_execution_ns<<" tracker_sample_ns="<<liveness_.tracker_sample_ns
+      <<" plan_requested="<<plan_requested_<<" plan_running="<<plan_running_
+      <<" plan_seq="<<plan_sequence_<<" mode_epoch="<<mode_epoch_);
+}
+
+void LocalSparseSCPPlanner::recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence) {
+  auto e=evidence;
+  e.wall=ros::SteadyTime::now().toSec();
+  unpaired_state_exhaustions_.push_back(e);
+  ROS_INFO_STREAM("[STATE_EVIDENCE_EXHAUSTED] key="<<e.key<<" failure_kind="<<e.failure
+      <<" state_evidence_subreason="<<e.subreason<<" raw="<<e.raw<<" audit="<<e.audit
+      <<" mode_epoch="<<mode_epoch_<<" wall_ns="<<ros::WallTime::now().toNSec());
+}
+
+void LocalSparseSCPPlanner::closeEvidenceExhaustionsLocked(const char* event) {
+  const double now=ros::SteadyTime::now().toSec();
+  for (const auto& e: unpaired_state_exhaustions_)
+    ROS_INFO_STREAM("[STATE_EVIDENCE_NEXT_PLAN] outcome="<<event<<" key="<<e.key
+        <<" failure_kind="<<e.failure<<" state_evidence_subreason="<<e.subreason
+        <<" raw="<<e.raw<<" audit="<<e.audit<<" wait_wall_s="<<now-e.wall
+        <<" plan_seq="<<plan_sequence_<<" mode_epoch="<<mode_epoch_<<" wall_ns="<<ros::WallTime::now().toNSec());
+  unpaired_state_exhaustions_.clear();
+}
+
+void LocalSparseSCPPlanner::livenessTimer(const ros::WallTimerEvent&) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto now=ros::Time::now();
+  const double steady=ros::SteadyTime::now().toSec();
+  const bool holding=steady-liveness_.tracker_received<=.5 &&
+      liveness_.tracker_state.find("HOLD")!=std::string::npos;
+  const auto& goal=terminal_goal_valid_ ? terminal_goal_ : liveness_goal_;
+  const double state_age=(now-latest_joint_state_.header.stamp).toSec();
+  Eigen::VectorXd q; Eigen::Isometry3d pose;
+  const bool measured=(terminal_goal_valid_ || liveness_goal_valid_) && has_joint_state_ &&
+      state_age>=0. && state_age<=.2 && extractMeasuredQ(latest_joint_state_,q) &&
+      primitive_observation_guard_.framePose(q,terminal_ee_frame_,&pose);
+  const double distance=measured ? (pose.translation()-goal.translation()).norm() : -1.;
+  const double angle=measured ? Eigen::AngleAxisd(goal.linear().transpose()*pose.linear()).angle() : -1.;
+  const bool outside=measured && (distance>.02 || angle>.2);
+  const double duration=liveness_.sample(steady,holding,outside,plan_running_,plan_requested_);
+  const std::string key=std::to_string(mode_epoch_)+":"+safe_frontier_recovery_.key;
+  const auto& block=plan_block_timing_.current().reason;
+  ROS_INFO_STREAM((duration>2. ? "[LIVENESS_STALL]" : "[LIVENESS_SAMPLE]")
+      <<" wall_ns="<<ros::WallTime::now().toNSec()<<" silent_wall_s="<<duration
+      <<" tracker_state="<<liveness_.tracker_state<<" tracker_source="<<liveness_.tracker_source
+      <<" tracker_sample_ns="<<liveness_.tracker_sample_ns<<" tracker_received_age_s="<<steady-liveness_.tracker_received
+      <<" goal_valid="<<measured<<" goal_distance_m="<<distance<<" goal_angle_rad="<<angle<<" outside_goal="<<outside
+      <<" plan_running="<<plan_running_<<" plan_requested="<<plan_requested_<<" plan_block_reason="<<(block.empty()?"none":block)
+      <<" plan_request_reason="<<plan_request_reason_<<" terminal_reason="<<liveness_.terminal_reason
+      <<" candidate_replacement_pending="<<candidate_replacement_pending_<<" replacement_trigger_pending="<<candidate_replacement_trigger_pending_
+      <<" state_evidence_retry_pending="<<(state_evidence_retry_pending_.empty()?"none":state_evidence_retry_pending_)
+      <<" state_evidence_retry_key="<<key<<" state_evidence_retry_used="<<state_evidence_retry_used_.count(key)
+      <<" safe_frontier_active="<<safe_frontier_recovery_.active<<" safe_frontier_blocked="<<safe_frontier_recovery_.blocked()
+      <<" replacement_attempts="<<safe_frontier_recovery_.attempts<<" replacement_remaining="<<std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts)
+      <<" budget_key="<<safe_frontier_recovery_.key<<" lineage="<<latest_vbc_obligation_id_<<" mode_epoch="<<mode_epoch_
+      <<" last_request_seq="<<liveness_.receipt_count<<" last_request_wall_s="<<std::fixed<<std::setprecision(6)<<liveness_.last_receipt
+      <<" last_request_disposition="<<liveness_.disposition<<" last_request_reason="<<liveness_.disposition_reason);
+}
+
 void LocalSparseSCPPlanner::recordPlanBlockLocked(const char* reason) {
-  if (!handoff_timing_enabled_) return;
+  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_) return;
   plan_block_timing_.transition(reason, plan_requested_, mode_epoch_, ros::WallTime::now().toSec(),
       ros::SteadyTime::now().toSec(), [](const PlanBlockInterval& previous, double end, double duration) {
         ROS_INFO_STREAM("[PLAN_BLOCKED] reason=" << previous.reason << std::fixed << std::setprecision(6)
@@ -2575,7 +2696,7 @@ void LocalSparseSCPPlanner::recordPlanBlockLocked(const char* reason) {
 }
 
 void LocalSparseSCPPlanner::refreshPlanBlockLocked() {
-  if (!handoff_timing_enabled_) return;
+  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_) return;
   const auto& previous = plan_block_timing_.current();
   if (!plan_requested_ && previous.reason.empty()) return;
   const char* reason = "";
@@ -2639,6 +2760,8 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           state_residual_retry_audit_,state_residual_retry_failure_) :
           std::string("state_evidence_retry_exhausted_hold");
       state_residual_retry_raw_=0;
+      if(liveness_diagnostics_enabled_ && event=="state_evidence_retry_exhausted_hold")
+        recordEvidenceExhaustedLocked(latest_state_evidence_failure_);
       refreshPlanBlockLocked();
       lock.unlock();publishSummary(event);return;
     }
@@ -3195,6 +3318,11 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   std::unique_lock<std::mutex> lock(mutex_);
   if (fields["action"] == "finish") {
     if (!candidate_replacement_pending_ || id != candidate_replacement_id_) return;
+    if (liveness_diagnostics_enabled_)
+      ROS_INFO_STREAM("[REPLACEMENT_RESULT] request_id="<<id<<" wall_ns="<<ros::WallTime::now().toNSec()
+          <<" mode_epoch="<<mode_epoch_<<" lineage="<<latest_vbc_obligation_id_<<" budget_key="<<safe_frontier_recovery_.key
+          <<" result="<<fields["generation_result"]<<" new_token="<<fields["new_token"]
+          <<" before="<<candidate_replacement_charge_.before<<" remaining="<<std::max(0,SafeFrontierRecovery::max_attempts-safe_frontier_recovery_.attempts));
     if((!candidate_replacement_execution_v2_ && ros::Time::now()>=candidate_replacement_deadline_) ||
         ros::WallTime::now()>=candidate_replacement_wall_deadline_) {
       const auto event=finishReplacementLocked(true,"candidate_replacement_expired",true);
@@ -3284,12 +3412,14 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   auto replacement_charge=safe_frontier_recovery_.replacementCharge();
   const bool resource_available=!candidate_replacement_execution_v2_ || owner_promotion_request ||
       safe_frontier_recovery_.canRetryUnappliedReplacement();
+  if (liveness_diagnostics_enabled_) diagnostic_budget_request_=id;
   const bool granted = valid && resource_available && (owner_promotion_request
       ? owner_promotion_reason && safe_frontier_recovery_.authorizeOwnerPromotion()
       : final_vbc_request
       ? safe_frontier_recovery_.reserveReplacementAfterVbc(
             candidate_replacement_trigger_direction_advanced_)
       : safe_frontier_recovery_.reserveReplacement());
+  if (liveness_diagnostics_enabled_) diagnostic_budget_request_=0;
   const std::string denial = granted ? "none" : !valid ? "stale_context" :
       !resource_available ? "generation_resource_exhausted" :
       owner_promotion_request ? "owner_unavailable" : "recovery_budget_exhausted";
@@ -3529,6 +3659,11 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
         }
       } else {
         const std::string key=std::to_string(mode_epoch_)+":"+safe_frontier_recovery_.key;
+        if(liveness_diagnostics_enabled_) {
+          latest_state_evidence_failure_={key,fields["failure_kind"],
+              fields.count("state_evidence_subreason") ? fields["state_evidence_subreason"] : fields["failure_kind"],
+              raw,audited,0.};
+        }
         if(!state_evidence_retry_used_.count(key) && state_evidence_retry_used_.size()<64) {
           state_evidence_retry_used_[key]=true;
           state_evidence_retry_pending_=key;
@@ -3547,6 +3682,7 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
         } else {
           safe_frontier_recovery_.pending.erase(raw);
           event="state_evidence_retry_exhausted_hold";
+          if(liveness_diagnostics_enabled_) recordEvidenceExhaustedLocked(latest_state_evidence_failure_);
         }
       }
     }
@@ -4260,6 +4396,7 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   }
   plan_requested_ = true;
   plan_request_reason_ = reason;
+  if (liveness_diagnostics_enabled_) liveness_.interrupt();
   refreshPlanBlockLocked();
 }
 
@@ -4392,6 +4529,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     reason = plan_request_reason_;
 
     recordPlanBlockLocked("");
+    if (liveness_diagnostics_enabled_) liveness_.interrupt();
     plan_requested_ = false;
     plan_running_ = true;
     waiting_for_cdf_ = false;
@@ -8633,6 +8771,8 @@ void LocalSparseSCPPlanner::publishSummary(
   {
     std::lock_guard<std::mutex> lock(mutex_);
     plan_seq = plan_sequence_;
+    if (liveness_diagnostics_enabled_ && event=="plan_started")
+      closeEvidenceExhaustionsLocked("next_plan");
     execution_response_blocked = execution_response_monitor_.blocked;
     execution_response_faults = execution_response_monitor_.faults;
     execution_requested_travel = execution_response_monitor_.expected_travel;

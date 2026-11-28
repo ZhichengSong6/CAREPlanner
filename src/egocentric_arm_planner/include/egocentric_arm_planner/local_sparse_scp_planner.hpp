@@ -28,6 +28,7 @@
 #include "egocentric_arm_planner/vbc_failure_direction_memory.hpp"
 #include "egocentric_arm_planner/safe_frontier_recovery.hpp"
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
+#include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
 #include "egocentric_arm_planner/execution_response_monitor.hpp"
 #include "egocentric_arm_planner/repair_candidate_failure.hpp"
@@ -594,6 +595,24 @@ private:
 
   // Smooth handoff requests are advisory and mode-aware. PROBE remains owned
   // by the verified single-flight state machine.
+  unsigned long long diagnostic_budget_request_ = 0;
+  bool liveness_diagnostics_enabled_ = false;
+  PlannerLivenessDiagnostics liveness_;
+  ros::WallTimer liveness_timer_;
+  ros::Subscriber liveness_goal_sub_;
+  Eigen::Isometry3d liveness_goal_ = Eigen::Isometry3d::Identity();
+  bool liveness_goal_valid_ = false;
+  struct ExhaustedEvidence {
+    std::string key, failure, subreason;
+    unsigned long long raw = 0, audit = 0;
+    double wall = 0.;
+  };
+  ExhaustedEvidence latest_state_evidence_failure_;
+  std::vector<ExhaustedEvidence> unpaired_state_exhaustions_;
+  void livenessTimer(const ros::WallTimerEvent&);
+  void recordSmoothReceiptLocked(const char* disposition, const std::string& reason);
+  void recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence);
+  void closeEvidenceExhaustionsLocked(const char* event);
   bool handoff_timing_enabled_ = false;
   PlanBlockTiming plan_block_timing_;
   unsigned long long smooth_busy_running_ = 0, smooth_busy_queued_ = 0;
