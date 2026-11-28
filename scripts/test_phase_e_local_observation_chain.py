@@ -243,6 +243,16 @@ class StepTests(unittest.TestCase):
         self.assertEqual({s["observation_token"] for s in steps}, {TOKEN})
         self.assertEqual({s["sensor_id"] for s in steps}, {"1"})
 
+    def test_real_json_logger_preserves_the_queued_step_and_seed(self):
+        chain,p,grant,clock,sent,_ = robot()
+        records = []
+        chain.runtime.log = lambda e, **fields: records.append(json.dumps(dict(event=e, **fields),allow_nan=False))
+        self.assertTrue(chain.try_start(p,grant,p["points"]))
+        self.advance(chain,clock,sent,0.05)
+        row = next(r for r in map(json.loads,records) if r["event"]=="local_chain_sent_chain_step")
+        self.assertEqual(row["seed_q"],[0.0]*7)
+        self.assertFalse(any("action=chain_stop" in m for m in sent))
+
     def test_step_starts_and_expiry_use_the_exact_sensor_clock(self):
         c, p, g, t, sent, logs = robot()
         c.try_start(p, g, p["points"])

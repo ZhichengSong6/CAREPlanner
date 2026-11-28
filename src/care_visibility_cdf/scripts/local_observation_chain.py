@@ -596,7 +596,7 @@ class LocalObservationChain:
             sensor_id=candidate["sensor"],
             q_target=candidate["q"],
             mask=candidate["mask"],
-            seed_q=live,
+            seed_q=live.tolist(),
             seed_stamp_ns=stamp,
             start_margin_m=candidate["start_margin_m"],
             target_margin_m=candidate["target_margin_m"],
