@@ -43,6 +43,8 @@ METRICS = (
     "M9_commits",
     "M11_distance_m",
     "M11_orientation_rad",
+    "M11_closest_distance_m",
+    "M11_closest_at_wall_s",
     "L1_s",
     "L3_errors",
     "L5_echo",
@@ -212,6 +214,7 @@ def collect(current, previous):
     tickets = []
     ledger = []
     cooldown = []
+    goal_curve = []
     for tag, path in sorted(allscores.items()):
         cpath = current / "c0" / (tag + ".json")
         if not cpath.is_file():
@@ -227,6 +230,13 @@ def collect(current, previous):
 
         track = c["tracking"]
         u = c["unknown_distance"]["replayed_full_grid"]
+        poses = s["goal_curve_wall_ros_m_rad"]
+        closest = min(poses, key=lambda sample: sample[2], default=None)
+        goal_curve.extend(
+            dict(tag=tag, scene=scene, group=group, wall_s=wall,
+                 ros_s=ros, position_m=distance, orientation_rad=angle)
+            for wall, ros, distance, angle in poses
+        )
         r = dict(
             tag=tag,
             scene=scene,
@@ -257,6 +267,8 @@ def collect(current, previous):
             M9_commits_per_s=m["M9_commits_per_wall_s"],
             M11_distance_m=m["M11_final_position_m"],
             M11_orientation_rad=m["M11_final_orientation_rad"],
+            M11_closest_distance_m=closest[2] if closest else None,
+            M11_closest_at_wall_s=closest[0] if closest else None,
             abs_pass=c["absolute"]["passed"],
             guard_pass=c["guardrails_passed"],
             failed_relative=c["failed_relative"],
@@ -673,6 +685,7 @@ def collect(current, previous):
         "定向护栏": guard,
         "分组护栏": guard_cohorts,
         "实测距离与误差": tracking,
+        "M11实测目标曲线": goal_curve,
         "M4分段": phases,
         "停顿因果链": chains,
         "原生静默区间": spans,
