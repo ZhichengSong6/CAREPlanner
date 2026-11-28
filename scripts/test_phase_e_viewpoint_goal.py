@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
+import json
+import threading
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src/care_visibility_cdf/scripts"))
-from viewpoint_goal import frontier_cell, match_update, read_grid
+from viewpoint_goal import ViewpointRuntime, frontier_cell, match_update, read_grid
 from local_chain_rays import ORIGIN, CELL, cell_center
 
 
@@ -14,11 +16,24 @@ class ViewpointEvidenceTest(unittest.TestCase):
         near,far,spurious=(19,19,12),(23,19,12),(25,25,4)
         state=np.zeros((40,40,30),np.uint8)
         history=[{near,far,spurious}]
-        args=(history,{near,far,spurious},{"state":state},np.array([0,0,.6]),np.array([.5,0,.6]),np.array([0,0,.6]))
+        args=(history,set(),{"state":state},np.array([0,0,.6]),np.array([.5,0,.6]),np.array([0,0,.6]))
         self.assertEqual(frontier_cell(*args),near)
         state[near]=1
         self.assertEqual(frontier_cell(*args),far)
         self.assertIsNone(frontier_cell(*args,requested=spurious))
+
+    def test_distinct_native_sources_with_no_r1_waypoint(self):
+        view=ViewpointRuntime.__new__(ViewpointRuntime);view.lock=threading.RLock()
+        near,far=(19,19,12),(23,19,12)
+        source=[{"stamp":51,"vbc":[near],"soft_gcdf":[far]}]
+        view.frontiers_cb(SimpleNamespace(data=json.dumps(source)))
+        view.active={"id":123,"token":"care_viewpoint_v1_2_51_123","ended":False}
+        view.publication({"points":[]},{"observation_token":"a_different_r1_target"})
+        self.assertFalse(view.active["ended"])
+        self.assertEqual(view.sources[(51,near)],["vbc"])
+        self.assertEqual(view.sources[(51,far)],["soft_gcdf"])
+        self.assertEqual(frontier_cell(list(view.history.values()),{near},{"state":np.zeros((40,40,30))},
+                                      np.array([0,0,.6]),np.array([.5,0,.6]),np.array([0,0,.6])),far)
 
     def test_map_writer_row_matches_original_packet(self):
         cell=(19,19,12)

@@ -935,11 +935,13 @@ class C44VerifiedRegimeManager:
             return
         now=rospy.Time.now()
         with self._lock:
-            live=self._observation_waypoint
+            identity=(fields.get("token_epoch",""),fields.get("frontier_stamp_ns",""),fields.get("id",""))
+            if not all(v.isdigit() for v in identity) or int(identity[1])<=0 or int(identity[2])<=0:
+                return
+            token="care_viewpoint_v1_"+"_".join(identity)
             stamp=int(fields.get("ros_ns",0))
-            if (self.execution_ready and self.state==self.REPAIR and live and
-                    live[0]==fields.get("observation_token") and
-                    0<=now.to_nsec()-stamp<=200000000):
+            if (self.execution_ready and self.state==self.REPAIR and token==fields.get("observation_token")
+                    and 0<=now.to_nsec()-stamp<=200000000):
                 # Only change the scheduling regime. The task sensor evidence,
                 # occupied-stop veto and both candidate signoffs retain authority.
                 self._transition_locked(self.NORMAL,"certify_temporary_viewpoint_as_task",now)

@@ -99,6 +99,7 @@ private:
     bool solved = false;
     unsigned long long slow_solve_id = 0;
     Eigen::MatrixXd slow_solved_q, slow_solved_u;
+    ViewpointFrontiers::Cells active_soft_frontiers;
     bool repair_unknown_soft = false;
     std::string status = "not_solved";
     int box_conflicting_cdf_rows = 0;
@@ -375,7 +376,12 @@ private:
   ViewpointGoal viewpoint_;
   uint64_t last_viewpoint_id_=0, plan_viewpoint_id_=0;
   Eigen::Isometry3d viewpoint_pose_=Eigen::Isometry3d::Identity();
-  ros::Subscriber viewpoint_sub_;
+  ViewpointFrontiers viewpoint_frontiers_;
+  uint64_t viewpoint_bundle_sequence_=0;
+  ros::Subscriber viewpoint_sub_,viewpoint_vbc_sub_;
+  ros::Publisher viewpoint_frontiers_pub_;
+  void viewpointFrontierCallback(const std_msgs::Float64MultiArrayConstPtr& msg);
+  void publishViewpointFrontiersLocked();
   ros::Publisher viewpoint_event_pub_;
   void viewpointCallback(const std_msgs::StringConstPtr& msg);
   void viewpointEventLocked(const std::string& event);

@@ -29,9 +29,9 @@ def read_grid(message):
                 stamp_ns=message.header.stamp.to_nsec(),frame="base_link")
 
 
-def frontier_cell(history,obligation,snapshot,start,goal,ee,requested=None):
+def frontier_cell(history,tried,snapshot,start,goal,ee,requested=None):
     segment=goal-start
-    candidates=set().union(*history) & set(obligation) if history else set()
+    candidates=set().union(*history) - tried if history else set()
     ranked=[]
     for key in sorted(candidates):
         if requested is not None and key!=requested:
@@ -89,10 +89,10 @@ class ViewpointRuntime:
         self.lock=threading.RLock()
         self.trace=Path(node.output_root)/"viewpoint_goal.jsonl"
         self.trace_lock=threading.Lock()
-        self.history=OrderedDict()
+        self.history=OrderedDict();self.sources={}
         self.token=None;self.cells=set();self.epoch=None
         self.grid=None;self.start=None;self.goal=None;self.active=None
-        self.tried=set();self.last_id=0
+        self.tried=set();self.last_id=0;self.scan_key=None;self.last_bundle=None
         value=os.getenv("CARE_VIEWPOINT_TARGET_CELL")
         self.requested=tuple(map(int,value.split(","))) if value else None
         self.raw_frames=OrderedDict();self.filtered=OrderedDict();self.ready=OrderedDict()
@@ -104,6 +104,7 @@ class ViewpointRuntime:
         self.subs=[
             rospy.Subscriber("/care_planner/confidence_map/tracking_evidence",PointCloud2,self.map_cb,queue_size=1,buff_size=2**21),
             rospy.Subscriber("/care_planner/ee_target_pose",PoseStamped,self.goal_cb,queue_size=1),
+            rospy.Subscriber("/care_planner/viewpoint/frontiers",String,self.frontiers_cb,queue_size=1),
             rospy.Subscriber("/care_planner/local_planner/summary",String,self.plan_cb,queue_size=8),
             rospy.Subscriber("/care_planner/viewpoint/event",String,self.event_cb,queue_size=32),
             rospy.Subscriber("/care_planner/viewpoint/map_update",String,self.update_cb,queue_size=16),
@@ -136,16 +137,23 @@ class ViewpointRuntime:
                 if epoch!=self.epoch:self.tried.clear()
                 self.epoch=epoch
 
-    def bundle(self,identity,sequence,points):
-        stamp=(identity or {}).get("trajectory_stamp_ns",sequence) if isinstance(identity,dict) else sequence
-        cells={cell_key(p) for p in points}
-        with self.lock:remember(self.history,stamp,cells,8)
+    def frontiers_cb(self,msg):
+        history=OrderedDict();sources={}
+        for entry in json.loads(msg.data):
+            stamp=int(entry["stamp"])
+            history[stamp]=set()
+            for name in ("vbc","soft_gcdf"):
+                for item in entry[name]:
+                    cell=tuple(item);history[stamp].add(cell)
+                    sources.setdefault((stamp,cell),[]).append(name)
+        with self.lock:
+            self.history=history;self.sources=sources
+            self.last_bundle=next(reversed(history),None)
 
     def publication(self,ob,target):
+        # R1 remains an independent consumer of the same scene.
         with self.lock:
             self.token=target.get("observation_token");self.cells={cell_key(p) for p in ob["points"]}
-            s=self.active
-            if s and not s["ended"] and self.token!=s["token"]:self.end(s,"token_invalid")
 
     def ee(self):
         import rospy
@@ -181,24 +189,38 @@ class ViewpointRuntime:
                     self.active=None
                 return
             state=getattr(self.node,"_trace_measured",None)
-            if state is None or self.grid is None or self.goal is None or self.epoch is None or not self.token:return
+            if state is None or self.grid is None or self.goal is None or self.epoch is None:return
             now=rospy.Time.now()
             if not (0<=now.to_sec()-state[1]<=.15 and 0<=now.to_nsec()-self.grid["stamp_ns"]<=100000000):return
-            grid=self.grid;token=self.token;epoch=self.epoch
-            cells=frontier_cell(list(self.history.values()),self.cells-self.tried,grid,self.start,self.goal,ee,self.requested)
+            grid=self.grid;parent=self.token;epoch=self.epoch
+            cells=frontier_cell(list(self.history.values()),self.tried,grid,self.start,self.goal,ee,self.requested)
+            scan=(self.last_bundle,epoch,parent,cells)
+            if scan!=self.scan_key:
+                self.scan_key=scan
+                self.log("frontier_scan",epoch=epoch,parent_r1_token=parent,source_plan=self.last_bundle,
+                         goal=self.goal.tolist(),start=self.start.tolist(),ee=ee.tolist(),
+                         recent_cells=sorted(set().union(*self.history.values())) if self.history else [],
+                         obligation_cells=sorted(self.cells),already_tried=sorted(self.tried),
+                         selected=cells,requested=self.requested,map_ns=grid["stamp_ns"])
             if cells is None:return
+            source=next(stamp for stamp in reversed(self.history) if cells in self.history[stamp])
+            kinds=self.sources[(source,cells)]
+            ident=max(now.to_nsec(),self.last_id+1);self.last_id=ident
+            token=f"care_viewpoint_v1_{epoch}_{source}_{ident}"
             self.tried.add(cells)
             q=state[0].copy()
         answer=self.searcher.search(grid,q,cells,deadline_monotonic=time.monotonic()+.300)
-        self.log("search",token=token,epoch=epoch,cell=cells,map_ns=grid["stamp_ns"],result=answer)
+        self.log("search",token=token,epoch=epoch,cell=cells,frontier_stamp_ns=source,source_kind=kinds,
+                 parent_r1_token=parent,map_ns=grid["stamp_ns"],result=answer)
         if answer["status"]!="found":return
         with self.lock:
-            if self.token!=token or self.epoch!=epoch or cells not in self.cells or self.grid["state"][cells]!=0:return
-            ident=max(rospy.Time.now().to_nsec(),self.last_id+1);self.last_id=ident
+            if self.epoch!=epoch or cells not in self.history.get(source,()) or self.grid["state"][cells]!=0:
+                self.log("search_retired",token=token,cell=cells,reason="source_epoch_or_cell_changed")
+                return
             s=dict(id=ident,token=token,cell=cells,sensor=int(answer["sensor_id"]),start_ns=ident,
                    wall=time.monotonic(),accepted=False,updates=[],ended=False,proven=set(),counts={})
             self.active=s
-            request=dict(action="offer",id=ident,token=token,epoch=epoch,q=answer["q_view"],center=cell_center(cells).tolist())
+            request=dict(action="offer",id=ident,token=token,epoch=epoch,q=answer["q_view"],center=cell_center(cells).tolist(),frontier_stamp_ns=source)
             self.request.publish(json.dumps(request));self.log("offered",**request,cell=cells)
 
     def event_cb(self,msg):
@@ -252,7 +274,7 @@ class ViewpointRuntime:
 
     def resolve(self):
         s=self.active
-        if not s or s["ended"] or not s["accepted"] or self.token!=s["token"]:return
+        if not s or s["ended"] or not s["accepted"]:return
         for f in s["updates"]:
             stamp=int(f["fused_ns"]);source=int(f["source_ns"]);sid=int(f["sensor"])
             if not s["start_ns"]<=source<=stamp<=int(f["map_ns"]):continue

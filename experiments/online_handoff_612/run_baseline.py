@@ -62,7 +62,7 @@ def record_chain_packets(script, viewpoint=False):
     if topic not in lines[i]:
         lines[i] = lines[i].replace(anchor, topic + anchor.lstrip(), 1)
     if viewpoint:
-        events=" /care_planner/viewpoint/request /care_planner/viewpoint/event /care_planner/viewpoint/map_update"
+        events=" /care_planner/viewpoint/frontiers /care_planner/viewpoint/request /care_planner/viewpoint/event /care_planner/viewpoint/map_update"
         lines[i]=lines[i].replace(topic,topic.rstrip()+events+" ",1)
     return "".join(lines)
 

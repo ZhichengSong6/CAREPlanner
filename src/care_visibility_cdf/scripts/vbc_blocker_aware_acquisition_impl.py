@@ -750,9 +750,6 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             self._coherent_bundle_sweep_s = (
                 float(sweep) if canonical.shape[0] else math.nan)
             self._coherent_bundle_points = canonical
-            view=getattr(self,"_viewpoint_goal",None)
-            if view is not None and not urgent_recovery:
-                view.bundle(self._trace_coherent_bundle_identity,seq,canonical)
             if source == 'execution':
                 self._pending_relevance.execution_blocked = bool(canonical.shape[0])
             if canonical.shape[0]:

@@ -506,6 +506,9 @@ bool LocalSparseSCPPlanner::initialize(
   if (viewpoint_enabled_) {
     if (!replacement_budget_v3_ || !tracking || std::string(tracking)!="true" ||
         observation_chain_enabled_) { ROS_ERROR("Viewpoint goals require E1 and the C3 ledger"); return false; }
+    viewpoint_frontiers_pub_=nh_.advertise<std_msgs::String>("/care_planner/viewpoint/frontiers",4,true);
+    viewpoint_vbc_sub_=nh_.subscribe("/care_planner/trajectory_risk/vbc_active_set_bundle",32,
+        &LocalSparseSCPPlanner::viewpointFrontierCallback,this);
     viewpoint_event_pub_=nh_.advertise<std_msgs::String>("/care_planner/viewpoint/event",16,false);
     viewpoint_sub_=nh_.subscribe("/care_planner/viewpoint/request",8,&LocalSparseSCPPlanner::viewpointCallback,this);
   }
@@ -1525,7 +1528,6 @@ void LocalSparseSCPPlanner::singleWaypointQCallback(
           "abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos)
     latest_observation_token_ = msg->layout.dim.front().label;
   has_single_waypoint_q_ = true;
-  if (viewpoint_.id && viewpoint_.token!=latest_observation_token_) finishViewpointLocked("token_invalid");
   if (replacement_budget_v3_) replacement_budget_.tokenChanged(latest_observation_token_,mode_epoch_);
   if(observation_chain_.active() && latest_observation_token_!=observation_chain_.key.token)
     finishChainLocked("token_invalid");
@@ -1564,10 +1566,53 @@ void LocalSparseSCPPlanner::publishLocalR1HandoffLocked(bool refused) {
   ROS_INFO_STREAM("[LOCAL_R1_HANDOFF] " << msg.data);
 }
 
+void LocalSparseSCPPlanner::publishViewpointFrontiersLocked() {
+  std::ostringstream out;out<<"[";
+  const char* delimiter="";
+  for(const auto& e:viewpoint_frontiers_.plans) {
+    out<<delimiter<<"{\"stamp\":"<<e.stamp;
+    auto cells=[&](const char* name,const ViewpointFrontiers::Cells& values) {
+      out<<",\""<<name<<"\":[";const char* sep="";
+      for(const auto& k:values) {out<<sep<<"["<<k[0]<<","<<k[1]<<","<<k[2]<<"]";sep=",";}
+      out<<"]";
+    };
+    cells("vbc",e.vbc);cells("soft_gcdf",e.soft);out<<"}";delimiter=",";
+  }
+  out<<"]";std_msgs::String packet;packet.data=out.str();viewpoint_frontiers_pub_.publish(packet);
+}
+
+void LocalSparseSCPPlanner::viewpointFrontierCallback(const std_msgs::Float64MultiArrayConstPtr& msg) {
+  if(!msg || msg->layout.dim.empty() || msg->data.size()<3) return;
+  const auto& d=msg->data;
+  const double count=(d.size()-3)/3;
+  if((d.size()-3)%3 || d[2]!=count || !std::isfinite(d[0]) || d[0]<1 ||
+      d[0]>9007199254740991. || std::floor(d[0])!=d[0] ||
+      (count && (!std::isfinite(d[1]) || d[1]<0))) return;
+  const auto seq=static_cast<uint64_t>(d[0]);
+  const std::string prefix="care_vbc_v1_",suffix="_"+std::to_string(seq);
+  const auto& label=msg->layout.dim.front().label;
+  if(label.size()<=prefix.size()+suffix.size() || label.compare(0,prefix.size(),prefix) ||
+      label.compare(label.size()-suffix.size(),suffix.size(),suffix)) return;
+  const auto source=label.substr(prefix.size(),label.size()-suffix.size()-prefix.size());
+  if(source.size()>19 || source.find_first_not_of("0123456789")!=std::string::npos) return;
+  const auto stamp=std::stoull(source);if(!stamp)return;
+  ViewpointFrontiers::Cells cells;
+  for(size_t i=3;i<d.size();i+=3) {
+    Eigen::Vector3d p(d[i],d[i+1],d[i+2]);
+    if(!p.allFinite() || p.cwiseAbs().maxCoeff()>100.) return;
+    cells.insert(ViewpointFrontiers::key(p));
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if(seq<=viewpoint_bundle_sequence_)return;
+  viewpoint_bundle_sequence_=seq;viewpoint_frontiers_.record(stamp,cells,true);
+  publishViewpointFrontiersLocked();
+}
+
 void LocalSparseSCPPlanner::viewpointEventLocked(const std::string& event) {
   std::ostringstream out;
   out<<"event="<<event<<" id="<<viewpoint_.id<<" observation_token="<<viewpoint_.token
-     <<" mode_epoch="<<mode_epoch_<<" ros_ns="<<ros::Time::now().toNSec();
+     <<" mode_epoch="<<mode_epoch_<<" token_epoch="<<viewpoint_.token_epoch
+     <<" frontier_stamp_ns="<<viewpoint_.source_stamp<<" ros_ns="<<ros::Time::now().toNSec();
   std_msgs::String msg; msg.data=out.str(); viewpoint_event_pub_.publish(msg);
   ROS_INFO_STREAM("[VIEWPOINT_GOAL] "<<msg.data);
 }
@@ -1599,9 +1644,10 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
       }
       return;
     }
-    if(action!="offer" || !id || id<=last_viewpoint_id_ || viewpoint_.id || probe_mode_ ||
-       replacementTerminalLocked() || token!=latest_observation_token_ ||
-       token.find("care_obs_v1_")!=0 || data.get<uint64_t>("epoch")!=mode_epoch_ ||
+    if(action!="offer") return;
+    const auto source=data.get<uint64_t>("frontier_stamp_ns"), epoch=data.get<uint64_t>("epoch");
+    if(!id || id<=last_viewpoint_id_ || viewpoint_.id || probe_mode_ ||
+       replacementTerminalLocked() || token!=ViewpointFrontiers::token(epoch,source,id) || epoch!=mode_epoch_ ||
        !terminal_goal_valid_ || !has_joint_state_) return;
     const auto age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
     if (!(age>=0. && age<=.15)) return;
@@ -1612,12 +1658,13 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
     if(!goal.allFinite() || (goal.array()<q_min_.array()).any() || (goal.array()>q_max_.array()).any()) return;
     const auto& center=data.get_child("center"); if(center.size()!=3) return;
     Eigen::Vector3d cell; int axis=0; for(const auto& item:center) cell[axis++]=item.second.get_value<double>();
-    if(!cell.allFinite() || !std::any_of(latest_vbc_obligation_points_.begin(),latest_vbc_obligation_points_.end(),
-        [&](const Eigen::Vector3d& point){return (point-cell).norm()<1e-5;})) return;
+    if(!cell.allFinite() || cell.cwiseAbs().maxCoeff()>100. ||
+       !viewpoint_frontiers_.contains(source,ViewpointFrontiers::key(cell))) return;
     if (!primitive_observation_guard_.framePose(goal,terminal_ee_frame_,&viewpoint_pose_)) return;
     const auto lineage=replacementLineageLocked();
     if (!replacement_budget_.beginViewpoint(lineage,id)) return;
     last_viewpoint_id_=id; viewpoint_.id=id;viewpoint_.epoch=mode_epoch_;viewpoint_.token=token;viewpoint_.q=goal;
+    viewpoint_.source_stamp=source;viewpoint_.token_epoch=epoch;
     viewpoint_.waiting_normal=repair_mode_;viewpoint_.startAt(ros::SteadyTime::now().toSec(),(goal-measured).norm());
     ROS_INFO_STREAM("[VIEWPOINT_BUDGET] id="<<id<<" lineage="<<lineage<<" remaining="<<replacement_budget_.remaining(lineage));
     if(plan_running_) { ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset(); }
@@ -1638,7 +1685,7 @@ void LocalSparseSCPPlanner::recoveryCallback(
       repair_mode_ = msg->data;
       ++mode_epoch_;
       if (viewpoint_.id) {
-        if (viewpoint_.waiting_normal && !repair_mode_ && viewpoint_.token==latest_observation_token_) {
+        if (viewpoint_.waiting_normal && !repair_mode_) {
           viewpoint_.waiting_normal=false; viewpoint_.epoch=mode_epoch_; viewpointEventLocked("started");
         } else finishViewpointLocked("mode_changed");
       }
@@ -2896,7 +2943,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
       const bool got=has_joint_state_ && extractMeasuredQ(latest_joint_state_,measured);
       const auto distance=got?(viewpoint_.q-measured).norm():std::numeric_limits<double>::infinity();
       const auto end=viewpoint_.update(ros::SteadyTime::now().toSec(),distance,
-          viewpoint_.token==latest_observation_token_ && viewpoint_.epoch==mode_epoch_ && !probe_mode_);
+          viewpoint_.epoch==mode_epoch_ && !probe_mode_ && terminal_goal_valid_);
       if (!end.empty()) finishViewpointLocked(end);
       else if(!viewpoint_.reached && distance<=.02) { viewpoint_.reached=true;viewpointEventLocked("at_view"); }
     }
@@ -5079,7 +5126,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   bool observation_phase = true;
   bool probe = false;
   std::string reason;
-  unsigned long long start_mode_epoch = 0;
+  unsigned long long start_mode_epoch = 0, start_viewpoint_id=0;
   RepairPrefixSelection start_prefix_selection;
 
   {
@@ -5127,6 +5174,7 @@ bool LocalSparseSCPPlanner::startPlan() {
 
     joint_state = latest_joint_state_;
     plan_viewpoint_id_=viewpoint_.id && !viewpoint_.waiting_normal && !repair_mode_ && !probe_mode_ ? viewpoint_.id : 0;
+    start_viewpoint_id=plan_viewpoint_id_;
     reference = latest_reference_;
     plan_terminal_context_=terminalContextLocked();
     schedule = latest_schedule_;
@@ -5571,6 +5619,7 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (start_viewpoint_id && start_viewpoint_id!=viewpoint_.id) return false;
     if (start_mode_epoch != mode_epoch_ ||
         (repair_prefix_binding_enabled_ && repair && !probe &&
          !prefixSelectionCurrentLocked(start_prefix_selection)) ||
@@ -8649,6 +8698,18 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     for (int j = 0; j < dof_; ++j)
       out.u(j, k) = result.x[uIndex(k, j)];
 
+  if (viewpoint_enabled_ && unknown_cdf_soft && slack_enabled && !preview && !force_diagnostic_slack && !probe_mode) {
+    const Eigen::VectorXd activity=G*result.x;
+    for(int r=0;r<n_cdf_rows;++r) {
+      const auto& row=selected[r];const int i=n_acc+r;
+      if(row.pair<0 || size_t(row.pair)>=batch.source_type.size() ||
+          batch.source_type[row.pair]!=care_collision_cdf::CollisionCDFConstraintBatch::SOURCE_UNKNOWN ||
+          batch.point_flat.size()<size_t(3*row.pair+3) || result.z_l[i]<=1e-5 ||
+          activity[i]-h_l[i]>std::max(1e-5,piqp_eps_abs_))continue;
+      Eigen::Vector3d p(batch.point_flat[3*row.pair],batch.point_flat[3*row.pair+1],batch.point_flat[3*row.pair+2]);
+      if(p.allFinite() && p.cwiseAbs().maxCoeff()<100.)out.active_soft_frontiers.insert(ViewpointFrontiers::key(p));
+    }
+  }
   if (slow_motion_diagnostics_ && !preview && !force_diagnostic_slack && !probe_mode) {
     static std::atomic<unsigned long long> next_id{0};
     out.slow_solve_id = ++next_id;
@@ -9328,6 +9389,10 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
   candidate_trajectory_pub_.publish(msg);
+  if(viewpoint_enabled_ && source_solve && !source_solve->active_soft_frontiers.empty()) {
+    viewpoint_frontiers_.record(msg.header.stamp.toNSec(),source_solve->active_soft_frontiers,false);
+    publishViewpointFrontiersLocked();
+  }
   const bool chain_raw=observation_chain_.phase==LocalObservationChain::Phase::Planning &&
       observation_chain_.plan==plan_sequence_ && plan_repair_mode_ && !plan_probe_mode_ &&
       plan_observation_token_==observation_token && observation_token==observation_chain_.key.token &&
@@ -9534,6 +9599,7 @@ void LocalSparseSCPPlanner::publishSummary(
     const SparseSolveResult* result,
     double total_plan_ms) {
   std::string timing_summary;
+  unsigned long long view_epoch=0;
   unsigned long long plan_seq = 0;
   unsigned long long batches = 0;
   unsigned long long misses = 0;
@@ -9621,6 +9687,7 @@ void LocalSparseSCPPlanner::publishSummary(
     execution_measured_motion = execution_response_monitor_.measured_motion;
     final_vbc_failures = final_vbc_no_progress_.progress.failures();
     final_vbc_hold = final_vbc_no_progress_.progress.blocked();
+    view_epoch=mode_epoch_;
     replacement_pending = candidate_replacement_pending_;
     fixed_start_unknown_hold = fixed_start_clearance_hold_.armed;
     replacement_trigger_pending = candidate_replacement_trigger_pending_;
@@ -9972,6 +10039,7 @@ void LocalSparseSCPPlanner::publishSummary(
     oss << ']';
   }
   std_msgs::String msg;
+  if (viewpoint_enabled_) oss<<" mode_epoch="<<view_epoch;
   msg.data = oss.str() + timing_summary;
   msg.data+=" goal_stop_execution_stamp_ns="+std::to_string(goal_stop_execution)+
       " goal_stop_sample_ros_ns="+std::to_string(goal_stop_sample);
