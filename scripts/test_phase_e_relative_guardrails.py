@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 import json
+from copy import deepcopy
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from guardrails import apply, CATEGORIES, make_pool, SCENES
+from directional_guards import classify, qualifies
+from score_window import apply_offline_guardrails
 
 
 class Guardrails(unittest.TestCase):
@@ -113,6 +118,70 @@ class Guardrails(unittest.TestCase):
         self.audit["classified"]["moving_link_in_mount_mask"]["samples"] = 6
         apply(self.score, self.audit, self.pool, True, 59.0)
         self.assertFalse(self.score["guardrail_relative"]["within_range"])
+
+    def test_window_scorer_switches_and_readback_of_both_contracts(self):
+        study = Path(self.temp.name)
+        audit_file = study / "audit" / (self.score["tag"] + ".json")
+        pool_file = study / "guardrail_pool.json"
+        pool_file.write_text(json.dumps(self.pool))
+        self.audit["classified"]["moving_link_in_mount_mask"]["samples"] += 10
+        self.score["guards"]["r1_directions_published"] += 10
+        audit_file.write_text(json.dumps(self.audit))
+        paths = dict(
+            CARE_OFFLINE_GUARD_POOL=str(pool_file),
+            CARE_OFFLINE_MOUNT_AUDITS=str(audit_file.parent),
+        )
+        original = deepcopy(self.score)
+        with patch.dict(os.environ, {}, clear=True):
+            apply_offline_guardrails(original, study, study, True, 60)
+        self.assertEqual(original, self.score)
+        with patch.dict(
+            os.environ, dict(paths, CARE_OFFLINE_RELATIVE_GUARDS="true"), clear=True
+        ):
+            previous = deepcopy(self.score)
+            apply_offline_guardrails(previous, study, study, True, 60)
+        with patch.dict(
+            os.environ, dict(paths, CARE_DIRECTIONAL_GUARDS="true"), clear=True
+        ):
+            current = deepcopy(self.score)
+            apply_offline_guardrails(current, study, study, True, 60)
+        self.assertTrue(current["guardrail_absolute"]["passed"])
+        self.assertTrue(current["guardrail_relative"]["passed"])
+        self.assertTrue(current["qualified_task"])
+        self.assertTrue(current["metrics"]["M0_60s_qualified"])
+        self.assertFalse(previous["metrics"]["M0_60s_qualified"])
+        for group in ("guardrail_absolute", "guardrail_relative"):
+            self.assertEqual(current["guardrail_legacy"][group], previous[group])
+        self.assertEqual(
+            current["guardrail_legacy"]["M0_60s_qualified"],
+            previous["metrics"]["M0_60s_qualified"],
+        )
+        self.assertEqual(
+            classify(previous, self.audit, self.pool),
+            classify(current, self.audit, self.pool),
+        )
+        self.assertEqual(
+            current["guardrail_relative"]["metrics"]["r1_directions"]["baseline"],
+            {"min": 1, "median": 2, "max": 3},
+        )
+        self.audit["classified"]["moving_link_in_mount_mask"][
+            "unsupported_samples"
+        ] += 1
+        audit_file.write_text(json.dumps(self.audit))
+        with patch.dict(
+            os.environ,
+            dict(
+                paths,
+                CARE_DIRECTIONAL_GUARDS="true",
+                CARE_OFFLINE_RELATIVE_GUARDS="true",
+            ),
+            clear=True,
+        ):
+            unsafe = deepcopy(self.score)
+            apply_offline_guardrails(unsafe, study, study, True, 59)
+        self.assertFalse(unsafe["guardrail_absolute"]["passed"])
+        self.assertFalse(unsafe["qualified_task"])
+        self.assertFalse(qualifies(True, 60.01, True))
 
 
 if __name__ == "__main__":

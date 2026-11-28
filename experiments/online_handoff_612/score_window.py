@@ -100,6 +100,34 @@ def continuous(episodes):
     return spans
 
 
+def apply_offline_guardrails(
+    result, workspace, audit_root, strict_success, elapsed_wall_s
+):
+    legacy = os.environ.get("CARE_OFFLINE_RELATIVE_GUARDS") == "true"
+    directional = os.environ.get("CARE_DIRECTIONAL_GUARDS") == "true"
+    if not (legacy or directional):
+        return
+    from guardrails import apply, read
+
+    if directional:
+        from directional_guards import STUDY, apply_to_score
+
+        audit_dir = Path(os.environ.get("CARE_OFFLINE_MOUNT_AUDITS", audit_root / "a2"))
+        pool_file = os.environ.get("CARE_OFFLINE_GUARD_POOL")
+        if not pool_file:
+            pool_file = audit_root / "guardrail_pool.json"
+            if not pool_file.is_file():
+                pool_file = workspace / STUDY / "612_round2" / "guardrail_pool.json"
+    else:
+        audit_dir = Path(os.environ["CARE_OFFLINE_MOUNT_AUDITS"])
+        pool_file = os.environ["CARE_OFFLINE_GUARD_POOL"]
+    audit = read(audit_dir / (result["tag"] + ".json"))
+    pool = read(Path(pool_file))
+    apply(result, audit, pool, strict_success, elapsed_wall_s)
+    if directional:
+        apply_to_score(result, audit, pool, strict_success, elapsed_wall_s)
+
+
 def score(
     workspace, folder, output, scratchbase, tag=None, frozen_log=None, audit_root=None
 ):
@@ -508,19 +536,16 @@ def score(
         summary=summary,
     )
     if os.environ.get("CARE_OFFLINE_RELATIVE_GUARDS") == "true":
-        from guardrails import apply, read
         from replacement_timing import measure, set_grant_metrics
 
         set_grant_metrics(metrics, measure(workspace, folder, tag, dedicated))
-        audit_dir = Path(os.environ["CARE_OFFLINE_MOUNT_AUDITS"])
-        reference = read(Path(os.environ["CARE_OFFLINE_GUARD_POOL"]))
-        apply(
-            result,
-            read(audit_dir / (tag + ".json")),
-            reference,
-            info["result"]["strict_success"],
-            d["stat"]["success_elapsed_wall_s"],
-        )
+    apply_offline_guardrails(
+        result,
+        workspace,
+        audit_root,
+        info["result"]["strict_success"],
+        d["stat"].get("success_elapsed_wall_s"),
+    )
     path = output / (tag + ".json")
     path.write_text(json.dumps(result, allow_nan=False, separators=(",", ":")) + "\n")
     print(

@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import tempfile
 
-from compute_fixed_mount_mask import write_json
 from guardrails import relative_counts
 
 
@@ -35,7 +34,8 @@ def classify(score, audit, pool):
         ref["urdf_sha256"],
     ):
         raise ValueError("Pool and evaluated run have different geometry")
-    original = score["guardrail_absolute"]
+    previous = score.get("guardrail_legacy", score)
+    original = previous["guardrail_absolute"]
     absolute = {
         field: int(original[field])
         for field in ("contact", "execution", "raw_joint_limits", "body_unknown")
@@ -67,7 +67,7 @@ def classify(score, audit, pool):
     for field in ("samples", "unique_voxels"):
         descriptive[FIXED + "." + field] = audit["classified"][FIXED][field]
     relative_ok = all(row["passed"] for row in relative.values())
-    old = score["guardrail_relative"]
+    old = previous["guardrail_relative"]
     return dict(
         tag=score["tag"],
         scene=score["scene"],
@@ -87,6 +87,43 @@ def classify(score, audit, pool):
             nondegraded=old["nondegraded"],
         ),
     )
+
+
+def qualifies(strict_success, elapsed_wall_s, guards_passed):
+    return bool(
+        strict_success
+        and elapsed_wall_s is not None
+        and 0 <= elapsed_wall_s <= 60
+        and guards_passed
+    )
+
+
+def apply_to_score(score, audit, pool, strict_success, elapsed_wall_s):
+    """Expose C0 in the standard score and preserve the complete preceding scoring contract."""
+    classified = classify(score, audit, pool)
+    if "guardrail_legacy" not in score:
+        score["guardrail_legacy"] = {
+            key: score[key] for key in ("guardrail_absolute", "guardrail_relative")
+        }
+        score["guardrail_legacy"]["M0_60s_qualified"] = score["metrics"][
+            "M0_60s_qualified"
+        ]
+    score["guardrail_policy"] = "directional"
+    absolute = classified["absolute"]
+    score["guardrail_absolute"] = dict(
+        absolute["values"],
+        evidence_complete=absolute["evidence_complete"],
+        passed=absolute["passed"],
+    )
+    score["guardrail_relative"] = dict(
+        classified["relative"], baseline_tags=classified["baseline_tags"]
+    )
+    score["guardrail_descriptive"] = classified["descriptive"]
+    score["metrics"]["M0_60s_qualified"] = qualifies(
+        strict_success, elapsed_wall_s, classified["guardrails_passed"]
+    )
+    score["qualified_task"] = score["metrics"]["M0_60s_qualified"]
+    return score
 
 
 def find_file(directories, relative):
@@ -133,6 +170,7 @@ def load_inputs(workspace, current, previous, tag):
 
 
 def run(workspace, current, previous, tag, pool):
+    from compute_fixed_mount_mask import write_json
     from unknown_distance_tracking import measure
 
     case, score_file, audit_file, body_file, first = load_inputs(
@@ -143,13 +181,12 @@ def run(workspace, current, previous, tag, pool):
     proof = measure(workspace, previous, case, tag, audit, body, first)
     result.update(proof)
     stamp = proof["goal"]["success_elapsed_wall_s"]
-    result["qualified_task"] = bool(
-        proof["goal"]["strict_success"]
-        and stamp is not None
-        and 0 <= stamp <= 60
-        and result["guardrails_passed"]
+    result["qualified_task"] = qualifies(
+        proof["goal"]["strict_success"], stamp, result["guardrails_passed"]
     )
-    result["legacy"]["qualified_task"] = bool(score["metrics"]["M0_60s_qualified"])
+    result["legacy"]["qualified_task"] = bool(
+        score.get("guardrail_legacy", score["metrics"])["M0_60s_qualified"]
+    )
     path = current / "c0" / (tag + ".json")
     write_json(path, result)
     print(
