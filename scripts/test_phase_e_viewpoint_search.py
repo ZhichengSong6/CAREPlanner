@@ -50,6 +50,15 @@ def cast(grid, solids=(), frames=()):
 
 
 class ViewpointTests(unittest.TestCase):
+    def test_regular_lattice_query_matches_dense_centers(self):
+        source=np.zeros((12,13,15),np.uint8);source[2::3,1::4,0::3]=1
+        snap=_Snapshot(dict(state=source,origin=[-.3,-.2,0.],resolution=.05,stamp_ns=2,frame="base_link"))
+        for point in ([0.,0.,.3],[-.3,-.2,0.],[1.1,-.2,0.]):
+            for radius in (.10,.035,.0):
+                pos=np.array(point)
+                gold=np.flatnonzero(np.sum((snap.points-pos)**2,axis=1)<=radius**2+1e-15)
+                np.testing.assert_array_equal(np.sort(snap.nearby(pos,radius)),gold)
+
     def test_partial_fov_and_parallel_closed_voxel(self):
         origin = np.array([0.0, 0.0, 0.0])
         rays = np.array([[0, 0, 1], [0.5, 0, 1.0]])

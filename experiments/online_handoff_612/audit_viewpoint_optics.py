@@ -44,10 +44,10 @@ def clearance_reserves(search, scene, parts):
                 clearance_m=edge,
                 required_m=required,
             )
-        ids = scene.tree.query_ball_point(
+        ids = scene.nearby(
             o, search.radii[index] + max(0.05, required, search.occupied_margin)
         )
-        if not ids:
+        if len(ids)==0:
             continue
         ds = _sdf(p, (scene.points[ids] - o) @ R)
         for occ in (True, False):

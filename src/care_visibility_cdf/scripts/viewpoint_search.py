@@ -10,7 +10,6 @@ import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import numpy as np
-from scipy.spatial import cKDTree
 import torch
 from validate_visibility_oracle import (
     DEFAULT_JOINT_NAMES,
@@ -256,10 +255,21 @@ class _Snapshot:
         ii = np.argwhere(self.grid != 1)
         self.points = self.origin + self.res * ii
         self.states = self.grid[tuple(ii.T)]
-        self.tree = cKDTree(self.points) if len(ii) else None
+        self.point_rows = np.full(self.grid.shape, -1, dtype=np.int32)
+        self.point_rows[tuple(ii.T)] = np.arange(len(ii),dtype=np.int32)
         occupied = ii[self.states == 2]
         self.occupied = self.origin + self.res * occupied
         self.shape = np.array(self.grid.shape)
+
+    def nearby(self, point, radius):
+        """Indices of non-free lattice centers inside the closed query sphere."""
+        lower=np.maximum(0,np.floor((point-radius-self.origin)/self.res).astype(int))
+        upper=np.minimum(self.shape,np.ceil((point+radius-self.origin)/self.res).astype(int)+1)
+        if np.any(lower>=upper):return np.empty(0,dtype=np.int32)
+        block=self.point_rows[tuple(slice(a,b) for a,b in zip(lower,upper))]
+        ids=block[block>=0]
+        delta=self.points[ids]-point
+        return ids[np.einsum("ij,ij->i",delta,delta)<=radius*radius+1e-15]
 
     def indices(self, point):
         return np.floor((point - self.origin) / self.res + 0.5).astype(int)
@@ -549,13 +559,7 @@ class ViewpointSearch:
             )
             if outside < margin:
                 return None
-            ids = (
-                scene.tree.query_ball_point(
-                    o, radius + max(bound, margin, self.occupied_margin)
-                )
-                if scene.tree
-                else []
-            )
+            ids=scene.nearby(o,radius+max(bound,margin,self.occupied_margin))
             distances = (
                 _sdf(p, (scene.points[ids] - o) @ T[:3, :3])
                 if len(ids)
