@@ -5,6 +5,9 @@ from concurrent.futures import ProcessPoolExecutor
 from collections import Counter, defaultdict
 import gzip
 import json
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -275,6 +278,44 @@ def get_study(root, out, tag):
     return tag
 
 
+def retain_receipt(root, output, record):
+    """Keep any map only available in the temporary runtime independently replayable."""
+    value = record.get("native_map_source")
+    if not value or value in ("None", ""):
+        return
+    path = root / value
+    if root / ".runtime_tmp" not in path.parents:
+        return
+    dst = output / "native_snapshots/receipts" / (record["tag"] + ".jsonl.gz")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.is_file():
+        if digest(path) != record["map_receipt_file_sha256"]:
+            raise ValueError("Native selector reply changed before archival")
+        payload = (
+            gzip.decompress(path.read_bytes())
+            if path.suffix == ".gz"
+            else path.read_bytes()
+        )
+        with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
+            with gzip.GzipFile(
+                filename="", mode="wb", compresslevel=6, mtime=0, fileobj=f
+            ) as z:
+                z.write(payload)
+            temp = f.name
+        os.replace(temp, dst)
+    packed = dst.read_bytes()
+    if (
+        path.suffix != ".gz"
+        and hashlib.sha256(gzip.decompress(packed)).hexdigest()
+        != record["map_receipt_file_sha256"]
+    ):
+        raise ValueError(
+            "Persistent copy does not match the originally read live source"
+        )
+    record["retained_native_map"] = str(dst.relative_to(root))
+    record["retained_map_sha256"] = hashlib.sha256(packed).hexdigest()
+
+
 def refresh(root, out, tags, jobs):
     with ProcessPoolExecutor(max_workers=jobs) as p:
         for t in p.map(
@@ -290,6 +331,10 @@ def refresh(root, out, tags, jobs):
     sources = []
     for f in sorted((out / "native_snapshots").glob("*.json")):
         rec = read(f)
+        if not rec.get("retained_native_map"):
+            retain_receipt(root, out, rec)
+            if rec.get("retained_native_map"):
+                write(f, rec)
         sources.append(
             dict(
                 tag=rec["tag"],

@@ -2,6 +2,9 @@
 """Require the recorded native verification bundle and compare its queried map cells independently."""
 
 from pathlib import Path
+import gzip
+import hashlib
+import tempfile
 import sys
 import unittest
 
@@ -11,10 +14,36 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from audit_mount_envelope import replay
-from e2_native_snapshot_sensitivity import evidence_epoch, native_equal, verify_bundle
+from e2_native_snapshot_sensitivity import (
+    evidence_epoch,
+    native_equal,
+    retain_receipt,
+    verify_bundle,
+)
 
 
 class Snapshots(unittest.TestCase):
+    def test_snapshot_only_in_temporary_runtime_is_retained_and_hash_checked(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / ".runtime_tmp" / "selector.jsonl"
+            src.parent.mkdir()
+            src.write_bytes(b'{"trajectory_stamp_ns":"1"}\n')
+            record = {
+                "native_map_source": str(src.relative_to(root)),
+                "tag": "trial",
+                "map_receipt_file_sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
+            }
+            retain_receipt(root, root / "out", record)
+            stored = root / record["retained_native_map"]
+            self.assertEqual(gzip.decompress(stored.read_bytes()), src.read_bytes())
+            src.unlink()
+            retain_receipt(root, root / "out", record)
+            self.assertEqual(
+                hashlib.sha256(stored.read_bytes()).hexdigest(),
+                record["retained_map_sha256"],
+            )
+
     def test_rejects_a_different_or_missing_map_even_when_trajectory_id_matches(self):
         verdict = {"vbc_evidence": '{"bundle_seq":4}'}
         row = {"points": []}
