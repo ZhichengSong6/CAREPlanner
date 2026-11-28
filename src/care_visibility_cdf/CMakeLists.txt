@@ -68,6 +68,7 @@ install(FILES
   scripts/vbc_deadline_waypoint_sequential_impl.py
   scripts/vbc_fixed_visibility_diagnostic_impl.py
   scripts/vbc_multi_deadline_obligation_impl.py
+  scripts/r1_state_freshness.py
   scripts/vbc_visibility_acquisition_impl.py
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/scripts)
 # Entry points also import siblings before consulting rospkg.

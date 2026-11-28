@@ -753,7 +753,14 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
         q0, initial_clamped = self._clamp(q0)
         if self.local_observation_directions:
             state = self._activation_measured_state
-            if state is None or not 0. <= rospy.Time.now().to_sec() - state[2] <= .15:
+            now_ros = rospy.Time.now().to_sec() if state is not None else None
+            clock = getattr(self, '_r1_joint_clock', None)
+            if clock is not None:
+                stamp = state[2] if state is not None else None
+                evidence = clock.at_generation(stamp, now_ros if now_ros is not None else rospy.Time.now().to_sec(),
+                                               time.monotonic())
+                self._trace_observation('r1_joint_freshness', **evidence)
+            if state is None or not 0. <= now_ros - state[2] <= .15:
                 raise ValueError('local R1 direction requires a fresh joint state')
             measured = np.asarray(state[0], dtype=np.float64)
             if measured.shape != (7,) or not np.isfinite(measured).all():

@@ -82,6 +82,10 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
         # These fields must exist before the parent creates ROS subscribers.
         self._obligation_lock = (threading.RLock() if getattr(self, '_replacement_dedicated_tick', False)
                                  else threading.Lock())
+        self._r1_joint_clock = None
+        if os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true':
+            from r1_state_freshness import JointArrivalClock
+            self._r1_joint_clock = JointArrivalClock()
         self._obligations: List[Dict[str, object]] = []
         self._next_obligation_id = 1
         self._raw_active_set = np.zeros((0, 3), dtype=np.float64)
@@ -178,6 +182,9 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
     def _c46_joint_state_callback(self, msg: JointState) -> None:
         if msg is None:
             return
+        clock = getattr(self, '_r1_joint_clock', None)
+        if clock is not None:
+            clock.observe(msg.header.stamp.to_sec(), rospy.Time.now().to_sec(), time.monotonic())
         index = {name: i for i, name in enumerate(msg.name)}
         if any(name not in index for name in DEFAULT_JOINT_NAMES):
             return

@@ -1,6 +1,8 @@
 """Carry an occupied veto across reference changes in the existing execution gate."""
 from threading import Lock
 from types import SimpleNamespace
+import json
+import time
 
 import numpy as np
 import rospy
@@ -62,10 +64,14 @@ class OccupiedApproach(OccupiedVeto):
         self.wrist = SimpleNamespace(task_model=self.body.task_model,
             primitives=[part for part in self.body.primitives if part['link'].startswith('wrist_link')])
 
-    def approaching_measured_wrist(self, trajectory):
-        sweep = self._sweep(trajectory, 0., rospy.Time.now())
+    def approaching_measured_wrist(self, trajectory, detail=None):
+        now = rospy.Time.now()
+        sweep = self._sweep(trajectory, 0., now, detail)
         if sweep is None:
-            rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] measured state unavailable')
+            if detail is None:
+                rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] measured state unavailable')
+            else:
+                self._report_wrist_failure(trajectory, detail)
             return None
         measured, poses = sweep
         tracking_margin_m = .020
@@ -79,14 +85,30 @@ class OccupiedApproach(OccupiedVeto):
         try:
             reply = self.wrist_query(request)
         except rospy.ServiceException as exc:
-            rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] snapshot request failed: %s', exc)
+            if detail is None:
+                rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] snapshot request failed: %s', exc)
+            else:
+                detail.update(reason='snapshot_service_error',exception_type=type(exc).__name__,message=str(exc))
+                self._report_wrist_failure(trajectory,detail)
             return None
-        if (not reply.valid or reply.clock_fault or reply.frame != 'base_link' or not reply.instance
-                or reply.observation_mode != 'tof_ray'
-                or not 0. <= (rospy.Time.now()-reply.snapshot_stamp).to_sec() <= .1
-                or len(reply.inside_map) != len(points) or len(reply.occupancy) != len(points)):
-            rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] snapshot invalid: %s, clock_fault=%d',
-                                   reply.reason, reply.clock_fault)
+        valid = (reply.valid and not reply.clock_fault and reply.frame == 'base_link' and reply.instance
+                 and reply.observation_mode == 'tof_ray')
+        checked = rospy.Time.now() if valid or detail is not None else None
+        age = (checked-reply.snapshot_stamp).to_sec() if checked is not None else None
+        arrays_valid = len(reply.inside_map)==len(points) and len(reply.occupancy)==len(points)
+        if not valid or not 0. <= age <= .1 or not arrays_valid:
+            if detail is None:
+                rospy.logwarn_throttle(1., '[MEASURED_WRIST_CLEARANCE] snapshot invalid: %s, clock_fault=%d',
+                                       reply.reason, reply.clock_fault)
+            else:
+                detail.update(reason=('snapshot_stale' if valid and arrays_valid and not 0.<=age<=.1
+                                      else 'snapshot_invalid'),snapshot_age_s=age,
+                              snapshot_stamp_ns=reply.snapshot_stamp.to_nsec(),snapshot_check_ros_ns=checked.to_nsec(),
+                              snapshot_reason=reply.reason,clock_fault=bool(reply.clock_fault),
+                              frame=reply.frame,observation_mode=reply.observation_mode,instance=reply.instance,
+                              valid=bool(reply.valid),points=len(points),inside_entries=len(reply.inside_map),
+                              occupancy_entries=len(reply.occupancy))
+                self._report_wrist_failure(trajectory,detail)
             return None
         hits = np.asarray(reply.inside_map, dtype=bool) & (np.asarray(reply.occupancy) > .5)
         return points[hits][:12].reshape(-1).tolist()
@@ -114,16 +136,33 @@ class OccupiedApproach(OccupiedVeto):
                     del self.conflicts[point]
                     rospy.loginfo('[OCCUPIED_VETO] cleared_by_new_tof cell=%s', point)
 
-    def _sweep(self, trajectory, phase, now):
+    @staticmethod
+    def _report_wrist_failure(trajectory,detail):
+        rospy.logwarn('[WRIST_EVIDENCE] audit_ns=%d detail=%s', trajectory.header.stamp.to_nsec(),
+                      json.dumps(detail,separators=(',',':'),allow_nan=False))
+
+    def _sweep(self, trajectory, phase, now, detail=None):
         node = self.node
-        if not 0 <= now.to_nsec() - node._latest_measured_stamp_ns <= 100_000_000:
+        stamp_ns=node._latest_measured_stamp_ns
+        age_ns=now.to_nsec()-stamp_ns
+        if detail is not None:
+            detail.update(measured_stamp_ns=stamp_ns,check_ros_ns=now.to_nsec(),measured_age_s=age_ns*1e-9,
+                          check_wall_s=time.monotonic(),last_callback=getattr(node,'_wrist_callback_arrival',None),
+                          applied_callback=getattr(node,'_wrist_callback_applied',None))
+        if not 0 <= age_ns <= 100_000_000:
+            if detail is not None: detail['reason']='measured_state_stale'
             return None
         names = list(trajectory.joint_names)
+        if detail is not None and any(n not in names for n in self.names):
+            detail.update(reason='measured_state_missing_joint',missing_from='trajectory',
+                          missing_joints=[n for n in self.names if n not in names])
+            return None
         order = [names.index(n) for n in self.names]
         try:
             measured = np.asarray([node._latest_measured_q_by_name[n] for n in self.names])
             speed = np.asarray([node._latest_measured_velocity_by_name[n] for n in self.names])
-        except KeyError:
+        except KeyError as exc:
+            if detail is not None: detail.update(reason='measured_state_missing_joint',missing_joint=str(exc.args[0]))
             return None
         acceleration = np.asarray(node.repair_acceleration_limits)[order]
         end = node._duration(trajectory)
@@ -133,10 +172,12 @@ class OccupiedApproach(OccupiedVeto):
         points = [node._point_at_time(trajectory, t) for t in timestamps]
         positions = np.array([p.positions for p in points])[:, order]
         if not np.isfinite(np.r_[measured, speed, positions.ravel()]).all():
+            if detail is not None: detail.update(reason='nonfinite_sweep',field='position_or_measured_velocity')
             return None
         velocities = np.array([p.velocities if len(p.velocities) == len(names)
                                else np.zeros(len(names)) for p in points])[:, order]
         if not np.isfinite(velocities).all():
+            if detail is not None: detail.update(reason='nonfinite_sweep',field='trajectory_velocity')
             return None
         swept = np.vstack([joint_segment(measured, positions[0]), positions,
                            stop_samples(np.vstack([measured, positions]), np.vstack([speed, velocities]), acceleration)])

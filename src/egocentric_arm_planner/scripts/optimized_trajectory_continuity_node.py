@@ -80,6 +80,7 @@ def _as_bool(value):
 class OptimizedTrajectoryContinuityNode:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._wrist_diagnostics = os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true'
         self._timeline = None
         if os.environ.get('ROOT_OUT'):
             from ground_timeline import GroundTimeline
@@ -1125,6 +1126,11 @@ class OptimizedTrajectoryContinuityNode:
         self._resume_preflight()
 
     def _joint_state_cb(self, msg):
+        arrival = None
+        if msg is not None and getattr(self,'_wrist_diagnostics',False):
+            arrival = dict(header_ns=msg.header.stamp.to_nsec(),ros_ns=rospy.Time.now().to_nsec(),
+                           wall_s=time.monotonic())
+            self._wrist_callback_arrival = arrival
         if msg is not None:
             self._timing('callback_receipt',callback='_joint_state_cb',source_stamp_ns=msg.header.stamp.to_nsec(),ros_ns=rospy.Time.now().to_nsec())
         if msg is None or len(msg.name) != len(msg.position):
@@ -1146,6 +1152,8 @@ class OptimizedTrajectoryContinuityNode:
                 dict(zip(msg.name, msg.velocity)) if len(msg.velocity)==len(msg.name) and len(set(msg.name))==len(msg.name) else {})
             self._latest_measured_stamp_ns = msg.header.stamp.to_nsec()
             self._latest_joint_state_received = now
+            if arrival is not None:
+                self._wrist_callback_applied = dict(arrival,applied_wall_s=time.monotonic())
         self._resume_preflight()
 
     def _publish_verification(self, candidate):
@@ -2624,6 +2632,10 @@ class OptimizedTrajectoryContinuityNode:
             (diag or {}).get('shell_recovery_onset_detail', {'reason': 'not_checked'}),
             separators=(',', ':'), allow_nan=False))
         msg.data += " failure_kind={}".format((diag or {}).get('failure_kind', 'none'))
+        if diag and 'wrist_evidence' in diag:
+            compact=json.dumps(diag['wrist_evidence'],separators=(',',':'),allow_nan=False)
+            msg.data += " state_evidence_subreason={} wrist_evidence={}".format(
+                diag['wrist_evidence']['reason'],compact.replace(' ','\\u0020'))
         msg.data += " motion_anchor_stamp_ns={} handoff_start_prediction={} handoff_prediction_delay_s={}".format(
             int((diag or {}).get('motion_anchor_stamp_ns',0)),
             int((diag or {}).get('handoff_start_prediction',0)),
@@ -2877,9 +2889,13 @@ class OptimizedTrajectoryContinuityNode:
                 except (ValueError,TypeError,AttributeError):
                     geometry_request=False
             wrist_points = []
+            wrist_evidence = {}
             moving_prefix = was_probe or (was_repair and view == 'repair_prefix_brake_hold')
             if (native_gcdf_safe or geometry_request) and self._occupied_veto is not None and moving_prefix:
-                wrist_points = self._occupied_veto.approaching_measured_wrist(candidate)
+                if getattr(self,'_wrist_diagnostics',False):
+                    wrist_points = self._occupied_veto.approaching_measured_wrist(candidate,wrist_evidence)
+                else:
+                    wrist_points = self._occupied_veto.approaching_measured_wrist(candidate)
             missing_wrist_evidence = wrist_points is None
             if wrist_points:
                 rospy.logwarn('[MEASURED_WRIST_CLEARANCE] rejected audit=%d raw=%s points=%s',
@@ -2898,6 +2914,8 @@ class OptimizedTrajectoryContinuityNode:
                     self._last_candidate_total_safety_pipeline_ms = 1000. * max(0., (now-raw_received).to_sec())
                 diag['audited_trajectory_stamp_ns'] = candidate.header.stamp.to_nsec()
                 diag['failure_kind'] = self._last_source
+                if wrist_evidence.get('reason'):
+                    diag.update(failure_kind=wrist_evidence['reason'],wrist_evidence=wrist_evidence)
                 event_to_publish = self._make_verification_event(
                     seq, 'timeout', False, age, view, safety_gate='state_evidence', diag=diag)
             elif gcdf_safe or geometry_request:
