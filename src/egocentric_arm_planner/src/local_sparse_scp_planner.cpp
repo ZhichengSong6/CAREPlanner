@@ -3567,7 +3567,7 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
                                                 "replacement_contract_error_retry",false);
         ROS_WARN_STREAM("[REPLACEMENT_CONTRACT] request_id="<<id<<" lineage="<<replacement_lease_.lineage
             <<" mode_epoch="<<epoch<<" query_stamp_ns="<<query<<" count="<<count
-            <<" field="<<fields["contract_error_field"]<<" attempts="<<safe_frontier_recovery_.attempts
+            <<" lineage_count="<<count<<" task_count="<<replacement_contract_.task_count<<" field="<<fields["contract_error_field"]<<" attempts="<<safe_frontier_recovery_.attempts
             <<" transition="<<event);
         if (terminal) ROS_ERROR_STREAM("[TASK_TERMINAL] state="<<event
             <<" reason=contract_error_limit request_id="<<id<<" lineage="<<replacement_lease_.lineage);

@@ -20,12 +20,14 @@ struct ReplacementLeaseIdentity {
 struct ReplacementContractState {
   struct Failures { unsigned count = 0; double retry_after = 0.; };
   std::map<std::string, Failures> failures;
+  unsigned task_count = 0;
   std::string terminal;
 
   unsigned fail(const std::string& lineage, double steady) {
     auto& f = failures[lineage];
     f.retry_after = steady + .5;
-    if (++f.count > 3) terminal = "task_terminal_software_fault";
+    ++f.count;
+    if (++task_count > 3) terminal = "task_terminal_software_fault";
     return f.count;
   }
   bool cooling(const std::string& lineage, double steady) const {

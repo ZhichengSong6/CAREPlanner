@@ -20,8 +20,19 @@ int main() {
     assert(policy.cooling("g/o",i+.499) && !policy.cooling("g/o",i+.5));
     assert(!policy.cooling("g/other",i));
   }
-  assert(policy.fail("g/other",4)==1 && policy.terminal.empty());
-  assert(policy.fail("g/o",5)==4 && policy.terminal=="task_terminal_software_fault");
+  auto same_lineage=policy;
+  assert(same_lineage.fail("g/o",4)==4 && same_lineage.task_count==4 &&
+         same_lineage.terminal=="task_terminal_software_fault");
+  assert(policy.fail("g/other",4)==1 && policy.task_count==4 &&
+         policy.terminal=="task_terminal_software_fault");
+  ReplacementContractState distinct;
+  for (unsigned i=1;i<=4;++i) {
+    assert(distinct.fail("g/"+std::to_string(i),i)==1);
+    assert(distinct.task_count==i);
+    assert((distinct.terminal.empty())==(i<=3));
+  }
+  distinct=ReplacementContractState(); // only a genuinely new goal starts another task
+  assert(distinct.fail("new/o",1)==1 && distinct.task_count==1 && distinct.terminal.empty());
 
   SafeFrontierRecovery b;
   b.select("q",1); auto first=b.replacementCharge();
