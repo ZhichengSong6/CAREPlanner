@@ -243,6 +243,33 @@ class StepTests(unittest.TestCase):
         self.assertEqual({s["observation_token"] for s in steps}, {TOKEN})
         self.assertEqual({s["sensor_id"] for s in steps}, {"1"})
 
+    def test_step_starts_and_expiry_use_the_exact_sensor_clock(self):
+        c, p, g, t, sent, logs = robot()
+        c.try_start(p, g, p["points"])
+        self.assertEqual(
+            next(r for k, r in logs if k == "local_chain_opened")[
+                "step_started_ros_ns"
+            ],
+            1_000_000_000,
+        )
+        self.advance(c, t, sent, 0.05)
+        native(c, "ready")
+        ready = next(r for k, r in logs if k == "local_chain_native_ready")
+        self.assertEqual(
+            (ready["active_step"], ready["step_started_ros_ns"]), (2, 1_100_000_000)
+        )
+        t[0] = 1.2
+        c.node._trace_published_target = dict(
+            observation_token="changed", region_token="other"
+        )
+        c.publication(dict(id=2, points=[POINT]), c.node._trace_published_target)
+        c.poll()
+        t[0] = 1.25
+        native(c, "stopped", reason="token_invalid")
+        final = next(r for k, r in logs if k == "local_chain_finished")
+        self.assertEqual(final["token_invalidated_ros_ns"], 1_200_000_000)
+        self.assertEqual(final["activity_ended_ros_ns"], 1_200_000_000)
+
     def test_rejection_or_token_loss_produces_no_successor(self):
         c, p, g, _, sent, _ = robot()
         c.try_start(p, g, p["points"])

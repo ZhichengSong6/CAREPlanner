@@ -175,6 +175,11 @@ class LocalObservationChain:
             if self.published == observed:
                 return
             self.published = observed
+            if (
+                self.active is not None
+                and self.active["identity"]["observation_token"] != token
+            ):
+                self.active.setdefault("token_invalidated_ros_ns", self.now())
         self.log(
             "live_blocker_region",
             observation_token=token,
@@ -249,6 +254,8 @@ class LocalObservationChain:
         self.log(
             "opened",
             **key,
+            step=1,
+            step_started_ros_ns=s["since_ns"],
             region_token=(self.node._trace_published_target or {}).get("region_token"),
             real_blocker_points=np.asarray(points).tolist(),
         )
@@ -285,6 +292,9 @@ class LocalObservationChain:
             s["state"] = "await_stop"
             s["stop_started"] = time.monotonic()
             s["stop_reason"] = reason
+            s["activity_ended_ros_ns"] = self.now()
+            if reason == "token_invalid":
+                s.setdefault("token_invalidated_ros_ns", s["activity_ended_ros_ns"])
         self.transmit(s, "chain_stop", reason=reason)
         self.log(
             "stop_requested", **s["identity"], step=s["step"], reason=reason, **fields
@@ -295,6 +305,7 @@ class LocalObservationChain:
             if self.active is not s:
                 return
             self.active = None
+            ended = s.setdefault("activity_ended_ros_ns", self.now())
             self.retired.add(s["lineage"])
             detail = {k: s["total"][k] for k in (*RAY_COUNTS, "verified_head_frames")}
             last_step = dict(
@@ -321,6 +332,9 @@ class LocalObservationChain:
             reason=reason,
             counts=detail,
             last_step=last_step,
+            step_started_ros_ns=s["step_started"][s["step"]],
+            activity_ended_ros_ns=ended,
+            token_invalidated_ros_ns=s.get("token_invalidated_ros_ns"),
         )
 
     def event(self, text):
@@ -401,7 +415,14 @@ class LocalObservationChain:
                     s["per_step_counts"][s["step"]] = s["counts"]
                 else:
                     return True
-        self.log("native_" + str(state), native=d, **s["identity"])
+        self.log(
+            "native_" + str(state),
+            native=d,
+            **s["identity"],
+            active_step=s["step"],
+            step_started_ros_ns=s["step_started"][s["step"]],
+            token_invalidated_ros_ns=s.get("token_invalidated_ros_ns"),
+        )
         if end is not None:
             self.finish(s, end)
         elif invalid_ready is not None:
@@ -456,6 +477,7 @@ class LocalObservationChain:
             s["state"] = "await_stop"
             s["stop_started"] = time.monotonic()
             s["stop_reason"] = "blocked_region_echo"
+            s["activity_ended_ros_ns"] = self.now()
             payload = {k: bucket[k] for k in RAY_COUNTS}
         self.log(
             "raw_endpoint_hit",
