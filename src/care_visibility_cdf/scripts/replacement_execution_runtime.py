@@ -26,18 +26,144 @@ class ReplacementExecution(CandidateReplacement):
     def __init__(self, *args):
         super().__init__(*args)
         self.inflight = None
+        self.grant_dispatch = self.dedicated_tick and os.environ.get('CARE_REPLACEMENT_GRANT_DISPATCH') == 'true'
 
     def receive(self, text):
+        if self.grant_dispatch:
+            # Count contention from the transport callback entry. Reading a seed
+            # or renewing an exact grant never needs the schedule publisher.
+            wall = time.monotonic()
+            received = self.now(), wall
+            with self.lock:
+                if super().receive(text, received=received):
+                    self._dispatch_received(self.pending, self.grant)
+            return
         super().receive(text)
         with self.lock:
             if self.grant is not None and self.grant.get('granted') == '1':
                 try:
                     self._validate_clock(self.grant)
-                    if self.qp_owner_lock is not None:
-                        self.qp_owner_lock['expires_wall'] = time.monotonic() + max(
-                            0., int(self.grant['deadline_wall_ns'])*1e-9-time.time())
+                    self._update_qp_lease(self.grant)
                 except (ValueError, KeyError, OverflowError):
                     pass  # process() sends a classified error for this exact request
+
+    def _dispatch_received(self, p, grant):
+        if grant['granted'] != '1':
+            self.grant = self.pending = None
+            self._release_qp_owner_locked('reservation_denied')
+            self.log('reservation_denied', **grant)
+            return
+        if p['operation'] != 'replace':
+            # Owner promotion changes the schedule atomically. Its original
+            # validation permits zero attempts and does not require a seed.
+            try:
+                self._validate_clock(grant)
+                self._update_qp_lease(grant)
+            except (ValueError, KeyError, OverflowError):
+                pass
+            return
+        self.grant = None
+        try:
+            self._validate_generation_grant(p, grant)
+            self._validate_clock(grant)
+            if grant.get('owner_promotion', '0') != '0':
+                raise ValueError('owner promotion grant on a replacement reservation')
+        except (ValueError, KeyError, OverflowError) as exc:
+            self._dispatch_failure(p, grant, 'generation_error', error=str(exc))
+            return
+        if not self._dispatch_current(p, grant):
+            return
+        p['generation_grant'] = grant  # Single consumption, also rejects transport duplicates.
+        self._update_qp_lease(grant)
+        ready, status = self._check_seed(p, grant)
+        self.record_grant_processing(p, grant, operation=p['operation'],
+            dispatch_stage=p['dispatch_stage'], seed_check=status['reason'], seed_ready=ready)
+
+    def _update_qp_lease(self, grant):
+        if self.qp_owner_lock is not None:
+            self.qp_owner_lock['expires_wall'] = time.monotonic() + max(
+                0., int(grant['deadline_wall_ns'])*1e-9-time.time())
+
+    def _dispatch_failure(self, p, grant, reason, **detail):
+        self.log('grant_dispatch_rejected', request_id=p['request_id'], reason=reason,
+                 previously_processed='first_grant_process_wall' in p,
+                 processing_delay_wall_s=time.monotonic()-p['grant_received_wall'])
+        self._finish_generation(p, grant, reason, dict(stage='grant_dispatch', **detail))
+
+    def _dispatch_current(self, p, grant):
+        if (self._expired(grant) or time.monotonic()-p['grant_received_wall'] >=
+                float(grant['wait_budget_s'])):
+            self._dispatch_failure(p, grant, 'generation_expired')
+            return False
+        # The publisher atomically replaces this dictionary when its target
+        # changes. This early rejection is followed by full locked checks of
+        # identity, region and stack before generation and again at application.
+        target = self.node._trace_published_target or {}
+        if target.get('observation_token') != p['event']['observation_token']:
+            self._dispatch_failure(p, grant, 'context_changed')
+            return False
+        return True
+
+    def _stable_seed_status(self, p, grant):
+        confirmed, reason, ack = self.seed_gate.confirmed(grant)
+        if not confirmed:
+            return False, dict(reason=reason, commit_ack=ack)
+        ready, detail = self.seed_gate.ready(self.now(), max(p['grant_received_ros_s'], ack['received']))
+        detail['commit_ack'] = ack
+        return ready, detail
+
+    def _check_seed(self, p, grant):
+        ready, detail = self._stable_seed_status(p, grant)
+        p['dispatch_stage'] = 'awaiting_publication' if ready else 'waiting_for_seed'
+        if ready and 'first_seed_ready_wall' not in p:
+            now = time.monotonic()
+            p['first_seed_ready_wall'] = now
+            self.log('grant_first_stable_seed', request_id=p['request_id'],
+                     grant_received_wall=p['grant_received_wall'],
+                     processing_delay_wall_s=now-p['grant_received_wall'], **detail)
+        if not ready and not p.get('seed_wait_logged'):
+            p['seed_wait_logged'] = True
+            self.log('generation_waiting_for_stable_seed', request_id=p['request_id'], grant=grant, **detail)
+        return ready, detail
+
+    def _dispatch_needs_publication(self):
+        if not self.lock.acquire(blocking=False):
+            self.tick_skip_reason = 'replacement_lock'
+            return False
+        try:
+            p = self.pending
+            if p is None:
+                # A QP owner can outlive generation. Only actual deferred offers
+                # need a coherent schedule here; its normal callbacks retire it.
+                return bool(self.waiting_qp_trigger or self.waiting_blocker)
+            if self.inflight is not None:
+                return False
+            self._note_reservation_processing(p)
+            grant = p.get('generation_grant')
+            if grant is None:
+                if self.grant is not None:
+                    return True  # Atomic owner promotion.
+                self._expire_unanswered(p)
+                return False
+            if 'application' in p:
+                return True  # Apply with the existing wall lease and live geometry checks.
+            if not self._dispatch_current(p, grant):
+                return False
+            return self._check_seed(p, grant)[0]
+        finally:
+            self.lock.release()
+
+    def _note_reservation_processing(self, p):
+        if 'first_process_wall' not in p:
+            p['first_process_wall'] = time.monotonic()
+            self.log('reservation_first_processed', request_id=p['request_id'],
+                     processing_delay_wall_s=p['first_process_wall']-p['offered_wall'])
+
+    def _expire_unanswered(self, p):
+        if time.monotonic()-p['offered_wall'] >= 3.:
+            self.pending = None
+            self._release_qp_owner_locked('reservation_timeout')
+            self.log('reservation_timeout', request_id=p['request_id'])
 
     @staticmethod
     def _validate_clock(grant):
@@ -57,6 +183,8 @@ class ReplacementExecution(CandidateReplacement):
         work = None
         if self.idle_tick():
             return
+        if self.grant_dispatch and not self._dispatch_needs_publication():
+            return
         with self.owner_step() as available:
             if not available:
                 return
@@ -66,18 +194,21 @@ class ReplacementExecution(CandidateReplacement):
             if p is None:
                 self._process_waiting_qp_trigger(); self._process_waiting_blocker()
                 return
-            if 'first_process_wall' not in p:
-                p['first_process_wall'] = time.monotonic()
-                self.log('reservation_first_processed', request_id=p['request_id'],
-                         processing_delay_wall_s=p['first_process_wall']-p['offered_wall'])
+            self._note_reservation_processing(p)
             if self.grant is None and 'generation_grant' not in p:
-                if time.monotonic()-p['offered_wall'] >= 3.:
-                    self.pending = None
-                    self._release_qp_owner_locked('reservation_timeout')
-                    self.log('reservation_timeout', request_id=p['request_id'])
+                self._expire_unanswered(p)
                 return
             grant = p.get('generation_grant', self.grant)
-            self.record_grant_processing(p, grant)
+            if self.grant_dispatch and grant['granted'] == '1':
+                if 'first_publication_lock_wall' not in p:
+                    now = time.monotonic()
+                    p['first_publication_lock_wall'] = now
+                    self.log('grant_first_publication_lock', request_id=p['request_id'],
+                             grant_received_wall=p['grant_received_wall'],
+                             processing_delay_wall_s=now-p['grant_received_wall'],
+                             operation=p['operation'])
+            else:
+                self.record_grant_processing(p, grant)
             if 'application' in p:
                 # An earlier tick solved the candidate but could not take the publication locks.
                 self._apply_generated(p, grant, *p.pop('application'))
@@ -108,13 +239,7 @@ class ReplacementExecution(CandidateReplacement):
             if not current:
                 self._finish_generation(p, grant, 'context_changed', dict(stage='seed_wait'))
                 return
-            confirmed, reason, ack = self.seed_gate.confirmed(grant)
-            if confirmed:
-                ready, detail = self.seed_gate.ready(
-                    self.now(), max(p['grant_received_ros_s'], ack['received']))
-                detail['commit_ack'] = ack
-            else:
-                ready, detail = False, dict(reason=reason, commit_ack=ack)
+            ready, detail = self._stable_seed_status(p, grant)
             if not ready:
                 p['generation_grant'] = grant
                 if not p.get('seed_wait_logged'):

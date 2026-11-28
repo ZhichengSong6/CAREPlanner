@@ -297,14 +297,14 @@ class CandidateReplacement:
             with self.lock:
                 yield True
 
-    def record_grant_processing(self, p, grant):
+    def record_grant_processing(self, p, grant, **context):
         if (self.dedicated_tick and grant['granted'] == '1' and 'grant_received_wall' in p
                 and 'first_grant_process_wall' not in p):
             now = time.monotonic()
             p['first_grant_process_wall'] = now
             self.log('grant_first_processed', request_id=p['request_id'],
                      grant_received_wall=p['grant_received_wall'],
-                     processing_delay_wall_s=now-p['grant_received_wall'])
+                     processing_delay_wall_s=now-p['grant_received_wall'], **context)
 
     @staticmethod
     def _trigger_identity(event):
@@ -814,7 +814,7 @@ class CandidateReplacement:
                     self._release_qp_owner_locked('replacement_queue_rejected')
                     reject('replacement_queue_rejected')
 
-    def receive(self, text):
+    def receive(self, text, received=None):
         try:
             fields = {}
             for word in text.split():
@@ -831,10 +831,12 @@ class CandidateReplacement:
             if self.pending is not None and rid == self.pending['request_id'] and self.grant is None:
                 if 'generation_grant' not in self.pending:
                     self.grant = fields
-                    self.pending['grant_received_ros_s'] = self.now()
-                    self.pending['grant_received_wall'] = time.monotonic()
+                    self.pending['grant_received_ros_s'], self.pending['grant_received_wall'] = (
+                        (self.now(), time.monotonic()) if received is None else received)
                     self.log('grant_received', request_id=rid, grant=fields,
                              received_wall=self.pending['grant_received_wall'])
+                    if received is not None:
+                        return True
 
     def _current(self, p):
         n = self.node
@@ -1044,6 +1046,9 @@ class CandidateReplacement:
                             not np.all(np.isfinite(child_q))):
                         reason = 'owner_promotion_invalid_target'
                         return
+                    if getattr(self, 'grant_dispatch', False):
+                        self.record_grant_processing(p, grant, operation=p['operation'],
+                            dispatch_stage='owner_validated', seed_check='owner_promotion_without_generation')
                     if not ancestor:
                         n._dependency_attempts[p['dependency_key']] = max(
                             2, n._dependency_attempts.get(p['dependency_key'], 0))
@@ -1092,6 +1097,10 @@ class CandidateReplacement:
             detail['error'] = str(exc)
         finally:
             self.pending = None
+            if getattr(self, 'grant_dispatch', False) and 'first_grant_process_wall' not in p:
+                self.log('grant_dispatch_rejected', request_id=p['request_id'], reason=reason,
+                         previously_processed=False,
+                         processing_delay_wall_s=time.monotonic()-p['grant_received_wall'])
             self.send('action=finish request_id={} new_token={}'.format(
                 p['request_id'], new_token))
             self.log(reason, request_id=p['request_id'], grant=grant,

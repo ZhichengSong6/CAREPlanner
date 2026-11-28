@@ -25,7 +25,10 @@ def run_window(workspace, tag, scene, stage, native):
     folder = workspace / ".runtime_tmp" / tag
     changes = {
         "CARE_HANDOFF_TIMING": "false" if stage == "baseline" else "true",
-        "CARE_REPLACEMENT_DEDICATED_TICK": "true" if stage == "p1a" else "false",
+        "CARE_REPLACEMENT_DEDICATED_TICK": "true"
+        if stage in ("p1a", "dispatch")
+        else "false",
+        "CARE_REPLACEMENT_GRANT_DISPATCH": "true" if stage == "dispatch" else "false",
     }
     receipt = folder / "baseline/runs" / (tag + ".json")
     if receipt.is_file():
@@ -78,7 +81,7 @@ def run_window(workspace, tag, scene, stage, native):
             reference_sources=manifest["native_and_online_sources"],
         ),
     )
-    if stage in ("p0", "p1a"):
+    if stage in ("p0", "p1a", "dispatch"):
         from private_runtime import install, SOURCES, NATIVE
 
         if native is None or not native.is_file():
@@ -94,7 +97,7 @@ def run_window(workspace, tag, scene, stage, native):
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
         changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
-        if stage == "p1a":
+        if stage in ("p1a", "dispatch"):
             for name in (
                 "vbc_blocker_aware_acquisition_impl.py",
                 "vbc_multi_deadline_obligation_impl.py",
@@ -140,7 +143,7 @@ if __name__ == "__main__":
     parser.add_argument("--scene", choices=["clutter", "empty"], required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument(
-        "--stage", choices=["baseline", "p0", "p1a"], default="baseline"
+        "--stage", choices=["baseline", "p0", "p1a", "dispatch"], default="baseline"
     )
     parser.add_argument("--native", type=Path)
     args = parser.parse_args()
