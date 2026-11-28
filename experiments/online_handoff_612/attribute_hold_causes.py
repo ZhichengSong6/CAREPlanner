@@ -349,6 +349,13 @@ def audit(workspace, evaluation, out, tag):
             for _, v in messages(z, "tracker_summary")
         )
         stops = list(messages(z, "execution_vbc_stop_request"))
+        tracking_stops = []
+        if rec["actual_environment"].get("CARE_TRACKING_SAFETY_MARGIN") == "true":
+            from score_tracking_stops import tracker_events
+
+            tracking_stops = tracker_events(
+                z.read("logs/low_level_tracker.log").decode(errors="replace")
+            )
         verdicts = list(messages(z, "verification_outcome"))
     edges = np.linspace(0, duration, int(np.ceil(duration / 0.01)) + 1)
     wall = (edges[:-1] + edges[1:]) / 2
@@ -370,7 +377,17 @@ def audit(workspace, evaluation, out, tag):
     )
     stops_by_execution = defaultdict(list)
     for n, v in stops:
-        stops_by_execution[int(v["execution_stamp_ns"])].append((ros_wall(n), n))
+        stops_by_execution[int(v["execution_stamp_ns"])].append(
+            (ros_wall(n), n, "vbc", "signed_owner_execution_vbc_stop")
+        )
+    for s in tracking_stops:
+        n = s["stamp_ns"]
+        category = (
+            "other" if s["reason"] in ("occupied", "unknown") else "state_evidence"
+        )
+        stops_by_execution[s["execution_stamp_ns"]].append(
+            (ros_wall(n), n, category, "tracker_tracking_brake_sweep/" + s["reason"])
+        )
     first_accepted = min(
         (
             v["tracker_accept_wall_s"]
@@ -390,7 +407,7 @@ def audit(workspace, evaluation, out, tag):
             continue
         _, source, state, owner = states[i]
         actual = [q for q in events if q[0] <= t < q[1]]
-        for st, n in stops_by_execution.get(owner, []):
+        for st, n, category, stop_reason in sorted(stops_by_execution.get(owner, [])):
             if st <= t and source in (
                 "stopped_safety_hold",
                 "stopping_hold",
@@ -401,8 +418,8 @@ def audit(workspace, evaluation, out, tag):
                     st,
                     duration,
                     0,
-                    "vbc",
-                    "signed_owner_execution_vbc_stop",
+                    category,
+                    stop_reason,
                     execution_stamp_ns=owner,
                     stop_receipt_ns=n,
                 )
@@ -533,6 +550,10 @@ def audit(workspace, evaluation, out, tag):
         scene=rec["configuration"],
         archive_sha256=rec["result"]["archive_sha256"],
         source_archive=str(archive),
+        tracking_stop_receipts_in_window=sum(
+            bounds["start_ros_ns"] <= s["stamp_ns"] <= bounds["end_ros_ns"]
+            for s in tracking_stops
+        ),
         window_wall_s=duration,
         window_start_ros_ns=bounds["start_ros_ns"],
         window_coverage_s=dict(
@@ -570,6 +591,8 @@ def stage_name(tag):
         return "D2"
     if tag in D4:
         return "D4_final_reference"
+    if tag.startswith("c615e1r"):
+        return "E1_revised"
     if tag.startswith("c615e1"):
         return "E1"
     if tag.startswith("c615e4"):

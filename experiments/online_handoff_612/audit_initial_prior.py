@@ -130,12 +130,16 @@ def write_csv(path, rows):
         w.writerows(rows)
 
 
-def audit_one(workspace, out, tag, model, cache):
+def audit_one(workspace, out, tag, model, cache, evaluation=None):
     study = workspace / STUDY
-    roots = [
-        study / d
-        for d in ("612_round4/d2", "612_round4/d4", "612_round3", "612_round2")
-    ]
+    roots = (
+        [evaluation]
+        if evaluation
+        else [
+            study / d
+            for d in ("612_round4/d2", "612_round4/d4", "612_round3", "612_round2")
+        ]
+    )
     stage = unique_root(roots, Path("window_inputs") / tag)
     a2root = unique_root(roots, Path("a2") / (tag + ".json"))
     case = stage / "window_inputs" / tag
@@ -269,6 +273,15 @@ def audit_one(workspace, out, tag, model, cache):
         prior_cell_file=str(source.relative_to(out)),
         link1_four_cube_gap=gaps["link1_geometric_check"],
         logged_ground=known_ground,
+        tracking_margin_deployment={
+            "enabled": read(case / "baseline/runs" / (tag + ".json"))
+            .get("actual_environment", {})
+            .get("CARE_TRACKING_SAFETY_MARGIN")
+            == "true",
+            "tracking_envelope_sha256": manifest.get("handoff_612_changes", {}).get(
+                "tracking_envelope.json"
+            ),
+        },
     )
     write(out / "windows" / (tag + ".json"), evidence)
     return dict(
@@ -451,6 +464,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument(
+        "--evaluation",
+        type=Path,
+        help="Stage containing the archived run and A2 inputs",
+    )
     p.add_argument("tags", nargs="*")
     a = p.parse_args()
     if os.getenv(SWITCH) != "true":
@@ -470,10 +488,17 @@ def main():
     rows = []
     cache = set()
     for tag in tags:
-        row = audit_one(root, a.output, tag, geo, cache)
+        row = audit_one(root, a.output, tag, geo, cache, a.evaluation)
         rows.append(row)
         print(tag, row["map_free"], row["updated_cells"], flush=True)
-    write_csv(a.output / "prior_windows.csv", rows)
+    tally = a.output / "prior_windows.csv"
+    if a.evaluation and tally.exists():
+        with tally.open() as previous:
+            saved = {v["tag"]: v for v in csv.DictReader(previous)}
+        saved.update({v["tag"]: v for v in rows})
+        write_csv(tally, [saved[k] for k in sorted(saved)])
+    else:
+        write_csv(tally, rows)
     # First map membership is independent of per-primitive overlap. List every potential owner once for each distinct q0 set.
     _, _, owners = geometric_memberships(
         geo,
@@ -516,7 +541,8 @@ def main():
             source="AnalyticGroundSupport::residual includes all corners with h >= upper; an entirely supported cube has max corner h < upper. This diagnostic does not grant a FREE label. The separate known-ground planner constraint checks body clearance from the plane.",
         ),
     )
-    write_contract(a.output, root, rows, geo)
+    if not a.evaluation:
+        write_contract(a.output, root, rows, geo)
     print("windows", len(rows), "distinct prior cell sets", len(cache), flush=True)
 
 
