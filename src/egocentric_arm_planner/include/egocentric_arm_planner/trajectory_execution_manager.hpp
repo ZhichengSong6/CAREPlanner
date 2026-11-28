@@ -1,6 +1,8 @@
 #pragma once
 
 #include <care_confidence_map/vbc_primitive_model.hpp>
+#include <care_confidence_map/tracking_evidence_grid.hpp>
+#include <map>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
 #include <ros/ros.h>
 
@@ -39,6 +41,14 @@ public:
 
 private:
   care_confidence_map::VbcPrimitiveModel tracking_geometry_;
+  std::map<std::string,double> stop_margins_;
+  care_confidence_map::VbcPrimitiveModel stop_geometry_;
+  care_confidence_map::TrajectoryRiskEvaluator stop_fk_;
+  Eigen::VectorXd stop_acceleration_;
+  ros::Subscriber tracking_grid_sub_;
+  sensor_msgs::PointCloud2ConstPtr tracking_grid_;
+  void trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& message);
+  std::string stopSweepReason(const ros::Time& now, double measured_age_s);
   bool primitive_tracking_guard_ = false;
   // Use a configuration-aware maximum primitive displacement only for ticks
   // where the legacy conservative bound is already over the guard margin.

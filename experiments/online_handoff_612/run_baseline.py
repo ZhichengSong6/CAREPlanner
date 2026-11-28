@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure",
-                 "chain_target", "chain")
+                 "chain_target", "chain", "tracking_margin", "viewpoint_target", "viewpoint")
 
 
 def round3_switches(stage):
@@ -17,7 +17,9 @@ def round3_switches(stage):
         raise ValueError("Unknown round-three stage: " + stage)
     chain = stage in ("chain_target", "chain")
     directed = stage == "chain_target"
-    slow_measure = stage == "slow_measure" or chain
+    tracking = stage in ("tracking_margin","viewpoint_target","viewpoint")
+    viewpoint = stage in ("viewpoint_target","viewpoint")
+    slow_measure = stage == "slow_measure" or chain or tracking
     if slow_measure:
         stage = "snapshot"
     switches = {
@@ -34,6 +36,10 @@ def round3_switches(stage):
     }
     if slow_measure:
         switches["CARE_SLOW_MOTION_DIAGNOSTICS"] = True
+    if tracking:
+        switches["CARE_TRACKING_SAFETY_MARGIN"] = True
+    if viewpoint:
+        switches["CARE_VIEWPOINT_GOAL"] = True
     if chain:
         switches["CARE_LOCAL_OBSERVATION_CHAIN"] = True
     environment = {name: str(enabled).lower() for name, enabled in switches.items()}
@@ -73,15 +79,15 @@ def checked_snapshot(source_tree, native, digest):
     return manifest
 
 
-def run(workspace, tag, scene, stage, native, source_tree=None):
+def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None):
     lock_dir = workspace / ".runtime_tmp"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / (tag + ".run.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return run_window(workspace, tag, scene, stage, native, source_tree)
+        return run_window(workspace, tag, scene, stage, native, source_tree, safety_native, tracking_envelope)
 
 
-def run_window(workspace, tag, scene, stage, native, source_tree=None):
+def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None):
     study = workspace / "experiments/unknown_task_lookahead_20261117"
     sys.path[:0] = [str(study / "revisions/terminal_brake_followup"), str(study)]
     from run_empty_scene_control import prepare_control
@@ -100,6 +106,15 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None):
     if round3:
         snapshot = checked_snapshot(source_tree, native, digest)
         changes.update(round3_switches(stage))
+    tracking=stage in ("tracking_margin","viewpoint_target","viewpoint")
+    if tracking:
+        if not safety_native or not tracking_envelope:
+            raise ValueError("E1 requires compiled safety nodes and a calibration record")
+        changes["CARE_TRACKING_ENVELOPE_FILE"]=str(folder/"baseline/fixed/runtime/tracking_envelope.json")
+        if stage=="viewpoint_target":
+            if not os.environ.get("CARE_VIEWPOINT_TARGET_CELL"):
+                raise ValueError("Directed E4 requires a measured frontier cell")
+            changes["CARE_VIEWPOINT_TARGET_CELL"]=os.environ["CARE_VIEWPOINT_TARGET_CELL"]
     receipt = folder / "baseline/runs" / (tag + ".json")
     if receipt.is_file():
         prior = read(receipt)
@@ -128,6 +143,14 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None):
                     raise ValueError(
                         "Existing window used a different planner executable"
                     )
+            if tracking:
+                if digest(Path(changes["CARE_TRACKING_ENVELOPE_FILE"]))!=digest(tracking_envelope):
+                    raise ValueError("Different E1 calibration in existing window")
+                expected=read(safety_native/"build.json")["binaries"]
+                for name,value in expected.items():
+                    pkg="egocentric_arm_planner" if name=="trajectory_execution_manager_node" else "care_confidence_map"
+                    if installed.get("devel/lib/"+pkg+"/"+name)!=value:
+                        raise ValueError("Existing E1 executable differs: "+name)
             return receipt
         raise ValueError(
             "This tag already belongs to a different or unfinished window: " + tag
@@ -187,7 +210,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None):
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
         changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
-        if stage in ("chain_target", "chain"):
+        if tracking:
+            from tracking_deployment import install_tracking
+            changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
+        if stage in ("chain_target", "chain") or tracking:
             recorder = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
             script = runtime / recorder
             original_digest = digest(script)
@@ -257,6 +283,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--source-tree", type=Path)
     parser.add_argument("--native", type=Path)
+    parser.add_argument("--safety-native",type=Path)
+    parser.add_argument("--tracking-envelope",type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:
         parser.error("Use a short alphanumeric ROS run tag.")
@@ -268,6 +296,7 @@ if __name__ == "__main__":
             args.stage,
             args.native,
             args.source_tree,
+            args.safety_native, args.tracking_envelope,
         ),
         flush=True,
     )

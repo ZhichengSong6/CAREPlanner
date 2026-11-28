@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <array>
 #include <care_confidence_map/vbc_primitive_model.hpp>
+#include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/analytic_ground_support.hpp>
 #include <care_confidence_map/gcdf_primitive_anchors.hpp>
 #include <ros/ros.h>
@@ -182,6 +183,14 @@ public:
         nh_.advertise<sensor_msgs::PointCloud2>(pointcloud_topic_, 1, true);
     e3_summary_pub_ =
         nh_.advertise<std_msgs::String>(e3_summary_topic_, 1, true);
+
+    const char* tracking = std::getenv("CARE_TRACKING_SAFETY_MARGIN");
+    if (tracking && std::string(tracking)=="true") {
+      tracking_grid_ = care_confidence_map::TrackingEvidenceGrid::make(
+          nx_,ny_,nz_,{{x_min_,y_min_,z_min_}},resolution_);
+      tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,1);
+      tracking_timer_=nh_.createTimer(ros::Duration(.02),&ConfidenceMapNode::publishTrackingGrid,this);
+    }
 
     if (observation_mode_ == "tof_ray")
     {
@@ -3070,6 +3079,32 @@ private:
     return ready_count > 0;
   }
 
+  void publishTrackingGrid(const ros::TimerEvent&) {
+    if (!tracking_pub_.getNumSubscribers()) return;
+    std::lock_guard<std::mutex> lock(map_query_mutex_);
+    const ros::Time now=ros::Time::now();
+    observeSnapshotClock(now);
+    if (now.isZero() || snapshot_clock_fault_ || snapshot_evidence_fault_ ||
+        observation_mode_!="tof_ray" || !(temporal_decay_time_>0.)) return;
+    tracking_grid_.header.stamp=now;
+    tracking_grid_.header.frame_id=map_frame_;
+    // Same native prior, hit veto and sensor-decay law as query_snapshot.
+    // Require the cell to stay above 0.5 through the maximum reader age.
+    const double last_free_age=temporal_decay_time_*std::log(2.)-care_confidence_map::tracking_grid_max_age_s;
+    size_t i=0;
+    for (int x=0;x<nx_;++x) for(int y=0;y<ny_;++y) {
+      auto* state=&tracking_grid_.data[care_confidence_map::TrackingEvidenceGrid::offset(tracking_grid_,x,y,0)];
+      for(int z=0;z<nz_;++z,++i) {
+        const auto& cell=grid_points_[i];
+        const double seen=effectiveLastSeen(cell), age=now.toSec()-seen;
+        const bool free=(current_body_prior_active_ && cell.bootstrap_confidence>.5f) ||
+            cell.test_known_free_confidence>.5f || (seen>=0. && age>=0. && age<last_free_age);
+        state[z]=effectiveOccupancy(cell)>.5f ? 2 : free ? 1 : 0;
+      }
+    }
+    tracking_pub_.publish(tracking_grid_);
+  }
+
   void updateTimerCallback(const ros::TimerEvent&)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
@@ -3200,6 +3235,9 @@ private:
   ros::NodeHandle query_nh_;
   ros::CallbackQueue query_queue_;
   std::unique_ptr<ros::AsyncSpinner> query_spinner_;
+  ros::Timer tracking_timer_;
+  ros::Publisher tracking_pub_;
+  sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
 
   tf2_ros::Buffer tf_buffer_;

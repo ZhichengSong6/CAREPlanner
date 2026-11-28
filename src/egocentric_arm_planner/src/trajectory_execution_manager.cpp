@@ -1,5 +1,7 @@
 #include "egocentric_arm_planner/trajectory_execution_manager.hpp"
 #include <care_confidence_map/trajectory_motion.hpp>
+#include <care_confidence_map/tracking_safety.hpp>
+#include <set>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
 
 #include <algorithm>
@@ -57,6 +59,24 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
         return false;
       }
     }
+  }
+  if (care_confidence_map::trackingSafetyEnabled()) {
+    std::string urdf,error;
+    pnh_.param<std::string>("execution/primitive_urdf_file",urdf,"");
+    try {
+      stop_margins_=care_confidence_map::loadTrackingMargins(urdf);
+      if (!stop_geometry_.load(urdf,{"base_link"},&error) ||
+          !stop_fk_.initializeKinematics(urdf,"base_link",&error) ||
+          stop_fk_.activeJointNames()!=joint_names_) throw std::runtime_error("stop FK: "+error);
+      stop_acceleration_.resize(dof);
+      for (int j=0;j<dof;++j) {
+        if (!pnh_.getParam("mpc/joint_acceleration_limits/"+joint_names_[j],stop_acceleration_[j]) ||
+            !std::isfinite(stop_acceleration_[j]) || stop_acceleration_[j]<=0.)
+          throw std::runtime_error("stop acceleration unavailable for "+joint_names_[j]);
+      }
+    } catch(const std::exception& e) { ROS_ERROR_STREAM("[tracking_safety] "<<e.what());return false; }
+    tracking_grid_sub_=nh_.subscribe(care_confidence_map::tracking_grid_topic,1,
+        &TrajectoryExecutionManager::trackingGridCallback,this,ros::TransportHints().tcpNoDelay());
   }
   q_measured_ = Eigen::VectorXd::Zero(dof);
   dq_measured_ = Eigen::VectorXd::Zero(dof);
@@ -334,6 +354,65 @@ void TrajectoryExecutionManager::vbcSafetyHoldCallback(
   }
 }
 
+void TrajectoryExecutionManager::trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  tracking_grid_=msg;
+}
+
+// Called with the same lock as trajectory replacement, before this control tick
+// can issue a velocity. Each interval ends at a change of braking acceleration.
+std::string TrajectoryExecutionManager::stopSweepReason(const ros::Time& now,double age) {
+  using namespace care_confidence_map;
+  if (!(age>=0. && age<=.05) || !q_measured_.allFinite() || !dq_measured_.allFinite())
+    return "measured_state_unavailable";
+  if (!tracking_grid_ || !TrackingEvidenceGrid::valid(*tracking_grid_) ||
+      tracking_grid_->header.frame_id!="base_link" || tracking_grid_->header.stamp.isZero())
+    return "map_unavailable";
+  const auto& cloud=*tracking_grid_;
+  const double map_age=(now-cloud.header.stamp).toSec();
+  if (!(map_age>=0. && map_age<=tracking_grid_max_age_s)) return "map_stale";
+  std::array<double,4> meta;
+  std::memcpy(meta.data(),cloud.data.data(),sizeof(meta));
+  const Eigen::Vector3d origin(meta[0],meta[1],meta[2]);
+  if (!origin.allFinite() || !std::isfinite(meta[3]) || meta[3]<=0.) return "map_geometry_invalid";
+  const VbcGrid grid{origin,origin+meta[3]*Eigen::Vector3d(cloud.height-1,cloud.width-1,cloud.fields[4].count-1),meta[3]};
+  const double reaction=age+1./execution_rate_;
+  std::set<double> knots{0.,reaction};
+  for(int j=0;j<dq_measured_.size();++j)
+    knots.insert(reaction+std::abs(dq_measured_[j])/stop_acceleration_[j]);
+  std::vector<double> times(knots.begin(),knots.end());
+  std::vector<Eigen::VectorXd> q,curvature;
+  std::vector<int> indices;
+  for(size_t k=0;k<times.size();++k) {
+    q.push_back(stoppingPose(q_measured_,dq_measured_,stop_acceleration_,reaction,times[k]));
+    if(k) curvature.push_back(stoppingPose(q_measured_,dq_measured_,stop_acceleration_,
+        reaction,.5*(times[k-1]+times[k]))-.5*(q[k-1]+q[k]));
+    indices.push_back(k);
+  }
+  std::vector<VbcPrimitiveFrame> frames;
+  std::vector<double> frame_times;
+  std::vector<int> frame_indices;
+  std::string error;
+  if (!stop_geometry_.computeContinuousTrajectory(stop_fk_,q,indices,times,&frames,
+      &frame_indices,&frame_times,&error,true,curvature)) return "stop_fk_unavailable";
+  for(size_t k=0;k<frames.size();++k) {
+    const bool clear=visitTrackingTube(frames[k],grid,stop_margins_,0.,
+      [&](int x,int y,int z,const Eigen::Vector3d& point,const VbcPrimitive& p,double d,double margin) {
+        const auto state=TrackingEvidenceGrid::state(cloud,x,y,z);
+        if(state==1) return true;
+        std::ostringstream cause;
+        cause << (state==2 ? "occupied" : "unknown") << " link=" << p.link_name
+              << " center=" << point.transpose() << " distance_lower_m=" << d
+              << " tracking_margin_m=" << margin << " stop_t_s=" << frame_times[k]
+              << " reaction_s=" << reaction << " measured_stamp_ns=" << latest_joint_state_.header.stamp.toNSec()
+              << " map_stamp_ns=" << cloud.header.stamp.toNSec();
+        error=cause.str();return false;
+      });
+    if(!clear) return error;
+  }
+  return {};
+}
+
 void TrajectoryExecutionManager::executionVbcStopCallback(
     const std_msgs::StringConstPtr& msg) {
   if (!msg) return;
@@ -535,6 +614,19 @@ void TrajectoryExecutionManager::executionTimerCallback(
       if (!latest_joint_state_.header.stamp.isZero()) {
         measured_age_s =
             (now - latest_joint_state_.header.stamp).toSec();
+      }
+    }
+    if (!stop_margins_.empty() && has_active_trajectory_ && active_execution_stamp_ns_ &&
+        !stop_state_.token && !external_safety_hold) {
+      std::string reason;
+      try { reason=stopSweepReason(now,measured_age_s); }
+      catch(const std::exception& e) { reason=std::string("invalid_stop_sweep ")+e.what(); }
+      if(!reason.empty()) {
+        execution_vbc_stop_stamp_ns_=active_execution_stamp_ns_;
+        external_safety_hold_start_time_=now;
+        external_safety_hold_start=now; external_safety_hold=true; vbc_safety_hold=true;
+        ROS_ERROR_STREAM("[TRACKING_STOP_SWEEP] stamp_ns="<<now.toNSec()
+            <<" execution_stamp_ns="<<active_execution_stamp_ns_<<" reason="<<reason);
       }
     }
     // A genuine execution safety stop retires its reference; it is not a

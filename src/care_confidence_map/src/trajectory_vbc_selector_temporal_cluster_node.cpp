@@ -1,3 +1,4 @@
+#include <care_confidence_map/tracking_safety.hpp>
 #include <fstream>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
@@ -131,6 +132,14 @@ public:
           "[trajectory_vbc_temporal] Failed to initialize evaluator: "
           << error_msg);
       return false;
+    }
+    if (care_confidence_map::trackingSafetyEnabled()) {
+      try {
+        if (geometry_backend_ != "primitive") throw std::runtime_error("E1 requires primitive geometry");
+        tracking_margins_ = care_confidence_map::loadTrackingMargins(primitive_urdf_file_);
+      } catch (const std::exception& e) {
+        ROS_ERROR_STREAM("[tracking_safety] " << e.what()); return false;
+      }
     }
     if(whole_voxel_support_) {
       const char* file=std::getenv("CARE_ANALYTIC_GROUND_FILE");
@@ -1595,10 +1604,39 @@ private:
     return false;
   }
 
+  void appendTrackingTube(const std::vector<care_confidence_map::VbcPrimitiveFrame>& frames,
+        const std::vector<int>& indices, const std::vector<double>& times,
+        std::vector<SweepVoxel>& swept, std::set<CandidateKey>& strict_points) const {
+    if (tracking_margins_.empty()) return;
+    const care_confidence_map::VbcGrid grid{{map_x_min_,map_y_min_,map_z_min_},
+        {map_x_max_,map_y_max_,map_z_max_},map_resolution_};
+    std::set<CandidateKey> covered;
+    for (const auto& voxel : swept) covered.insert(candidateKey(voxel.point_base));
+    for (size_t k=0;k<frames.size();++k) {
+      care_confidence_map::visitTrackingTube(frames[k],grid,tracking_margins_,swept_volume_margin_m_,
+        [&](int,int,int,const Eigen::Vector3d& point,const care_confidence_map::VbcPrimitive& solid,
+            double distance,double) {
+          auto key=candidateKey(point);
+          strict_points.insert(key);
+          if (covered.insert(key).second) {
+            SweepVoxel v;
+            v.point_base=point; v.link_name=solid.link_name; v.source_type=solid.sourceType();
+            v.source_collision_index=solid.collision_index; v.source_collision_name=solid.collision_name;
+            v.sample_center_base=solid.center; v.primitive_signed_distance_m=distance;
+            v.sweep_original_timestep=indices.at(k); v.sweep_time_s=times.at(k);
+            v.sweep_eval_timestep=std::max(0,frames[k].original_eval_timestep);
+            swept.push_back(std::move(v));
+          }
+          return true;
+        });
+    }
+  }
+
   bool appendBrakeResponse(
       const trajectory_msgs::JointTrajectory& trajectory, const std::vector<int>& mapping,
       const std::vector<int>& indices, const std::vector<double>& times,
-      std::vector<SweepVoxel>& swept, std::set<CandidateKey>& response_points)
+      std::vector<SweepVoxel>& swept, std::set<CandidateKey>& response_points,
+      std::set<CandidateKey>* tracking_points=nullptr)
   {
     sensor_msgs::JointStateConstPtr measured, command;
     {
@@ -1649,6 +1687,7 @@ private:
               &frames, &frame_indices, &frame_times, &error, true)) return false;
       auto extra = care_confidence_map::buildPrimitiveSweptVoxels<SweepVoxel>(
           frames, frame_indices, frame_times, grid, swept_volume_margin_m_, voxelSupportRadius());
+      if (tracking_points) appendTrackingTube(frames, frame_indices, frame_times, extra, *tracking_points);
       for (auto& voxel : extra) {
         const auto key = candidateKey(voxel.point_base);
         // Retain response points also found in the nominal broad phase. Its
@@ -2305,6 +2344,7 @@ private:
     }
     const ros::WallTime swept_begin = ros::WallTime::now();
     std::vector<SweepVoxel> swept_voxels;
+    std::set<CandidateKey> tracking_points;
     try
     {
       if (geometry_backend_ == "primitive")
@@ -2314,6 +2354,7 @@ private:
              map_resolution_}, swept_volume_margin_m_,voxelSupportRadius());
       else
         swept_voxels = buildSweptVolumeVoxels(sample_result, original_indices, eval_times_s);
+      appendTrackingTube(primitive_frames, sweep_indices, sweep_times, swept_voxels, tracking_points);
     }
     catch (const std::exception& e)
     {
@@ -2324,7 +2365,7 @@ private:
     std::set<CandidateKey> response_points;
     if (brake_response_ && trajectory_source == "predicted" &&
         !appendBrakeResponse(traj, curve_mapping, original_indices, eval_times_s,
-                             swept_voxels, response_points)) {
+                             swept_voxels, response_points, &tracking_points)) {
       ROS_WARN_THROTTLE(1., "Candidate VBC waiting for a fresh brake-response state");
       return;
     }
@@ -2407,15 +2448,16 @@ private:
           confidence_srv.response.confidence[i]);
       const double current_visibility = static_cast<double>(
           confidence_srv.response.current_visibility[i]);
-      if (!inside) continue;
       const SweepVoxel& voxel = swept_voxels[i];
       const CandidateKey key = candidateKey(voxel.point_base);
-      const bool response = response_points.count(key) != 0;
+      const bool tracking_point = tracking_points.count(key) != 0;
+      if (!inside && !tracking_point) continue;
+      const bool response = tracking_point || response_points.count(key) != 0;
       if (response && confidence_srv.response.evidence_occupancy.size() != swept_voxels.size()) {
         ROS_ERROR_THROTTLE(1., "Candidate VBC missing brake-response occupancy evidence");
         return;
       }
-      if (response ? confidence > frontier_confidence_threshold_ &&
+      if (response ? inside && confidence > frontier_confidence_threshold_ &&
                          confidence_srv.response.evidence_occupancy[i] <= .5
                    : confidence > frontier_confidence_threshold_ || current_visibility > .5) {
         shell_recovery_.observedFree(swept_voxels[i].point_base); continue;
@@ -2456,7 +2498,7 @@ private:
         refinement_status = "continuous_exclusion_budget_exhausted";
       if(shell_eligible && current_geometric_restore_)
         refinement_status="deferred_for_mandatory_certificate";
-      if (response) refinement_status = "brake_response_sweep";
+      if (response) refinement_status = tracking_point ? "tracking_safety_envelope" : "brake_response_sweep";
       auto it = candidate_map.find(key);
       if (it == candidate_map.end())
       {
@@ -2954,6 +2996,7 @@ private:
   bool whole_voxel_support_=false;
   care_confidence_map::AnalyticGroundSupport analytic_support_;
   bool clip_analytic_support_=false;
+  care_confidence_map::TrackingMargins tracking_margins_;
   double swept_volume_margin_m_ = 0.025;
   bool continuous_motion_bound_enabled_ = true;
   double map_resolution_ = 0.05;
