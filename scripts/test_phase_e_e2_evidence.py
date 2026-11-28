@@ -12,7 +12,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from audit_mount_envelope import replay
-from e2_evidence_replay import Replay
+from e2_evidence_replay import Replay, same_link_center_distances
 
 
 class TestSolid:
@@ -56,6 +56,23 @@ def engine(radius, t, positions):
 
 
 class E2Evidence(unittest.TestCase):
+    def test_nearest_link_solid_can_lie_completely_outside_the_intersected_cube(self):
+        q = TestSolid()
+        q.primitives = [
+            dict(link="moving", type="sphere", geometry=SimpleNamespace(radius=0.012)),
+            dict(link="moving", type="sphere", geometry=SimpleNamespace(radius=0.007)),
+        ]
+        tf = np.repeat(np.eye(4)[None, :3], 2, axis=0)
+        tf[0, :, 3] = [0.033, 0.033, 0.30]
+        tf[1, :, 3] = [0.036, 0.0, 0.30]
+        # Sphere 0 intersects the cube near its corner. Sphere 1 is entirely beyond x=25 mm
+        # yet its nearest surface is only 29 mm from this grid center.
+        rows = [dict(link="moving", center_xyz=[0.0, 0.0, 0.3])]
+        same_link_center_distances(q, tf, rows)
+        self.assertAlmostEqual(
+            rows[0]["minimum_same_link_radius_to_mark_this_center_m"], 0.029
+        )
+
     def test_full_coarse_bootstrap_covers_all_intersections(self):
         e = engine(np.sqrt(3) * 0.025, [11], [0.0])
         s, c, _, initial, _ = e.collect(

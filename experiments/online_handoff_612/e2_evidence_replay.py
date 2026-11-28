@@ -14,7 +14,7 @@ import numpy as np
 
 from audit_mount_envelope import replay
 from audit_volumetric_unknown import URDF, models, pointer, transforms
-from compute_fixed_mount_mask import RobotGeometry
+from compute_fixed_mount_mask import RobotGeometry, distance
 from directional_guards import STUDY
 from e2_window_inputs import historical, read, write
 
@@ -70,6 +70,38 @@ def signature():
         Path(__file__).with_name("e2_evidence_kernel.cpp").read_bytes()
         + Path(__file__).with_name("volumetric_unknown_kernel.cpp").read_bytes()
     ).hexdigest()
+
+
+def same_link_center_distances(geometry, tf, rows):
+    for link in geometry.geometry_by_link:
+        selected = [r for r in rows if r["link"] == link]
+        if not selected:
+            continue
+        centers = np.asarray([r["center_xyz"] for r in selected])
+        margin = np.minimum.reduce(
+            [
+                distance(p, (centers - tf[i, :, 3]) @ tf[i, :, :3])
+                for i, p in enumerate(geometry.primitives)
+                if p["link"] == link
+            ]
+        )
+        for r, value in zip(selected, margin):
+            r["center_signed_distance_m"] = float(value)
+            r["minimum_same_link_radius_to_mark_this_center_m"] = float(max(0.0, value))
+
+
+def refresh_initial(workspace, out, tags):
+    geom = RobotGeometry(workspace / STUDY / "612_round3/replay_runtime" / URDF)
+    for tag in tags:
+        path = out / "initial" / (tag + ".json")
+        raw = read(path)
+        with np.load(out / "inputs" / (tag + ".npz")) as archive:
+            tf = transforms(geom, archive["q0"][None])[0]
+        same_link_center_distances(geom, tf, raw["cells"])
+        raw["distance_scope"] = (
+            "minimum signed distance to any collision primitive on the same moving link"
+        )
+        write(path, raw)
 
 
 class Replay:
@@ -247,6 +279,9 @@ class Replay:
                         possible=bool(cnt or hi > 0),
                     )
                 ret.append(row)
+        # A different primitive on the same link can be nearest to the grid center while
+        # disjoint from this closed cube. The overlap broad phase cannot price the radius.
+        same_link_center_distances(self.g, self.past_tf[0], ret)
         return ret
 
 
@@ -338,6 +373,7 @@ def run_window(workspace, out, tag):
         dict(
             tag=tag,
             fields="one row per moving link and exact closed coarse cube intersection at q0. Center radius threshold applies to that link alone.",
+            distance_scope="minimum signed distance to any collision primitive on the same moving link",
             cells=starting,
         ),
     )
@@ -417,9 +453,21 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tags", nargs="+")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument(
+        "--refresh-initial-distances",
+        action="store_true",
+        help="Update existing startup distance files without rerunning the trajectory queries",
+    )
     args = parser.parse_args()
     root = args.workspace.resolve()
     out = args.output.resolve() if args.output else root / STUDY / "612_round5/e2"
+    if args.refresh_initial_distances:
+        refresh_initial(
+            root,
+            out,
+            args.tags or sorted(f.stem for f in (out / "initial").glob("*.json")),
+        )
+        raise SystemExit(0)
     tags = args.tags or historical(root)
     digest = signature()
     jobs = []

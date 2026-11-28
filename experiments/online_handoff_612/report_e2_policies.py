@@ -424,7 +424,7 @@ def process(root, out, tag, e0_dir):
         accepted_raw_packets=len(d["packets"]),
         all_verified_physical_packets=body["exact_source_packets"],
         source_provenance_evidence=body["packet_provenance_source"],
-        cells_with_nearer_nonintersecting_primitive_on_same_link=center_changes,
+        center_distance_fields_corrected_by_independent_report_check=center_changes,
         verified_task_packets=meta["source"]["source_verified_task_packets"],
         full_free_cells=meta["source"]["finite_first_free_cells"],
         known_occupied_cells=meta["source"]["hit_cells"],
