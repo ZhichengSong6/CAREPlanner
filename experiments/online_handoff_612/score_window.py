@@ -58,6 +58,7 @@ def extract(workspace, tag, folder, scratch, frozen_log=None):
                     and " started reason=" in msg
                     or "smooth look-ahead replan requested execution_stamp_ns=" in msg
                     or "accepted committed trajectory seq=" in msg
+                    or msg.startswith("[SMOOTH_BUSY]")
                 ):
                     out.write(t + " " + msg + "\n")
                 if msg.startswith(
@@ -82,6 +83,8 @@ def extract(workspace, tag, folder, scratch, frozen_log=None):
                     )
                 ):
                     extras.append([float(t), msg])
+                    if msg.startswith("[SMOOTH_BUSY]"):
+                        out.write(line + "\n")
                 else:
                     out.write(line + "\n")
     return sorted(set((t, msg) for t, msg in extras))
@@ -124,14 +127,22 @@ def score(
     grants = {}
     first = []
     seeds = []
-    dedicated=info["actual_environment"].get("CARE_REPLACEMENT_DEDICATED_TICK")=="true"
-    first_event="grant_first_processed" if dedicated else "reservation_first_processed"
+    dedicated = (
+        info["actual_environment"].get("CARE_REPLACEMENT_DEDICATED_TICK") == "true"
+    )
+    first_event = (
+        "grant_first_processed" if dedicated else "reservation_first_processed"
+    )
     for x in out["replacement_events"]:
         i = x["request_id"]
         if x["event"] == "grant_received":
             grants[i] = x["wall_s"]
         if i in grants and x["event"] == first_event:
-            first.append(json.loads(x["evidence"])["processing_delay_wall_s"] if dedicated else x["wall_s"]-grants[i])
+            first.append(
+                json.loads(x["evidence"])["processing_delay_wall_s"]
+                if dedicated
+                else x["wall_s"] - grants[i]
+            )
         if i in grants and x["event"] == "generation_stable_seed_ready":
             seeds.append(x["wall_s"] - grants[i])
     waits = []
@@ -498,7 +509,9 @@ def score(
     )
     if os.environ.get("CARE_OFFLINE_RELATIVE_GUARDS") == "true":
         from guardrails import apply, read
+        from replacement_timing import measure, set_grant_metrics
 
+        set_grant_metrics(metrics, measure(workspace, folder, tag, dedicated))
         audit_dir = Path(os.environ["CARE_OFFLINE_MOUNT_AUDITS"])
         reference = read(Path(os.environ["CARE_OFFLINE_GUARD_POOL"]))
         apply(

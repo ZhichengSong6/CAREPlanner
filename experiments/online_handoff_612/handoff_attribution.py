@@ -6,7 +6,8 @@ import json
 import math
 from zipfile import ZipFile
 import numpy as np
-from handoff_data import REGULAR_HOLD, number, parse_ns, rows
+from handoff_data import number, parse_ns, rows
+from audit_original_window_time import REGULAR_HOLD
 
 LABELS = ("A", "B", "C", "D", "E", "U")
 
@@ -87,7 +88,13 @@ def dd(d, n):
     def target(pl):
         if not pl:
             return "unknown"
-        return pl["cand"]["result"] if pl["cand"] else "no_raw_candidate"
+        if pl["cand"]:
+            return pl["cand"]["result"]
+        return (
+            "raw_without_admission_record"
+            if pl["raw"] is not None
+            else "no_raw_candidate"
+        )
 
     def it(x):
         return int(bool(x))
@@ -539,6 +546,8 @@ def dd(d, n):
                 )
             elif waiting and r and r["kind"] == "accepted" and not r["nextin"]:
                 detail = "end_of_window_after_request"
+            elif outstanding and r["kind"] == "no_counter_receipt":
+                detail = "tracker_requested_without_counter_receipt"
             elif mode == "active_trajectory" and fresh:
                 detail = "active_reference_above_threshold"
             elif mode == "active_trajectory":
@@ -713,6 +722,12 @@ def dd(d, n):
         "all": len(rs),
         "accepted": len(ac),
         "busy": len(bz),
+        "without_counter_receipt": sum(
+            r["disposition"] == "no_counter_receipt" for r in rs
+        ),
+        "ambiguous_counter_receipt": sum(
+            r["disposition"] == "ambiguous_counter_receipt" for r in rs
+        ),
         "own_launch": sum(r["own_plan"] is not None for r in ac),
         "own_result": cnt([r for r in ac if r["own_plan"] is not None], "own_result"),
         "own_committed_in_window": len(same),

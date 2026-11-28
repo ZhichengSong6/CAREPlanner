@@ -30,6 +30,7 @@ SCENE_ZH = {"clutter": "障碍", "empty": "空场"}
 def metrics(r):
     m = r["metrics"]
     g = r["guards"]
+    timing_enabled = bool(r.get("timing_log") or r.get("signed_segments"))
     body = g["body"]
     retry = m["M7_wait_s"]
     own = m["M8_own_commit_s"]
@@ -64,12 +65,12 @@ def metrics(r):
         "M10 已排队请求的阻塞，s": sum(
             v for k, v in m["M10_block_seconds"].items() if k.startswith("1 ")
         )
-        if r["tag"].startswith("c612t")
+        if timing_enabled
         else None,
         "M10 请求被门控拒绝后持续阻塞，s": sum(
             v for k, v in m["M10_block_seconds"].items() if k.startswith("0 ")
         )
-        if r["tag"].startswith("c612t")
+        if timing_enabled
         else None,
         "M11 最终位置误差，cm": 100 * m["M11_final_position_m"],
         "M11 最终姿态误差，rad": m["M11_final_orientation_rad"],
@@ -95,13 +96,13 @@ def metrics(r):
         "已配对 ToF 包": g["matched_task_tof_packets"],
         "窗口内 ToF 包": g["task_tof_packets"],
         "P0 边界四项逐段核对通过": g["verified_signed_segments"]
-        if r["tag"].startswith("c612t")
+        if timing_enabled
         else None,
         "P0 已在计算时收到忙请求": g["busy_disposition"].get("running", 0)
-        if r["tag"].startswith("c612t")
+        if timing_enabled
         else None,
         "P0 已在排队时收到忙请求": g["busy_disposition"].get("queued", 0)
-        if r["tag"].startswith("c612t")
+        if timing_enabled
         else None,
     }
 

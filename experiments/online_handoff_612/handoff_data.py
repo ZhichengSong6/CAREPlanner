@@ -15,11 +15,6 @@ sys.path.insert(
         / "experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup"
     ),
 )
-from audit_original_window_time import (
-    clock_anchors,
-    joint_samples,
-    REGULAR_HOLD as REGULAR_HOLD,
-)
 
 C = collections.Counter
 
@@ -59,11 +54,67 @@ def number(r, k, default=None):
         return default
 
 
+def match_raw_headers(publications, headers):
+    """Match ordered single-publisher streams, rejecting loss, reordering and ambiguous neighbors."""
+    stamps = sorted(headers)
+    times = [t for t, _ in publications]
+    raw_times = [st * 1e-9 for st in stamps]
+    if len(times) != len(stamps) or any(t >= u for t, u in zip(times, times[1:])):
+        raise ValueError(
+            "Raw headers and planner publication receipts do not form ordered pairs"
+        )
+    for i, (receipt, stamp) in enumerate(zip(times, raw_times)):
+        delta = abs(receipt - stamp)
+        for neighbor in (i - 1, i + 1):
+            if 0 <= neighbor < len(times) and (
+                abs(receipt - raw_times[neighbor]) <= delta
+                or abs(times[neighbor] - stamp) <= delta
+            ):
+                raise ValueError(
+                    "Ambiguous raw header for planner publication %s"
+                    % (publications[i],)
+                )
+    return [(plan, st) for (_, plan), st in zip(publications, stamps)]
+
+
+def finish_request_counters(requests, counted, last_snapshot, window_end):
+    """Keep in-window requests with no subsequent counter, without inferring a disposition."""
+    if set(requests) != set(range(1, len(requests) + 1)) or counted > len(requests):
+        raise ValueError("Tracker request counts are incomplete")
+    for i in range(counted + 1, len(requests) + 1):
+        request = requests[i]
+        if request["t"] < last_snapshot:
+            raise ValueError(
+                "Missing planner disposition before the final counter receipt"
+            )
+        if request["t"] > window_end:
+            del requests[i]
+        else:
+            request.update(
+                kind="no_counter_receipt", seen=None, seenplan=None, seenevent=None
+            )
+
+
+def counter_dispositions(headers, new_accepted, new_busy, busy_execution_stamps):
+    if len(headers) != new_accepted + new_busy or min(new_accepted, new_busy) < 0:
+        raise ValueError("Invalid request counter transition")
+    if not new_busy or not new_accepted:
+        return ["busy" if new_busy else "accepted"] * len(headers)
+    choices = [
+        "busy" if header in busy_execution_stamps else "accepted" for header in headers
+    ]
+    if choices.count("busy") != new_busy:
+        return ["ambiguous_counter_receipt"] * len(headers)
+    return choices
+
+
 def rd(p):
     return json.loads(p.read_text())
 
 
 def load(name):
+    from audit_original_window_time import clock_anchors, joint_samples
+
     p = TMP / name
     info = rd(p / "input.json")
     stat = rd(p / "goal_stop_status.json")
@@ -126,6 +177,10 @@ def load(name):
     raw = paths(p, "raw_candidate_trajectory")
     commitdata = paths(p, "committed_trajectory")
     log = (p / "ros_filtered.log").read_text()
+    busy_stamps = {
+        int(m[1])
+        for m in re.finditer(r"\[SMOOTH_BUSY\][^\n]*? execution_stamp_ns=(\d+)", log)
+    }
     startp = re.compile(
         r"^([.\d]+) \[LocalSparseSCPPlanner\] plan (\d+) started reason=(\w+) repair=(\d) probe=(\d)",
         re.M,
@@ -205,14 +260,17 @@ def load(name):
             int(d["smooth_handoff_replan_suppressed_busy_count"]),
         )
         dif = [c - old for c, old in zip(cs, counters)]
-        assert min(dif) >= 0 and not all(dif)
-        for kk, ds in zip(("accepted", "busy"), dif):
-            for _ in range(ds):
-                ordinal += 1
-                r = req[ordinal]
-                r.update(kind=kk, seen=t, seenplan=ii, seenevent=ev)
-                if kk == "accepted":
-                    ok_order.append(ordinal)
+        ids = range(ordinal + 1, ordinal + sum(dif) + 1)
+        dispositions = counter_dispositions(
+            [req[i]["st"] for i in ids], *dif, busy_stamps
+        )
+        for i, kind in zip(ids, dispositions):
+            req[i].update(kind=kind, seen=t, seenplan=ii, seenevent=ev)
+            if kind == "accepted":
+                ok_order.append(i)
+        if "ambiguous_counter_receipt" in dispositions:
+            ok_order.extend([None] * dif[0])
+        ordinal += sum(dif)
         counters = cs
         if ii not in plans:
             continue
@@ -224,20 +282,15 @@ def load(name):
             # A plan can be invalidated between its start log and its summary. The native
             # sequence and the identical ROS tick still identify its first work snapshot.
             pl.update(ok=cs[0], start_rec=t, counter_source="same_plan_same_tick")
-        if ev == "candidate_published":
+        if ev in (
+            "candidate_published",
+            "geometric_restore_candidate_published",
+            "fixed_start_recovery_candidate_published",
+        ):
             pubs.append((t, ii))
             pl["native_ms"] = number(d, "total_plan_ms")
-    for i in sorted(list(req)):
-        if i > ordinal and req[i]["t"] > end and req[i]["t"] >= local[-1][0]:
-            del req[
-                i
-            ]  # Tracker kept publishing after the recorder's final planner counter.
-    assert ordinal == len(req)
-    rawsorted = sorted(raw)
-    assert len(pubs) == len(rawsorted)
-    for (t, ii), st in zip(pubs, rawsorted):
-        assert sum(abs(k * 1e-9 - t) <= 0.040001 for k in rawsorted) == 1
-        assert sum(abs(k - st * 1e-9) <= 0.040001 for k, _ in pubs) == 1
+    finish_request_counters(req, ordinal, local[-1][0], end)
+    for ii, st in match_raw_headers(pubs, raw):
         plans[ii].update(raw=st, finish=st * 1e-9, finish_kind="raw_header")
     ordered = sorted(plans.values(), key=lambda a: a["start"])
     for idx, pl in enumerate(ordered):
@@ -252,9 +305,10 @@ def load(name):
         if pl["reason"].startswith("smooth_handoff_"):
             if not pl.get("ok"):
                 continue
-            r = req[ok_order[pl["ok"] - 1]]
+            r = req.get(ok_order[pl["ok"] - 1])
             if (
-                r["kind"] != "accepted"
+                r is None
+                or r["kind"] != "accepted"
                 or r["own"] is not None
                 or r["t"] > pl["start"] + 0.023
             ):
@@ -310,11 +364,16 @@ def load(name):
             assert candidate_by_raw[rawst] is c
         candidate_by_raw[rawst] = c
     assert set(vouts) <= set(candidate_by_tx)
-    assert set(candidate_by_raw) == set(raw)
+    if not set(candidate_by_raw) <= set(raw):
+        raise ValueError("Admission receipt references a missing raw candidate")
     for pl in ordered:
         if pl["raw"] is None:
             continue
-        c = candidate_by_raw[pl["raw"]]
+        c = candidate_by_raw.get(pl["raw"])
+        if c is None:
+            # The raw publisher can produce a candidate that never enters the
+            # admission transfer. Keep the actual header and omit any verdict.
+            continue
         pl["cand"] = c
         c["plan"] = pl["id"]
         if c["result"] == "no_terminal" and any(
