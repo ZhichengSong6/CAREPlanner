@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
@@ -55,6 +57,19 @@ class RoundThreeWindowTest(unittest.TestCase):
             binary.write_bytes(b"different")
             with self.assertRaisesRegex(ValueError, "executable"):
                 checked_snapshot(folder, binary, digest)
+
+    def test_shutdown_cannot_truncate_the_duration_of_a_signed_trajectory(self):
+        with patch.dict(os.environ, CARE_612_ANALYSIS_TMP=tempfile.gettempdir()):
+            from handoff_data import tracker_duration
+
+        receipt = dict(seq=116, dur=0.4)
+        partial = "0[joint_velocity_rate_limiter-2] killing on exit"
+        self.assertEqual(tracker_duration("0.4 s points=8", 0, 116, None), 0.4)
+        self.assertEqual(tracker_duration(partial, 0, 116, receipt), 0.4)
+        self.assertIsNone(tracker_duration(partial, 0, 117, receipt))
+        self.assertIsNone(tracker_duration(partial, 0, 116, None))
+        with self.assertRaises(ValueError):
+            tracker_duration("0.2 s points=8", 0, 116, receipt)
 
     def test_exhaustion_at_same_raw_matches_key_and_is_window_censored(self):
         start = dict(

@@ -54,6 +54,17 @@ def number(r, k, default=None):
         return default
 
 
+def tracker_duration(line, start, seq, previous):
+    """A shutdown line can interrupt stdout in the middle of a decimal."""
+    value = re.match(r"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+s\b", line[start:])
+    if value:
+        seconds = float(value[1])
+        if previous and (previous["seq"] != seq or previous["dur"] != seconds):
+            raise ValueError("Tracker receipts disagree on the same signed execution")
+        return seconds
+    return previous["dur"] if previous and previous["seq"] == seq else None
+
+
 def match_raw_headers(publications, headers):
     """Match ordered single-publisher streams, rejecting loss, reordering and ambiguous neighbors."""
     stamps = sorted(headers)
@@ -205,7 +216,7 @@ def load(name):
         r"smooth look-ahead replan requested execution_stamp_ns=(\d+) phase_s=([\d.]+) remaining_s=([\d.]+) count=(\d+)"
     )
     accp = re.compile(
-        r"accepted committed trajectory seq=(\d+) execution_stamp_ns=(\d+) duration=([\d.]+)"
+        r"accepted committed trajectory seq=(\d+) execution_stamp_ns=(\d+) duration="
     )
     dual = re.compile(r"\[([\d.]+),\s*([\d.]+)\]:")
     req = {}
@@ -245,8 +256,10 @@ def load(name):
                 incquality=None,
             )
         if aa:
-            seq, st, tot = aa.groups()
-            acc[int(st)] = dict(seq=int(seq), t=rt, w=w, dur=float(tot))
+            seq, st = map(int, aa.groups())
+            duration = tracker_duration(line, aa.end(), seq, acc.get(st))
+            if duration is not None:
+                acc[st] = dict(seq=seq, t=rt, w=w, dur=duration)
     local = list(rows(p, "local_planner_summary"))
     counters = (0, 0)
     ordinal = 0
