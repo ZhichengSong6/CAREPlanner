@@ -485,9 +485,20 @@ def native_decisions(archive, window):
     return receipt, reservations
 
 
+def eligible_window(receipt):
+    result = receipt.get("result", {})
+    return (
+        receipt.get("status") == "COMPLETE"
+        and result.get("benchmark_window", {}).get("valid") is True
+        and bool(result.get("archive_sha256"))
+    )
+
+
 def score(trial):
     tag = trial.name
     rec = json.loads((trial / "baseline/runs" / (tag + ".json")).read_text())
+    if not eligible_window(rec):
+        raise ValueError(f"{tag} has no completed, armed benchmark window")
     win = rec["result"]["benchmark_window"]
     runtime = trial / "baseline/fixed/runtime"
     with (
@@ -923,10 +934,10 @@ if __name__ == "__main__":
     for trial in args.trials:
         trial = trial.resolve()
         receipt = trial / "baseline/runs" / (trial.name + ".json")
-        if not receipt.is_file() or not json.loads(receipt.read_text()).get(
-            "result", {}
-        ).get("archive_sha256"):
-            print(trial.name, "window incomplete")
+        if not receipt.is_file() or not eligible_window(
+            json.loads(receipt.read_text())
+        ):
+            print(trial.name, "no completed armed window")
             continue
         result = score(trial)
         windows.append(result)

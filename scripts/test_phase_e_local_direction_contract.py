@@ -25,6 +25,7 @@ sys.path.insert(
 from score_replacement_evidence import (
     active_tenure,
     eligible_commits,
+    eligible_window,
     final_class,
     grid_index,
     measured_motion,
@@ -140,6 +141,17 @@ def apply(kind, result, geom):
 
 
 class LocalDirectionTests(unittest.TestCase):
+    def test_unarmed_trial_with_a_saved_archive_is_excluded(self):
+        receipt = dict(
+            status="COMPLETE",
+            result=dict(archive_sha256="abc", benchmark_window={"valid": False}),
+        )
+        self.assertFalse(eligible_window(receipt))
+        receipt["result"]["benchmark_window"]["valid"] = True
+        self.assertTrue(eligible_window(receipt))
+        receipt["status"] = "RUNNING"
+        self.assertFalse(eligible_window(receipt))
+
     def test_exclusive_outcomes_preserve_observation_censoring_and_live_geometry(self):
         base = dict(
             native_disposition="granted",
