@@ -1,6 +1,7 @@
 """Optional in-process measurements for the ROS grant subscriber and dedicated timer."""
 
 import json
+import sys
 import threading
 import time
 
@@ -49,20 +50,44 @@ def phases(row, end):
 
 
 class MeasuredLock:
-    def __init__(self, lock, clock):
+    def __init__(self, lock, clock, name):
         self.inner = lock
         self.clock = clock
+        self.name = name
+        self.owner = None
+        self.depth = 0
 
     def acquire(self, *args, **kwargs):
         row = getattr(self.clock.active, "row", None)
-        if row is None:
+        if row is None and not self.clock.snapshot_io:
             return self.inner.acquire(*args, **kwargs)
+        current = threading.get_ident()
+        owner = self.owner
+        holder = []
+        if row is not None and owner is not None and owner != current:
+            frame = sys._current_frames().get(owner)
+            while frame:
+                holder.append(frame.f_code.co_name)
+                frame = frame.f_back
         start = time.monotonic()
         result = self.inner.acquire(*args, **kwargs)
-        row["waits"].append((start, time.monotonic()))
+        end = time.monotonic()
+        if self.clock.snapshot_io:
+            if result:
+                self.owner = current
+                self.depth += 1
+            if row is not None and (holder or end - start >= .001):
+                row["actual_lock_acquisitions"].append(dict(
+                    lock=self.name, holder=holder[:14], start=start, end=end, acquired=bool(result)))
+        if row is not None:
+            row["waits"].append((start, end))
         return result
 
     def release(self):
+        if self.clock.snapshot_io:
+            self.depth -= 1
+            if not self.depth:
+                self.owner = None
         return self.inner.release()
 
     def __enter__(self):
@@ -94,10 +119,11 @@ class GrantPhaseClock:
         self.path = path
         self.rows = {}
         self.active = threading.local()
+        self.snapshot_io = getattr(runtime, "snapshot_io", None)
         self.original_process = runtime.process
         self.original_log = runtime.log
-        runtime.lock = MeasuredLock(runtime.lock, self)
-        runtime.seed_gate.lock = MeasuredLock(runtime.seed_gate.lock, self)
+        runtime.lock = MeasuredLock(runtime.lock, self, "replacement")
+        runtime.seed_gate.lock = MeasuredLock(runtime.seed_gate.lock, self, "seed_gate")
         runtime.process = self.tick
         runtime.log = self.log
 
@@ -120,6 +146,7 @@ class GrantPhaseClock:
                 callback_mono_s=entry,
                 deadline_wall_ns=fields["deadline_wall_ns"],
                 waits=[],
+                actual_lock_acquisitions=[],
             ),
         )
         self.active.row = row
@@ -170,6 +197,13 @@ class GrantPhaseClock:
                     first_mono_s=end,
                     **phases(row, end),
                 )
-                with self.path.open("a") as f:
-                    f.write(json.dumps(summary, separators=(",", ":")) + "\n")
+                if self.snapshot_io:
+                    summary['actual_lock_acquisitions'] = list(row['actual_lock_acquisitions'])
+                    self.snapshot_io.after_unlock(self._write, summary)
+                else:
+                    self._write(summary)
         return self.original_log(event, **fields)
+
+    def _write(self, summary):
+        with self.path.open("a") as f:
+            f.write(json.dumps(summary, separators=(",", ":")) + "\n")

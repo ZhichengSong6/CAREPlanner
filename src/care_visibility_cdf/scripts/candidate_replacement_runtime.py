@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +225,19 @@ class CandidateReplacement:
     def __init__(self, node, now, send, log):
         self.node, self.now, self.send, self.log = node, now, send, log
         self.lock = threading.RLock()
+        self.snapshot_io = None
+        if os.environ.get('CARE_REPLACEMENT_SNAPSHOT_COMPUTE') == 'true':
+            from replacement_snapshot import SnapshotOwnerLock
+            self.snapshot_io = self.lock = SnapshotOwnerLock()
+            self.target_revision = 0
+            self.send = lambda text: self.snapshot_io.send_after_unlock(send, text)
+
+            def record(event, **fields):
+                if getattr(log, 'preserve_event_time', False):
+                    fields['_snapshot_event_time'] = (now(), time.monotonic())
+                self.snapshot_io.after_unlock(log, event, **fields)
+
+            self.log = record
         self.dedicated_tick = bool(getattr(node, '_replacement_dedicated_tick', False))
         self.tick_skip_reason = 'none'
         self.pending = None
@@ -255,19 +268,21 @@ class CandidateReplacement:
         self.qp_owner_lock = None
 
     @contextmanager
-    def publication_access(self, try_only=False):
+    def publication_access(self, try_only=False, include_owner=True):
         """Acquire publication, obligation and then owner before entering legacy helpers.
 
         The original single-loop policy keeps its existing per-operation locking.
         In dedicated mode all three are recursive for the short atomic sections.
         The timer never waits to enter one; an unconsumed grant is retried.
         """
-        if not self.dedicated_tick:
+        if not self.dedicated_tick and not self.snapshot_io:
             yield True
             return
-        locks = ((self.node._schedule_publish_lock, 'publication_lock'),
-                 (self.node._obligation_lock, 'obligation_lock'), (self.lock, 'replacement_lock'))
-        with ExitStack() as held:
+        locks = [(self.node._schedule_publish_lock, 'publication_lock'),
+                 (self.node._obligation_lock, 'obligation_lock')]
+        if include_owner:
+            locks.append((self.lock, 'replacement_lock'))
+        with (self.snapshot_io.batch() if self.snapshot_io else nullcontext()), ExitStack() as held:
             for lock, name in locks:
                 if not lock.acquire(blocking=not try_only):
                     self.tick_skip_reason = name
@@ -451,6 +466,8 @@ class CandidateReplacement:
             previous_q=np.asarray(published['q_vis']).copy(),
             previous_target=observation_target_state(published),
             offered_wall=time.monotonic(), reason=reason)
+        if self.snapshot_io:
+            self.pending['target_revision'] = self.target_revision
         self._remember_trigger_locked(event)
         trigger_raw = int(event.get('raw_candidate_stamp_ns', 0))
         self.send(
@@ -842,6 +859,8 @@ class CandidateReplacement:
 
     def _current(self, p):
         n = self.node
+        if self.snapshot_io and p.get('target_revision', self.target_revision) != self.target_revision:
+            return False
         by_id = {int(o['id']): o for o in n._obligations}
         target = getattr(n, '_trace_published_target', {}) or {}
         return (tuple(n._repair_stack) == p['stack'] and
@@ -1011,7 +1030,7 @@ class CandidateReplacement:
                     self.log('generation_stable_seed_ready', request_id=p['request_id'], **detail)
                     if self.dedicated_tick:
                         p['seed_ready_logged'] = True
-                if self.dedicated_tick:
+                if self.dedicated_tick or self.snapshot_io:
                     inputs = self._legacy_generation_inputs(p, grant)
                     if inputs is not None:
                         p['generation_grant'] = grant
@@ -1341,12 +1360,14 @@ def attach_candidate_replacement(node):
     path = Path(node.output_root) / 'candidate_replacement.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     def log(event, **data):
-        row = dict(event=event, ros_s=rospy.Time.now().to_sec(),
-                   monotonic_s=time.monotonic(), **data)
+        stamp = data.pop('_snapshot_event_time', None)
+        if stamp is None:
+            stamp = rospy.Time.now().to_sec(), time.monotonic()
+        row = dict(event=event, ros_s=stamp[0], monotonic_s=stamp[1], **data)
         with path.open('a') as stream:
             stream.write(json.dumps(row)+'\n')
         rospy.logwarn('[candidate_replacement] %s request=%s', event, data.get('request_id'))
-    import os
+    log.preserve_event_time = True
     runtime_type = CandidateReplacement
     if os.environ.get('CARE_REPLACEMENT_EXECUTION_V2') == 'true':
         from replacement_execution_runtime import ReplacementExecution

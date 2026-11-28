@@ -80,8 +80,9 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
 
     def __init__(self) -> None:
         # These fields must exist before the parent creates ROS subscribers.
-        self._obligation_lock = (threading.RLock() if getattr(self, '_replacement_dedicated_tick', False)
-                                 else threading.Lock())
+        recursive = (getattr(self, '_replacement_dedicated_tick', False) or
+                     os.environ.get('CARE_REPLACEMENT_SNAPSHOT_COMPUTE') == 'true')
+        self._obligation_lock = threading.RLock() if recursive else threading.Lock()
         self._r1_joint_clock = None
         if os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true':
             from r1_state_freshness import JointArrivalClock

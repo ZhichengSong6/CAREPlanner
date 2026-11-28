@@ -5,6 +5,7 @@ checks still decide whether any prefix of the motion can be committed.
 """
 import time
 import os
+from contextlib import nullcontext
 import numpy as np
 from candidate_replacement_runtime import (
     CandidateReplacement, PLANNER_TARGET_REPLACEMENT_REASONS,
@@ -186,6 +187,8 @@ class ReplacementExecution(CandidateReplacement):
             return
         if self.grant_dispatch and not self._dispatch_needs_publication():
             return
+        if self.snapshot_io and self._retry_snapshot_application():
+            return
         with self.owner_step() as available:
             if not available:
                 return
@@ -212,10 +215,11 @@ class ReplacementExecution(CandidateReplacement):
                 self.record_grant_processing(p, grant)
             if 'application' in p:
                 # An earlier tick solved the candidate but could not take the publication locks.
-                self._apply_generated(p, grant, *p.pop('application'))
+                if not self.snapshot_io:
+                    self._apply_generated(p, grant, *p.pop('application'))
                 return
             self.grant = None
-            if self.dedicated_tick:
+            if self.dedicated_tick or self.snapshot_io:
                 p['generation_grant'] = grant
             if grant['granted'] != '1':
                 self.pending = None
@@ -265,12 +269,50 @@ class ReplacementExecution(CandidateReplacement):
 
     def _finish_generation(self, p, grant, reason, detail, new_token='none'):
         with self.lock:
+            if self.snapshot_io and self.pending is not p:
+                self.log('snapshot_result_discarded', request_id=p['request_id'],
+                         reason='reservation_replaced')
+                return
             super()._finish_generation(p, grant, reason, detail, new_token)
 
     def _points(self, p):
         ob = next(o for o in self.node._obligations if int(o['id']) == p['active_id'])
         return remaining_points(p['points'], p['event']['observation_token'],
             observation_region_token(ob), getattr(self.node, '_guidance_feedback', None), self.now())
+
+    def _snapshot_current(self, p, grant):
+        return (self.pending is p and p.get('generation_grant') is grant
+                and p['event']['mode_epoch'] == int(grant['mode_epoch'])
+                and p['event']['query_stamp_ns'] == int(grant['query_stamp_ns'])
+                and p.get('target_revision') == self.target_revision and self._current(p))
+
+    def _retry_snapshot_application(self):
+        with self.lock:
+            p = self.pending
+            if p is None or 'application' not in p:
+                return False
+            if self.inflight is not None:
+                return True
+            self.inflight = p['request_id']
+            application = p.pop('application')
+            grant = p['generation_grant']
+        try:
+            self._apply_or_queue_snapshot(p, grant, application)
+        finally:
+            with self.lock:
+                self.inflight = None
+        return True
+
+    def _apply_or_queue_snapshot(self, p, grant, application):
+        # Publication and obligation are held throughout the final check and
+        # schedule update. Grant receipt does not require either lock.
+        with self.publication_access(try_only=True, include_owner=False) as available:
+            if available:
+                self._apply_generated(p, grant, *application)
+            else:
+                with self.lock:
+                    if self.pending is p and p.get('generation_grant') is grant:
+                        p['application'] = application
 
     def _generate(self, p, grant):
         n = self.node
@@ -290,19 +332,29 @@ class ReplacementExecution(CandidateReplacement):
                     if measured is None or not 0 <= self.now()-stamp <= .2:
                         reason = 'stale_measured_state'; return
                     seed = np.asarray(measured, dtype=float).copy()
+                    if self.snapshot_io:
+                        with self.lock:
+                            if self.pending is not p or p.get('generation_grant') is not grant:
+                                return
+                            excluded = sorted(self.families[p['lineage']])
+                            previous_q = p['previous_q'].copy()
+                        with n._lock:
+                            trajectory, received, _ = n._preferred_trajectory_locked()
             if seed.shape != (7,) or not np.all(np.isfinite(seed)):
                 reason = 'invalid_measured_state'; return
             if len(points) == 0:
                 reason = 'observation_already_seen'; return
-            with n._lock:
-                trajectory, received, _ = n._preferred_trajectory_locked()
+            if not self.snapshot_io:
+                with n._lock:
+                    trajectory, received, _ = n._preferred_trajectory_locked()
+                with self.lock:
+                    excluded = sorted(self.families[p['lineage']])
+                    previous_q = p['previous_q']
             if trajectory is None:
                 reason = 'no_trajectory'; return
-            with self.lock:
-                excluded = sorted(self.families[p['lineage']])
             override = dict(excluded=excluded,
                 tried_mount_groups=sorted({sensor_mount_group_id(s) for s in excluded}),
-                previous_q=p['previous_q'].tolist(), score_gap_override=.75,
+                previous_q=previous_q.tolist(), score_gap_override=.75,
                 minimum_conservative_g=float(getattr(n, 'per_sensor_replacement_min_conservative_g', 0.)))
             preferred = high_witness_sensor_preference(points,
                 getattr(n, 'per_sensor_high_witness_priority_enabled', False),
@@ -338,6 +390,11 @@ class ReplacementExecution(CandidateReplacement):
             if self._expired(grant, compute_start):
                 reason = 'generation_expired'; return
             application = (result, hybrid, points, seed, override, compute_start, detail)
+            if self.snapshot_io:
+                detail['snapshot_target_revision'] = p['target_revision']
+                finish_here = False
+                self._apply_or_queue_snapshot(p, grant, application)
+                return
             with self.publication_access(try_only=True) as available:
                 if not available:
                     # The timer owns generation. ROS callbacks can consume neither this
@@ -360,9 +417,13 @@ class ReplacementExecution(CandidateReplacement):
         try:
             if self._expired(grant, compute_start):
                 reason = 'generation_expired'; return
-            with self.lock, n._schedule_publish_lock:
+            with (nullcontext() if self.snapshot_io else self.lock), n._schedule_publish_lock:
                 with n._obligation_lock:
-                    if not self._current(p):
+                    if self.snapshot_io:
+                        with self.lock:
+                            if not self._snapshot_current(p, grant):
+                                return
+                    elif not self._current(p):
                         return
                     current_points = self._points(p)
                 if not len(current_points):
@@ -435,7 +496,11 @@ class ReplacementExecution(CandidateReplacement):
                         self.families[p['lineage']].add(int(adapted['selected_sensor_id']))
                         reason = 'candidate_not_distinct'; return
                 with n._obligation_lock:
-                    if not self._current(p):
+                    if self.snapshot_io:
+                        with self.lock:
+                            if not self._snapshot_current(p, grant):
+                                return
+                    elif not self._current(p):
                         return
                     ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
                     ob.update(q_vis=q.copy(), q_vis_joint_mask=np.asarray(

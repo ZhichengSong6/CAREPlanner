@@ -675,6 +675,9 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
                 self.deadline_pub.publish(d)
             else:
                 if self._trace_last_target is not None:
+                    replacement = getattr(self, '_candidate_replacement', None)
+                    if getattr(replacement, 'snapshot_io', None):
+                        replacement.target_revision += 1
                     self._trace_observation("unscheduled", observation_token=self._trace_last_target)
                 self._trace_last_target = None
                 self._trace_published_target = None
@@ -823,6 +826,11 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
             msg.layout.dim.append(MultiArrayDimension(
                 label='care_r1_action_v1_' + str(direction), size=7, stride=7))
         if token != self._trace_last_target:
+            # Count changes under the publisher lock, including a target
+            # changed and restored while replacement inference is running.
+            replacement = getattr(self, '_candidate_replacement', None)
+            if getattr(replacement, 'snapshot_io', None):
+                replacement.target_revision += 1
             self._trace_last_target = token
             self._trace_observation("scheduled", observation_token=token,
                 sensor=int(ob.get('per_sensor_selected_sensor_id', -1)), local_direction=direction,
