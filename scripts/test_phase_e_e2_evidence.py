@@ -73,6 +73,23 @@ class E2Evidence(unittest.TestCase):
             rows[0]["minimum_same_link_radius_to_mark_this_center_m"], 0.029
         )
 
+    def test_tangent_cube_face_has_zero_depth_despite_floating_point_surface_noise(
+        self,
+    ):
+        q = TestSolid()
+        tf = np.eye(4)[None, :3]
+        variants = ["initial_prior_cell", "initial_prior_geom"]
+        r = dict(link="moving", center_xyz=[0.055, 0.0, 0.0])
+        for v in variants:
+            r[v] = dict(
+                missing_volume_cm3=0,
+                verified_missing_depth_mm=2e-14,
+                missing_depth_upper_mm=0.15,
+            )
+        same_link_center_distances(q, tf, [r])
+        self.assertTrue(r["boundary_contact_only"])
+        self.assertEqual([r[v]["possible"] for v in variants], [False, False])
+
     def test_full_coarse_bootstrap_covers_all_intersections(self):
         e = engine(np.sqrt(3) * 0.025, [11], [0.0])
         s, c, _, initial, _ = e.collect(

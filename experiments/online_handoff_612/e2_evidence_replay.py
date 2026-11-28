@@ -73,6 +73,20 @@ def signature():
 
 
 def same_link_center_distances(geometry, tf, rows):
+    _, kinds, _, sizes = models(geometry)
+    extents = []
+    for i, kind in enumerate(kinds):
+        R = tf[i, :, :3]
+        if kind == 0:
+            extent = abs(R) @ sizes[i]
+        elif kind == 1:
+            extent = (
+                np.sqrt(R[:, 0] ** 2 + R[:, 1] ** 2) * sizes[i, 0]
+                + abs(R[:, 2]) * sizes[i, 2]
+            )
+        else:
+            extent = np.repeat(sizes[i, 0], 3)
+        extents.append(extent)
     for link in geometry.geometry_by_link:
         selected = [r for r in rows if r["link"] == link]
         if not selected:
@@ -85,7 +99,38 @@ def same_link_center_distances(geometry, tf, rows):
                 if p["link"] == link
             ]
         )
-        for r, value in zip(selected, margin):
+        bounds = np.maximum.reduce(
+            [
+                (0.025 + extents[i] - abs(centers - tf[i, :, 3])).min(axis=1)
+                for i, p in enumerate(geometry.primitives)
+                if p["link"] == link
+            ]
+        )
+        for r, value, limit in zip(selected, margin, bounds):
+            ub = max(0.0, min(0.025, float(limit))) * 1000
+            # Face-only contact cannot establish penetration. The support function of each
+            # URDF solid gives a hard upper even if a numerical surface mesh straddles the face.
+            r["body_depth_upper_from_complete_link_aabbs_mm"] = ub
+            r["boundary_contact_only"] = bool(ub <= 1e-9)
+            for name in VARIANTS:
+                if name not in r:
+                    continue
+                item = r[name]
+                item["verified_missing_depth_mm"] = min(
+                    ub, item["verified_missing_depth_mm"]
+                )
+                item["missing_depth_upper_mm"] = min(ub, item["missing_depth_upper_mm"])
+                if item["verified_missing_depth_mm"] <= 1e-9:
+                    item["verified_missing_depth_mm"] = 0.0
+                if item["missing_depth_upper_mm"] <= 1e-9:
+                    item["missing_depth_upper_mm"] = 0.0
+                item["definite"] = bool(
+                    item["missing_volume_cm3"]
+                    or item["verified_missing_depth_mm"] > 0.0
+                )
+                item["possible"] = bool(
+                    item["missing_volume_cm3"] or item["missing_depth_upper_mm"] > 0.0
+                )
             r["center_signed_distance_m"] = float(value)
             r["minimum_same_link_radius_to_mark_this_center_m"] = float(max(0.0, value))
 
