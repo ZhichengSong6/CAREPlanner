@@ -25,9 +25,29 @@ from observation_feasibility import (
     yaw_separators,
 )
 from observation_native_replay import curves, measured_brake, summarize_vbc
+from observation_endpoint_returns import count_rays
 
 
 class FrozenObservationTest(unittest.TestCase):
+    def test_finite_interval_crossing_and_environment_return_are_distinct(self):
+        fields = [
+            (k, "f8") for k in ("x", "y", "z", "origin_x", "origin_y", "origin_z")
+        ]
+        rows = np.zeros(4, dtype=fields + [("hit", "u1"), ("sensor_id", "u1")])
+        rows["sensor_id"] = 6
+        rows["origin_z"] = -0.08
+        rows["z"] = [0.06, 0.0, 0.012, -0.03]
+        rows["hit"] = [1, 1, 0, 1]
+        head = count_rays([rows], np.zeros(3))[6]
+        self.assertEqual(
+            (
+                head["finite_segments"],
+                head["traversals"],
+                head["environment_hit_endpoints"],
+            ),
+            (4, 3, 1),
+        )
+
     def test_frustum_margin_equals_all_corners_in_rotated_sensor_frame(self):
         rng = np.random.RandomState(301)
         for _ in range(20):
