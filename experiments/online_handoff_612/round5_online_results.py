@@ -59,7 +59,7 @@ def row_score(root, stage, tag, calibration):
         else "unresolved"
     )
     result.update(
-        schema="round5_actual_tracking_v1",
+        schema="round5_actual_tracking_v2",
         tag=tag,
         stage=stage.name,
         scene=g["scene"],
@@ -92,8 +92,76 @@ def aggregate(root, stage):
     )
     comparison = {}
     csvrows = []
+    monitor = []
     for r in results:
         scene = r["scene"]
+        for event in r["stops"]:
+            capture = event.get("logged_target_only", {})
+            monitor.append(
+                dict(
+                    stage=stage.name,
+                    tag=r["tag"],
+                    scene=scene,
+                    control_stamp_ns=event["stamp_ns"],
+                    execution_stamp_ns=event["execution_stamp_ns"],
+                    replayed_decision_ns=event.get("replayed_decision_ns"),
+                    decision_clock_source=event.get("decision_clock_source"),
+                    observed_stopping_start_ns=event.get("first_recorded_stopping_ns"),
+                    original_reason=event["reason"],
+                    trigger_category=event["trigger"],
+                    spatial_result=event["spatial_status"],
+                    native_link=event.get("link"),
+                    native_center_m=json.dumps(event["center_m"])
+                    if "center_m" in event
+                    else None,
+                    native_distance_lower_m=event.get("native_distance_lower_m"),
+                    native_margin_m=event.get("native_margin_m"),
+                    native_conservative_intersection=(
+                        event["native_distance_lower_m"] <= event["native_margin_m"]
+                    )
+                    if "native_distance_lower_m" in event
+                    else None,
+                    logged_target_true_lower_m=capture.get("min_distance_lower_m"),
+                    logged_target_true_upper_m=capture.get("min_distance_upper_m"),
+                    all_links_above_margins_lower_m=event.get("lower_extra_m"),
+                    all_links_above_margins_upper_m=event.get("upper_extra_m"),
+                    map_stamp_ns=event.get("map_stamp_ns"),
+                    map_age_s=event.get("map_age_s"),
+                    native_measured_age_s=event.get("measured_age_s"),
+                    examined_measured_header_ns=json.dumps(
+                        event["examined_joint_headers_ns"]
+                    ),
+                    independent_stale_input_physics=json.dumps(
+                        [
+                            {
+                                key: v.get(key)
+                                for key in (
+                                    "measured_stamp_ns",
+                                    "elapsed_ns_from_decision",
+                                    "status",
+                                    "lower_extra_m",
+                                    "upper_extra_m",
+                                )
+                            }
+                            for v in event.get("independent_physics_samples", [])
+                        ]
+                    ),
+                    in_window=True,
+                )
+            )
+        for event in r.get("out_of_window_monitor_events", []):
+            monitor.append(
+                dict(
+                    stage=stage.name,
+                    tag=r["tag"],
+                    scene=scene,
+                    control_stamp_ns=event["stamp_ns"],
+                    execution_stamp_ns=event["execution_stamp_ns"],
+                    original_reason=event["reason"],
+                    spatial_result="out_of_window",
+                    in_window=False,
+                )
+            )
         stages = {
             "fourth_round_D2": [
                 p for p in refs if p["stage"] == "d2" and p["scene"] == scene
@@ -170,6 +238,7 @@ def aggregate(root, stage):
         ),
     )
     write_csv(stage / "online_results.csv", csvrows)
+    write_csv(stage / "monitor_stops.csv", monitor)
     paired = []
     for d in ("e1", "e1r", "e4"):
         path = stage.parent / d / "online_results.csv"

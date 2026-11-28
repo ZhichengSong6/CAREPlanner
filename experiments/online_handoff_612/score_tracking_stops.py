@@ -35,6 +35,12 @@ def tracker_events(log):
     for match in STOP.finditer(log):
         tick, ex, reason, detail = match.groups()
         event = dict(stamp_ns=int(tick), execution_stamp_ns=int(ex), reason=reason)
+        prefix = log[log.rfind("\n", 0, match.start()) + 1 : match.start()]
+        emitted = re.search(r"\[\d{10}\.\d+,\s*(\d+)\.(\d+)\]:\s*$", prefix)
+        if emitted:
+            event["ros_log_emit_ns"] = int(emitted[1]) * 10**9 + int(
+                (emitted[2] + "000000000")[:9]
+            )
         for name, value in re.findall(
             r"\b(decision_stamp_ns|measured_stamp_ns|map_stamp_ns|map_age_s|measured_age_s)=([\d.eE+-]+)",
             detail,
@@ -452,11 +458,40 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
     r["physical_header_coverage"] = bool(complete)
     r["examined_joint_headers_ns"] = candidates
     if not complete or not candidates:
-        return dict(
-            r,
+        r.update(
             spatial_status="unresolved",
-            spatial_reason="The physical header set available to the controller cannot be bounded",
+            spatial_reason="The controller's usable physical header set cannot be bounded",
         )
+        if len(times) and reason == "measured_state_unavailable":
+            # Independent physics samples never imply the subscriber received them.
+            # Only an exact header + established decision instant scores the physical
+            # position. Before/after samples are useful diagnostics, not interpolation.
+            _, _, sure, maybe = known_bounds(t, *knowledge)
+            idx = int(np.searchsorted(times, t))
+            adjacent = sorted(
+                {int(times[k]) for k in (max(0, idx - 1), min(len(times) - 1, idx))}
+            )
+            diagnostic = []
+            for s in adjacent:
+                if abs(s - t) > 50_000_000:
+                    continue
+                _, q, v = samples[s]
+                curve = stop_path(q, v, accel, 0.0, 1 / rate)
+                br = stop_bounds(geometry, signed, curve, sure, maybe, margins)
+                diagnostic.append(
+                    dict(measured_stamp_ns=s, elapsed_ns_from_decision=s - t, **br)
+                )
+                if s == t and (
+                    "decision_stamp_ns" in event or event.get("ros_log_emit_ns") == t
+                ):
+                    r.update(
+                        spatial_status=br["status"],
+                        lower_extra_m=br["lower_extra_m"],
+                        upper_extra_m=br["upper_extra_m"],
+                        spatial_reason="Independent simulator measurement exactly at the joined decision clock. The tracker reported its own measured evidence unavailable.",
+                    )
+            r["independent_physics_samples"] = diagnostic
+        return r
     # If the complete live state is not archived, report proof intervals using all
     # source packets that could have reached the mapper plus actual native map replies.
     map_time = (

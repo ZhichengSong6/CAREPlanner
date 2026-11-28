@@ -4,6 +4,7 @@
 import importlib
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,6 +95,39 @@ class StopTests(unittest.TestCase):
         )
         self.assertEqual(r["spatial_status"], "unresolved")
         self.assertEqual(r["trigger"], "evidence_unavailable")
+
+    def test_retrospective_state_loss_requires_an_exact_independent_physics_header(
+        self,
+    ):
+        e = dict(
+            stamp_ns=50_000_000,
+            ros_log_emit_ns=50_000_000,
+            execution_stamp_ns=8,
+            reason="measured_state_unavailable",
+        )
+        samples = {
+            t: (i, np.zeros(7), np.zeros(7))
+            for i, t in enumerate([40_000_000, 60_000_000])
+        }
+        bounds = dict(status="far", lower_extra_m=0.015, upper_extra_m=0.016)
+        with (
+            patch.object(audit, "known_bounds", return_value=(None, None, None, None)),
+            patch.object(audit, "stop_bounds", return_value=bounds),
+        ):
+            r = audit.stop_result(e, samples, None, None, np.ones(7), 100, {}, ())
+            self.assertEqual(
+                (r["spatial_status"], len(r["independent_physics_samples"])),
+                ("unresolved", 2),
+            )
+            samples[50_000_000] = (1, np.zeros(7), np.zeros(7))
+            r = audit.stop_result(e, samples, None, None, np.ones(7), 100, {}, ())
+            self.assertEqual(
+                (r["spatial_status"], r["trigger"]), ("far", "evidence_unavailable")
+            )
+            self.assertFalse(r["physical_header_coverage"])
+            e["ros_log_emit_ns"] += 1_000_000
+            r = audit.stop_result(e, samples, None, None, np.ones(7), 100, {}, ())
+            self.assertEqual(r["spatial_status"], "unresolved")
 
     def test_continuous_stationary_sphere_searches_free_and_uncertain_centers_separately(
         self,
