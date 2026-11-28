@@ -65,6 +65,14 @@ class ViewpointEvidenceTest(unittest.TestCase):
         endpoint.getPid.return_value=(-1,"",0)
         self.assertFalse(check("http://master","/guard",.05,proxy)["ready"])
 
+    def test_gpu_packet_preserves_grid_stamp_indices_and_deadline(self):
+        from viewpoint_gpu_process import wire_request,decode
+        state=np.arange(24,dtype=np.uint8).reshape((3,4,2))[:,::2]
+        meta=dict(state=state,origin=ORIGIN,stamp_ns=347,resolution=.05,frame="base_link")
+        h,frozen=decode(wire_request(18,meta,np.zeros(7),(1,1,1),123.5))
+        self.assertEqual((h["id"],h["deadline"],frozen["stamp_ns"]),(18,123.5,347))
+        np.testing.assert_array_equal(frozen["state"],state)
+
     def test_native_grid_preserves_axis_order(self):
         nz=4;step=32+nz;row=step*3
         data=bytearray(2*row)

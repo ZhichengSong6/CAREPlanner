@@ -112,7 +112,8 @@ class ViewpointRuntime:
             rospy.Subscriber("/care_planner/perception/valid_interval_tof_rays",PointCloud2,self.filtered_cb,queue_size=8,buff_size=2**23),
             rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.raw.provenance,queue_size=32)]
         self.timer=rospy.Timer(rospy.Duration(.04),self.tick)
-        self.log("configured",directed_cell=self.requested,history_plans=8)
+        self.log("configured",directed_cell=self.requested,history_plans=8,
+                 gpu=getattr(self.searcher,"receipt",{"device":str(self.node.device)}))
 
     def log(self,event,**data):
         import rospy

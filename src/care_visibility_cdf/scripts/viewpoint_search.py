@@ -417,8 +417,7 @@ class ViewpointSearch:
         import rospy
 
         runtime = getattr(node, "_per_sensor_runtime", node)
-        if runtime is None or torch.device(runtime.device).type != "cuda":
-            raise ValueError("A live CUDA visibility runtime is required")
+        if runtime is None:raise ValueError("The per-sensor geometry is required for viewpoint search")
         stride = rospy.get_param("/tof_fusion_self_filter/ray_pixel_stride", 8)
         floor = rospy.get_param(
             "/trajectory_vbc_selector_node/trajectory_vbc/swept_volume_margin_m", 0.025
@@ -426,13 +425,11 @@ class ViewpointSearch:
         occ = rospy.get_param(
             "/optimized_trajectory_continuity/final_occupied_hard_margin_m", 0.0
         )
-        return cls(
-            runtime,
-            envelope,
-            pixel_stride=int(stride),
-            original_unknown_m=float(floor),
-            occupied_margin_m=float(occ),
-        )
+        options=dict(pixel_stride=int(stride),original_unknown_m=float(floor),occupied_margin_m=float(occ))
+        if torch.device(runtime.device).type=="cuda":
+            return cls(runtime,envelope,**options)
+        from viewpoint_gpu_process import GPUViewpointProcess
+        return GPUViewpointProcess(runtime,envelope,options)
 
     def search(self, snapshot, measured_q, target_cell, deadline_monotonic=None):
         begin = time.monotonic()
