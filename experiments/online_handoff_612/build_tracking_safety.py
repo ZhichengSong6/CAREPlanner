@@ -24,6 +24,13 @@ def build(workspace, destination):
     obsolete = str(runtime).replace("r1_unknown_task_lookahead_", "r1_unknown_task_continuation_")
     destination.mkdir(parents=True, exist_ok=True)
 
+    sources = [p for package,units in TARGETS.values() for p in
+               [checkout/"src"/package/"src"/(unit+".cpp") for unit in units]]
+    sources += [checkout/"src/care_confidence_map/include/care_confidence_map"/s
+                for s in ("tracking_safety.hpp","tracking_evidence_grid.hpp")]
+    sources.append(checkout/"src/egocentric_arm_planner/include/egocentric_arm_planner/trajectory_execution_manager.hpp")
+    digests={str(p.relative_to(checkout)):sha(p) for p in sources}
+
     def target(name):
         package, units = TARGETS[name]
         build_dir = runtime / "build" / package
@@ -49,13 +56,10 @@ def build(workspace, destination):
 
     with ThreadPoolExecutor(max_workers=3) as executor:
         binaries = dict(executor.map(target,TARGETS))
-    sources = [p for package,units in TARGETS.values() for p in
-               [checkout/"src"/package/"src"/(unit+".cpp") for unit in units]]
-    sources += [checkout/"src/care_confidence_map/include/care_confidence_map"/s
-                for s in ("tracking_safety.hpp","tracking_evidence_grid.hpp")]
-    sources.append(checkout/"src/egocentric_arm_planner/include/egocentric_arm_planner/trajectory_execution_manager.hpp")
+    if any(sha(p)!=digests[str(p.relative_to(checkout))] for p in sources):
+        raise RuntimeError("Safety source changed during compilation")
     (destination/"build.json").write_text(json.dumps(dict(binaries=binaries,
-        sources={str(p.relative_to(checkout)):sha(p) for p in sources}),indent=2)+"\n")
+        sources=digests),indent=2)+"\n")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ is the only start-volume assumption; continuous intervals are not certified here
 """
 
 from pathlib import Path
+from joint_window import select_joint_window
 import bisect, hashlib, json, sys
 import numpy as np
 import rosbag
@@ -230,7 +231,7 @@ with rosbag.Bag(str(bagpath)) as bag:
         if topic.endswith("joint_states"):
             qmap = dict(zip(msg.name, msg.position))
             states.append(
-                (msg.header.stamp.to_sec(), [qmap[n] for n in DEFAULT_JOINT_NAMES])
+                (msg.header.stamp.to_nsec(), [qmap[n] for n in DEFAULT_JOINT_NAMES])
             )
         elif topic.endswith("source_provenance"):
             p = json.loads(msg.data)
@@ -281,8 +282,7 @@ window = rec["result"]["benchmark_window"]
 lo = window["start_ros_ns"] / 1e9
 hi = window["end_ros_ns"] / 1e9
 assert prior_time <= lo
-selected = [(t, q) for t, q in states if lo <= t <= hi]
-initial_q = next(q for t, q in reversed(states) if t <= lo)
+selected, initial_q = select_joint_window(states, window["start_ros_ns"], window["end_ros_ns"])
 initial_body = cells(runtime, initial_q, 0.0)
 initial_self_tolerant = cells(runtime, initial_q, 2e-6)
 self_mask = np.zeros(N, dtype=bool)

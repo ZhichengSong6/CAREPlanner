@@ -75,7 +75,12 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
           throw std::runtime_error("stop acceleration unavailable for "+joint_names_[j]);
       }
     } catch(const std::exception& e) { ROS_ERROR_STREAM("[tracking_safety] "<<e.what());return false; }
-    tracking_grid_sub_=nh_.subscribe(care_confidence_map::tracking_grid_topic,1,
+    ros::NodeHandle receive(nh_);
+    receive.setCallbackQueue(&tracking_queue_);
+    joint_state_sub_=receive.subscribe(joint_state_topic_,1,&TrajectoryExecutionManager::jointStateCallback,
+        this,ros::TransportHints().tcpNoDelay());
+    tracking_spinner_.reset(new ros::AsyncSpinner(2,&tracking_queue_));
+    tracking_grid_sub_=receive.subscribe(care_confidence_map::tracking_grid_topic,1,
         &TrajectoryExecutionManager::trackingGridCallback,this,ros::TransportHints().tcpNoDelay());
   }
   q_measured_ = Eigen::VectorXd::Zero(dof);
@@ -83,7 +88,7 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   last_q_ref_ = Eigen::VectorXd::Zero(dof);
   last_dq_ref_ = Eigen::VectorXd::Zero(dof);
 
-  joint_state_sub_ = nh_.subscribe(
+  if (stop_margins_.empty()) joint_state_sub_ = nh_.subscribe(
       joint_state_topic_, 1,
       &TrajectoryExecutionManager::jointStateCallback, this);
   std::string limiter_topic;
@@ -105,6 +110,7 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
       "/care_planner/execution/vbc_stop_request", 20,
       &TrajectoryExecutionManager::executionVbcStopCallback, this);
 
+  if (tracking_spinner_) tracking_spinner_->start();
   velocity_command_pub_ = nh_.advertise<std_msgs::Float64MultiArray>(
       output_velocity_command_topic_, 1);
 
@@ -355,22 +361,30 @@ void TrajectoryExecutionManager::vbcSafetyHoldCallback(
 }
 
 void TrajectoryExecutionManager::trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
-  std::lock_guard<std::mutex> lock(data_mutex_);
+  std::lock_guard<std::mutex> lock(tracking_grid_mutex_);
   tracking_grid_=msg;
 }
 
 // Called with the same lock as trajectory replacement, before this control tick
 // can issue a velocity. Each interval ends at a change of braking acceleration.
-std::string TrajectoryExecutionManager::stopSweepReason(const ros::Time& now,double age) {
+std::string TrajectoryExecutionManager::stopSweepReason() {
   using namespace care_confidence_map;
-  if (!(age>=0. && age<=.05) || !q_measured_.allFinite() || !dq_measured_.allFinite())
-    return "measured_state_unavailable";
-  if (!tracking_grid_ || !TrackingEvidenceGrid::valid(*tracking_grid_) ||
-      tracking_grid_->header.frame_id!="base_link" || tracking_grid_->header.stamp.isZero())
+  sensor_msgs::PointCloud2ConstPtr snapshot;
+  {std::lock_guard<std::mutex> lock(tracking_grid_mutex_); snapshot=tracking_grid_;}
+  // Timestamp the joined inputs after latching both. A new clock tick while
+  // the control timer was waiting for this lock does not make a sample future-dated.
+  const ros::Time now=ros::Time::now();
+  const double age=(now-latest_joint_state_.header.stamp).toSec();
+  if (!has_joint_state_ || latest_joint_state_.header.stamp.isZero() ||
+      !(age>=0. && age<=.05) || !q_measured_.allFinite() || !dq_measured_.allFinite())
+    return "measured_state_unavailable measured_age_s="+std::to_string(age);
+  if (!snapshot || !TrackingEvidenceGrid::valid(*snapshot) ||
+      snapshot->header.frame_id!="base_link" || snapshot->header.stamp.isZero())
     return "map_unavailable";
-  const auto& cloud=*tracking_grid_;
+  const auto& cloud=*snapshot;
   const double map_age=(now-cloud.header.stamp).toSec();
-  if (!(map_age>=0. && map_age<=tracking_grid_max_age_s)) return "map_stale";
+  if (!(map_age>=0. && map_age<=tracking_grid_max_age_s)) return "map_stale map_stamp_ns="+std::to_string(cloud.header.stamp.toNSec())+
+      " map_age_s="+std::to_string(map_age);
   std::array<double,4> meta;
   std::memcpy(meta.data(),cloud.data.data(),sizeof(meta));
   const Eigen::Vector3d origin(meta[0],meta[1],meta[2]);
@@ -619,7 +633,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
     if (!stop_margins_.empty() && has_active_trajectory_ && active_execution_stamp_ns_ &&
         !stop_state_.token && !external_safety_hold) {
       std::string reason;
-      try { reason=stopSweepReason(now,measured_age_s); }
+      try { reason=stopSweepReason(); }
       catch(const std::exception& e) { reason=std::string("invalid_stop_sweep ")+e.what(); }
       if(!reason.empty()) {
         execution_vbc_stop_stamp_ns_=active_execution_stamp_ns_;

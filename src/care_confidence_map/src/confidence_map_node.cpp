@@ -122,6 +122,7 @@ public:
     // with a request in flight. The default ROS queue remains single-threaded.
     snapshot_service_.shutdown();
     query_service_.shutdown();
+    if (tracking_spinner_) tracking_spinner_->stop();
     if (query_spinner_) query_spinner_->stop();
   }
 
@@ -197,7 +198,10 @@ public:
       tracking_grid_ = care_confidence_map::TrackingEvidenceGrid::make(
           nx_,ny_,nz_,{{x_min_,y_min_,z_min_}},resolution_);
       tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,1);
-      tracking_timer_=nh_.createTimer(ros::Duration(.02),&ConfidenceMapNode::publishTrackingGrid,this);
+      tracking_nh_.setCallbackQueue(&tracking_queue_);
+      tracking_timer_=tracking_nh_.createWallTimer(ros::WallDuration(.015),&ConfidenceMapNode::publishTrackingGrid,this);
+      tracking_spinner_.reset(new ros::AsyncSpinner(1,&tracking_queue_));
+
     }
 
     if (observation_mode_ == "tof_ray")
@@ -257,6 +261,7 @@ public:
     snapshot_instance_ = std::to_string(ros::WallTime::now().toNSec()) + ":" + std::to_string(getpid());
     snapshot_update_stamp_ = snapshot_clock_stamp_ = ros::Time::now();
     // All initialization (including optional prior refresh) precedes readers.
+    if (tracking_spinner_) tracking_spinner_->start();
     if (dedicated_queries) {
       query_spinner_.reset(new ros::AsyncSpinner(1, &query_queue_));
       query_spinner_->start();
@@ -3127,7 +3132,7 @@ private:
     return ready_count > 0;
   }
 
-  void publishTrackingGrid(const ros::TimerEvent&) {
+  void publishTrackingGrid(const ros::WallTimerEvent&) {
     if (!tracking_pub_.getNumSubscribers()) return;
     std::lock_guard<std::mutex> lock(map_query_mutex_);
     const ros::Time now=ros::Time::now();
@@ -3285,7 +3290,10 @@ private:
   std::unique_ptr<ros::AsyncSpinner> query_spinner_;
   uint64_t view_id_=0; int view_index_=-1;
   ros::Subscriber view_watch_sub_; ros::Publisher view_map_pub_;
-  ros::Timer tracking_timer_;
+  ros::NodeHandle tracking_nh_;
+  ros::CallbackQueue tracking_queue_;
+  std::unique_ptr<ros::AsyncSpinner> tracking_spinner_;
+  ros::WallTimer tracking_timer_;
   ros::Publisher tracking_pub_;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
