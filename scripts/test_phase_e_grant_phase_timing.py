@@ -12,8 +12,47 @@ sys.path.insert(
 )
 from grant_phase_timing import attach, phases
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
+)
+from score_grant_contention import breakdown
+
 
 class Timing(unittest.TestCase):
+    def test_blocking_acquires_and_overlapping_tick_coverage_are_separate(self):
+        event = dict(
+            request_id=1,
+            first_mono_s=2.1,
+            receiver_to_first_s=0.1,
+            native_to_first_s=0.12,
+            lock_wait_s=0.09,
+        )
+        base, _ = breakdown(event)
+        self.assertFalse(base["has_separate_acquire_trace"])
+        self.assertNotIn("blocking_owner_acquire_ms", base)
+        event["actual_lock_acquisitions"] = [
+            dict(
+                lock="replacement",
+                start=1.995,
+                end=2.040,
+                acquired=True,
+                holder=["handler"],
+            ),
+            dict(lock="seed_gate", start=2.03, end=2.05, acquired=True, holder=[]),
+            dict(
+                lock="replacement",
+                start=2.04,
+                end=2.06,
+                acquired=False,
+                holder=["logger"],
+            ),
+        ]
+        record, events = breakdown(event)
+        self.assertAlmostEqual(record["blocking_acquire_union_ms"], 50.0)
+        self.assertAlmostEqual(record["remaining_reported_wait_ms"], 40.0)
+        self.assertAlmostEqual(record["blocking_owner_acquire_ms"], 40.0)
+        self.assertEqual(len(events), 3)
+
     def test_four_parts_and_service_time_close_on_both_paths(self):
         row = dict(
             deserialize_mono_s=1.0,
