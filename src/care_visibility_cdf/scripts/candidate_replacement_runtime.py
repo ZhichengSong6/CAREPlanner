@@ -1301,8 +1301,12 @@ def attach_candidate_replacement(node):
         runtime_type = ReplacementExecution
     runtime = runtime_type(node, lambda: rospy.Time.now().to_sec(),
         lambda text: publisher.publish(String(data=text)), log)
+    grant_type, grant_callback = String, lambda msg: runtime.receive(msg.data)
+    if os.environ.get('CARE_GRANT_PHASE_TIMING') == 'true':
+        from grant_phase_timing import attach
+        grant_type, grant_callback = attach(runtime,String,path)
     runtime.subscriber = rospy.Subscriber('/care_planner/local_planner/candidate_replacement_grant',
-        String, lambda msg: runtime.receive(msg.data), queue_size=8)
+        grant_type, grant_callback, queue_size=8)
     runtime.trigger_subscriber = rospy.Subscriber(
         '/care_planner/local_planner/candidate_replacement_trigger', String,
         lambda msg: runtime.offer_final_vbc(msg.data), queue_size=8)
