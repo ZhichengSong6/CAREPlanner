@@ -102,6 +102,18 @@ class Guardrails(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply(self.score, self.audit, self.pool, True, 59.0)
 
+    def test_fixed_support_is_reported_separately_and_moving_overlap_is_gated(self):
+        self.audit["classified"]["fixed_support"]["unsupported_samples"] = 4
+        apply(self.score, self.audit, self.pool, True, 59.0)
+        relative = self.score["guardrail_relative"]
+        self.assertFalse(
+            relative["metrics"]["fixed_support.unsupported_samples"]["within_range"]
+        )
+        self.assertTrue(relative["within_range"])
+        self.audit["classified"]["moving_link_in_mount_mask"]["samples"] = 6
+        apply(self.score, self.audit, self.pool, True, 59.0)
+        self.assertFalse(self.score["guardrail_relative"]["within_range"])
+
 
 if __name__ == "__main__":
     unittest.main()

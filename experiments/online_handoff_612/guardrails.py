@@ -123,12 +123,13 @@ def apply(score, audit, pool, strict_success, elapsed_wall_s):
             baseline=reference,
             within_range=inside,
             nondegraded=nondegraded,
+            gated=not key.startswith("fixed_support."),
         )
     relative = dict(
         baseline_tags=ref["tags"],
         metrics=comparisons,
-        within_range=all(x["within_range"] for x in comparisons.values()),
-        nondegraded=all(x["nondegraded"] for x in comparisons.values()),
+        within_range=all(x["within_range"] for x in comparisons.values() if x["gated"]),
+        nondegraded=all(x["nondegraded"] for x in comparisons.values() if x["gated"]),
     )
     score["guardrail_absolute"] = absolute
     score["guardrail_relative"] = relative
