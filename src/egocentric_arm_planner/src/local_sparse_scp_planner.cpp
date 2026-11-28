@@ -2673,23 +2673,24 @@ void LocalSparseSCPPlanner::recordSmoothReceiptLocked(const char* disposition, c
       <<" plan_seq="<<plan_sequence_<<" mode_epoch="<<mode_epoch_);
 }
 
-void LocalSparseSCPPlanner::recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence) {
-  auto e=evidence;
-  e.wall=ros::SteadyTime::now().toSec();
-  unpaired_state_exhaustions_.push_back(e);
-  ROS_INFO_STREAM("[STATE_EVIDENCE_EXHAUSTED] key="<<e.key<<" failure_kind="<<e.failure
+void LocalSparseSCPPlanner::recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence,
+    StateEvidenceDiagnostics::Phase phase) {
+  const auto& e=state_evidence_diagnostics_.record(evidence,phase,ros::SteadyTime::now().toSec());
+  ROS_INFO_STREAM("[STATE_EVIDENCE_EXHAUSTED] phase="<<StateEvidenceDiagnostics::name(e.phase)
+      <<" key="<<e.key<<" failure_kind="<<e.failure
       <<" state_evidence_subreason="<<e.subreason<<" raw="<<e.raw<<" audit="<<e.audit
       <<" mode_epoch="<<mode_epoch_<<" wall_ns="<<ros::WallTime::now().toNSec());
 }
 
 void LocalSparseSCPPlanner::closeEvidenceExhaustionsLocked(const char* event) {
   const double now=ros::SteadyTime::now().toSec();
-  for (const auto& e: unpaired_state_exhaustions_)
-    ROS_INFO_STREAM("[STATE_EVIDENCE_NEXT_PLAN] outcome="<<event<<" key="<<e.key
+  for (const auto& e: state_evidence_diagnostics_.unpaired)
+    ROS_INFO_STREAM("[STATE_EVIDENCE_NEXT_PLAN] outcome="<<event<<" phase="<<StateEvidenceDiagnostics::name(e.phase)
+        <<" key="<<e.key
         <<" failure_kind="<<e.failure<<" state_evidence_subreason="<<e.subreason
         <<" raw="<<e.raw<<" audit="<<e.audit<<" wait_wall_s="<<now-e.wall
         <<" plan_seq="<<plan_sequence_<<" mode_epoch="<<mode_epoch_<<" wall_ns="<<ros::WallTime::now().toNSec());
-  unpaired_state_exhaustions_.clear();
+  state_evidence_diagnostics_.unpaired.clear();
 }
 
 void LocalSparseSCPPlanner::livenessTimer(const ros::WallTimerEvent&) {
@@ -2807,7 +2808,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           std::string("state_evidence_retry_exhausted_hold");
       state_residual_retry_raw_=0;
       if(liveness_diagnostics_enabled_ && event=="state_evidence_retry_exhausted_hold")
-        recordEvidenceExhaustedLocked(latest_state_evidence_failure_);
+        recordEvidenceExhaustedLocked(state_evidence_diagnostics_.reserved);
       refreshPlanBlockLocked();
       lock.unlock();publishSummary(event);return;
     }
@@ -3950,6 +3951,8 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
         }
         if(!state_evidence_retry_used_.count(key) && state_evidence_retry_used_.size()<64) {
           state_evidence_retry_used_[key]=true;
+          if (liveness_diagnostics_enabled_)
+            recordEvidenceExhaustedLocked(latest_state_evidence_failure_,StateEvidenceDiagnostics::TicketReserved);
           state_evidence_retry_pending_=key;
           state_evidence_retry_wait_.reset();
           state_evidence_retry_deadline_=ros::WallTime::now()+ros::WallDuration(.5);

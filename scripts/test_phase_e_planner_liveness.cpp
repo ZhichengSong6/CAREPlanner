@@ -17,6 +17,20 @@ int main() {
   d.terminal_reason="task_terminal_blocked_unobservable";
   assert(d.sample(15.,true,true,false,false)==0.);
 
+  using Evidence = egocentric_arm_planner::StateEvidenceDiagnostics;
+  Evidence evidence;
+  Evidence::Event first{"3:obligation:1","state_evidence","snapshot_stale",100,101};
+  evidence.record(first,Evidence::TicketReserved,10.);
+  Evidence::Event unrelated{"3:obligation:2","state_evidence","measured_state_stale",104,105};
+  evidence.record(unrelated,Evidence::Hold,10.2);
+  evidence.record(evidence.reserved,Evidence::Hold,10.5);
+  assert(evidence.unpaired.size()==3 && evidence.unpaired.front().raw==100 && evidence.unpaired.back().raw==100);
+  assert(evidence.unpaired.front().phase==Evidence::TicketReserved && evidence.unpaired.back().phase==Evidence::Hold);
+  assert(evidence.unpaired.front().wall==10. && evidence.unpaired.back().wall==10.5);
+  assert(evidence.unpaired[1].key==unrelated.key && evidence.reserved.key==first.key);
+  assert(std::string(Evidence::name(evidence.reserved.phase))=="ticket_reserved");
+  assert(std::string(Evidence::name(evidence.unpaired.back().phase))=="hold");
+
   egocentric_arm_planner::SafeFrontierRecovery b;
   std::vector<int> starts,ends;
   b.budget_observer=[&](const char*,int before,int,bool) {starts.push_back(before);ends.push_back(b.attempts);};

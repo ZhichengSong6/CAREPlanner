@@ -2,8 +2,32 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace egocentric_arm_planner {
+
+// One state retry ticket can be reserved and then expire before the next
+// planner launch. Preserve both causal boundaries, even for the same raw/audit.
+struct StateEvidenceDiagnostics {
+  enum Phase { TicketReserved, Hold };
+  struct Event {
+    std::string key, failure, subreason;
+    unsigned long long raw=0, audit=0;
+    double wall=0.;
+    Phase phase=Hold;
+  };
+  Event reserved;
+  std::vector<Event> unpaired;
+  const Event& record(Event event, Phase phase, double steady) {
+    event.phase=phase;event.wall=steady;
+    if (phase==TicketReserved) reserved=event;
+    unpaired.push_back(event);
+    return unpaired.back();
+  }
+  static const char* name(Phase phase) {
+    return phase==TicketReserved ? "ticket_reserved" : "hold";
+  }
+};
 
 // The native callbacks interrupt an interval even when two transitions lie
 // between consecutive 2 Hz samples. Uses a monotonic clock for all durations.

@@ -630,16 +630,13 @@ private:
   ros::Subscriber liveness_goal_sub_;
   Eigen::Isometry3d liveness_goal_ = Eigen::Isometry3d::Identity();
   bool liveness_goal_valid_ = false;
-  struct ExhaustedEvidence {
-    std::string key, failure, subreason;
-    unsigned long long raw = 0, audit = 0;
-    double wall = 0.;
-  };
+  using ExhaustedEvidence = StateEvidenceDiagnostics::Event;
   ExhaustedEvidence latest_state_evidence_failure_;
-  std::vector<ExhaustedEvidence> unpaired_state_exhaustions_;
+  StateEvidenceDiagnostics state_evidence_diagnostics_;
   void livenessTimer(const ros::WallTimerEvent&);
   void recordSmoothReceiptLocked(const char* disposition, const std::string& reason);
-  void recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence);
+  void recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence,
+      StateEvidenceDiagnostics::Phase phase=StateEvidenceDiagnostics::Hold);
   void closeEvidenceExhaustionsLocked(const char* event);
   bool handoff_timing_enabled_ = false;
   PlanBlockTiming plan_block_timing_;
