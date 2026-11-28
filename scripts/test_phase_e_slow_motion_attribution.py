@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise mutually exclusive static classes, sampled timing and exact QP identities."""
 
 import sys
