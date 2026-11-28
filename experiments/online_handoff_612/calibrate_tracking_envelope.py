@@ -258,11 +258,16 @@ def aggregate(out,receipts,compare=None):
         if {r["tag"] for r in trained["windows"]}&{r["tag"] for r in receipts}:
             raise ValueError("Validation window appears in calibration")
         base.update(schema="care_tracking_envelope_validation_v1",training_sha256=sha(compare),links={})
-        arr=np.vstack([p["upper"] for p in payloads])
+        upper=np.vstack([p["upper"] for p in payloads])
+        lower=np.vstack([p["lower"] for p in payloads])
         for i,link in enumerate(links):
             margin=trained["links"][link]["tracking_inflation_m"]
+            confirmed = int(np.count_nonzero(lower[:, i] > margin))
+            possible = int(np.count_nonzero(upper[:, i] > margin))
             base["links"][link]=dict(**vals[link],frozen_tracking_inflation_m=margin,
-                                     samples_over_frozen_margin=int((arr[:,i]>margin).sum()))
+                                     samples_over_frozen_margin=possible,
+                                     sampled_surface_confirmed_over_margin=confirmed,
+                                     geometric_bound_only_over_margin=possible-confirmed)
         save_json(out/"tracking_validation.json",base)
         return base
     base.update(schema="care_tracking_envelope_v1",links=vals,
@@ -304,4 +309,3 @@ def main():
 
 if __name__=="__main__":
     main()
-

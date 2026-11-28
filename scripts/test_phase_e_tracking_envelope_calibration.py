@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -16,10 +17,12 @@ sys.path.insert(
 )
 from calibrate_tracking_envelope import (
     SLOP,
+    aggregate,
     aligned_frames,
     calibration,
     displacements,
     primitive_samples,
+    sha,
 )
 from replay_tracking_envelope_incident import applied_margin, stop_path
 from signed_path_clearance import center_curve
@@ -96,6 +99,27 @@ class Calibration(unittest.TestCase):
                 applied_margin(old, value["tracking_inflation_m"]),
                 value["tracking_inflation_m"],
             )
+
+    def test_held_out_overruns_distinguish_material_points_from_upper_bounds(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "frames").mkdir()
+            data = out / "frames" / "test.npz"
+            np.savez(data, speed=np.zeros(4),
+                     lower=np.array([[.001], [.0019], [.0021], [.002]]),
+                     upper=np.array([[.001], [.0021], [.0021], [.002]]))
+            frozen = out / "frozen.json"
+            frozen.write_text(json.dumps({
+                "schema": "care_tracking_envelope_v1", "urdf_sha256": "same-robot",
+                "windows": [{"tag": "train"}],
+                "links": {"link4": {"tracking_inflation_m": .002}},
+            }))
+            receipt = dict(tag="test", stage="held_out", links=["link4"],
+                           samples=4, urdf_sha256="same-robot", frames_sha256=sha(data))
+            row = aggregate(out, [receipt], frozen)["links"]["link4"]
+        self.assertEqual(row["samples_over_frozen_margin"], 2)
+        self.assertEqual(row["sampled_surface_confirmed_over_margin"], 1)
+        self.assertEqual(row["geometric_bound_only_over_margin"], 1)
 
     def test_brake_path_reacts_before_boundary_and_has_a_far_negative_control(self):
         q = np.array([0.0] * 7)
