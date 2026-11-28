@@ -212,6 +212,7 @@ def dd(d, n):
             track_seq=ct["seq"],
             exec_ns=ct["st"],
             measured_phase_pause_ros_s=ct["pause"],
+            stopped_before_active_sample=ct.get("stopped_before_active_sample",False),
             plan=pl["id"],
             trigger=pl["reason"],
             audit_tx=c["tx"],
@@ -397,10 +398,8 @@ def dd(d, n):
     if opened is not None and opened[0] < end:
         spans.append((opened[0], end, opened[1], "window_end_right_censored"))
     with ZipFile(d["info"]["archive"]) as z:
-        replacements = [
-            json.loads(line)
-            for line in z.open("run/projector_traces/candidate_replacement.jsonl")
-        ]
+        from replacement_trace import records
+        replacements=records(z)
     for ev in replacements:
         if not valid(ev["ros_s"]):
             continue

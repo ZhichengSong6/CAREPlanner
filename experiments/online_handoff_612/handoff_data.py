@@ -18,6 +18,10 @@ sys.path.insert(
 
 C = collections.Counter
 
+REPLAN_REQUEST = re.compile(
+        r"smooth look-ahead replan requested execution_stamp_ns=(\d+) phase_s=([\d.]+) remaining_s=([\d.]+) count=(\d+)(?=\s|$|\x1b\[[0-9;]*m(?:\s|$))"
+    )
+
 
 def fields(s):
     return dict(w.split("=", 1) for w in s.split() if "=" in w)
@@ -212,9 +216,6 @@ def load(name):
         )
         for t, i, r, m, pr in startp.findall(log)
     }
-    reqp = re.compile(
-        r"smooth look-ahead replan requested execution_stamp_ns=(\d+) phase_s=([\d.]+) remaining_s=([\d.]+) count=(\d+)"
-    )
     accp = re.compile(
         r"accepted committed trajectory seq=(\d+) execution_stamp_ns=(\d+) duration="
     )
@@ -225,7 +226,7 @@ def load(name):
         *log.splitlines(),
         *(p / "low_level_tracker.log").read_text().splitlines(),
     ]:
-        rr = reqp.search(line)
+        rr = REPLAN_REQUEST.search(line)
         aa = accp.search(line)
         if not (rr or aa):
             continue
@@ -243,6 +244,12 @@ def load(name):
         if rr:
             st, ph, rem, ii = rr.groups()
             i = int(ii)
+            if i in req and req[i]["st"] != int(st):
+                # The independent rosout record is read first. A split stdout
+                # write can turn count=37 into a syntactically valid count=3.
+                if dualm:
+                    continue
+                raise ValueError("Conflicting native replan identities for the same counter")
             req[i] = dict(
                 id=i,
                 st=int(st),
@@ -428,7 +435,10 @@ def load(name):
         ct["vpeak"] = float(np.max(np.abs(m[m[:, 21] <= pre * 1e9 + 1, 7:14])))
         commits.append(ct)
     phase_samples = collections.defaultdict(list)
+    stopped_samples = collections.defaultdict(list)
     for _, rec in rows(p, "tracker_summary"):
+        if rec.get("execution_aborted")=="1" and rec.get("execution_state") in ("STOPPING","STOPPED_HOLD") and rec.get("stop_execution_stamp_ns")==rec.get("execution_stamp_ns"):
+            stopped_samples[int(rec["execution_stamp_ns"])].append((parse_ns(rec,"sample_ros_ns"),float(rec["phase_s"])))
         if rec.get("source") != "active_trajectory":
             continue
         phase = float(rec["phase_s"])
@@ -436,8 +446,19 @@ def load(name):
         phase_samples[int(rec["execution_stamp_ns"])].append((tick, phase))
     for ct in commits:
         samples = sorted(phase_samples[ct["st"]])
-        assert samples
         ct["tracker_log_t"] = ct["at"]
+        if not samples:
+            # E1 can stop an accepted trajectory before the first active reference
+            # is emitted. Use the measured stop sample and label that clock bound.
+            stops=sorted(stopped_samples[ct["st"]])
+            if not stops:raise ValueError(f"No active or aborted native sample for {ct['st']}")
+            first,phase=stops[0]
+            ct["at"]=round(first-phase,9)
+            ct["brake"]=first
+            ct["end"]=first
+            ct["pause"]=None
+            ct["stopped_before_active_sample"]=True
+            continue
         ct["at"] = round(samples[0][0] - samples[0][1], 9)
         # The phase clock can pause during a VBC hold. Use the local epoch at the first observed prefix crossing, or the last recorded phase if superseded earlier.
         t, ph = next(

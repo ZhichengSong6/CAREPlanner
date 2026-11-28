@@ -262,9 +262,8 @@ def native_grants(z, local, clock):
         clock, *zip(*[(r, state == "REPAIR") for r, state in regime]), 1.0
     )
 
-    events = list(
-        map(json.loads, z.open("run/projector_traces/candidate_replacement.jsonl"))
-    )
+    from replacement_trace import records
+    events=records(z)
     receipts = {
         int(e["request_id"]): e
         for e in events

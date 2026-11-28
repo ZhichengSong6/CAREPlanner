@@ -273,10 +273,8 @@ def measure(root, trial, tag, dedicated):
                     event=fields[b"event"].decode(),
                     plan=int(fields[b"plan_seq"]),
                 )
-        replacements = [
-            json.loads(line)
-            for line in archive.open("run/projector_traces/candidate_replacement.jsonl")
-        ]
+        from replacement_trace import records
+        replacements=records(archive)
         native = native_grant_times(
             archive.open("run/candidate_replacement_grant.csv"), win
         )

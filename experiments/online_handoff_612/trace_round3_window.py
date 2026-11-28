@@ -326,8 +326,8 @@ def grant_phases(archive, window):
     from replacement_timing import censored_p90, native_grant_times
 
     with ZipFile(archive) as z:
-        with z.open("run/projector_traces/candidate_replacement.jsonl") as stream:
-            events = [json.loads(line) for line in stream if line.strip()]
+        from replacement_trace import records
+        events=records(z)
         with z.open("run/candidate_replacement_grant.csv") as stream:
             issued = native_grant_times(stream, window)
     lo, hi = window["start_monotonic_s"], window["end_monotonic_s"]

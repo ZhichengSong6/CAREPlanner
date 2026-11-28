@@ -69,7 +69,6 @@ REQUIRED_MEMBERS = (
     "run/committed_trajectory.csv",
     "run/candidate_vbc_summary.csv",
     "run/execution_vbc_summary.csv",
-    "run/projector_traces/candidate_replacement.jsonl",
     "run/goal_stop_status.json",
     "run/waypoint_summary.csv",
     "run/geometry_observations.bag",
@@ -269,6 +268,8 @@ def retain(workspace, old, output, tag):
         archive = case / archive_name
         verify_sha(archive, receipt["result"]["archive_sha256"])
         with ZipFile(archive) as zipped:
+            from replacement_trace import records
+            replacement_count=len(records(zipped))
             for member in REQUIRED_MEMBERS:
                 if zipped.getinfo(member).file_size <= 0:
                     raise ValueError(f"Empty required member in {tag}: {member}")
@@ -359,6 +360,7 @@ def retain(workspace, old, output, tag):
             run_receipt=str(local_receipt),
             native_tracker="native_tracker_events.log",
             retained_rosout=projection,
+            replacement_trace_records=replacement_count,
             map_receipts=maps,
             tof_pairing="adapter"
             if adapter

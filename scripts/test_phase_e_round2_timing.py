@@ -18,6 +18,7 @@ sys.path[:0] = [
 ]
 os.environ.setdefault("CARE_612_ANALYSIS_TMP", "/tmp")
 from handoff_data import (
+    REPLAN_REQUEST,
     counter_dispositions,
     finish_request_counters,
     match_raw_headers,
@@ -27,6 +28,25 @@ from round2_report import geometry_release, ORIGINAL, stage_decision
 
 
 class RoundTimingTests(unittest.TestCase):
+    def test_interleaved_stdout_cannot_shorten_tracker_counter(self):
+        line="smooth look-ahead replan requested execution_stamp_ns=123 phase_s=0.10 remaining_s=0.20 count="
+        self.assertIsNone(REPLAN_REQUEST.search(line+"3[ERROR] ...7"))
+        self.assertEqual(REPLAN_REQUEST.search(line+"37\n")[4],"37")
+
+    def test_lazy_replacement_trace_needs_three_empty_streams_and_an_idle_scheduler(self):
+        import io
+        from zipfile import ZipFile
+        from replacement_trace import records
+        def archive(request):
+            z=ZipFile(io.BytesIO(),"w")
+            for key in ("trigger","request","grant"):
+                z.writestr("run/candidate_replacement_"+key+".csv",request if key=="request" else "")
+            z.writestr("run/local_planner_summary.csv","1200,sample candidate_replacement_trigger_count=0 candidate_replacement_pending=0 candidate_replacement_trigger_pending=0")
+            return z
+        with archive("") as z:self.assertEqual(records(z),[])
+        with archive("1000,request_id=1") as z:
+            with self.assertRaises(ValueError):records(z)
+
     def test_m4_includes_flight_from_cpp_authorization_and_receiver_contention(self):
         window = dict(
             start_wall_unix_s=100.0,
