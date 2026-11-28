@@ -60,7 +60,8 @@ def replay(workspace, roots, out):
         chains = sensor_chains(urdf.resolve())
         runtime = location / "baseline/fixed/runtime"
         trace = runtime / "outputs/cdf_model_ab" / (tag + "_observation.jsonl")
-        directions = [e for e in map(json.loads,trace.open()) if e["stage"] == "local_r1_observation_direction"]
+        with trace.open() as stream:
+            directions = [e for e in map(json.loads,stream) if e["stage"] == "local_r1_observation_direction"]
         archive = next(runtime.glob("*RESULT*zip"))
         if digest(archive) != receipt["result"]["archive_sha256"]:
             raise ValueError("Archive SHA mismatch: "+tag)
