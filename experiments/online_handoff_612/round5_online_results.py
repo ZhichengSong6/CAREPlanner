@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import numpy as np
 from explain_execution_violations import explain
+from explain_tracking_recovery import recovery_records
 
 from observation_gain import STUDY, read, write
 from score_tracking_stops import safety_replay
@@ -107,8 +108,14 @@ def aggregate(root, stage):
     comparison = {}
     csvrows = []
     monitor = []
+    recovery = []
     for r in results:
         scene = r["scene"]
+        evidence = stage.parent / "e3/windows" / (r["tag"] + ".json")
+        if evidence.exists():
+            timeline = read(stage / "window_scores" / (r["tag"] + ".json"))
+            for item in recovery_records(timeline, read(evidence), r["stops"]):
+                recovery.append(dict(tag=r["tag"], scene=scene, **item))
         for event in r["stops"]:
             capture = event.get("logged_target_only", {})
             monitor.append(
@@ -269,6 +276,25 @@ def aggregate(root, stage):
     )
     write_csv(stage / "online_results.csv", csvrows)
     write_csv(stage / "monitor_stops.csv", monitor)
+    if recovery:
+        write(
+            stage.parent / "e3" / (stage.name + "_stop_recovery.json"),
+            dict(
+                source="Native tracking stop, tracker owner acceptance, P0 planner starts, candidate audit result, E3 near-static hold slices. The amount held after a terminal before the next attempt describes recorded scheduling and is not the duration of the original safety fault.",
+                stops=recovery,
+            ),
+        )
+        write_csv(
+            stage.parent / "e3" / (stage.name + "_stop_recovery.csv"),
+            [
+                {
+                    **item,
+                    "last_terminal": json.dumps(item.get("last_terminal")),
+                    "attempts": json.dumps(item.get("attempts")),
+                }
+                for item in recovery
+            ],
+        )
     paired = []
     for d in ("e1", "e1r", "e4"):
         path = stage.parent / d / "online_results.csv"

@@ -18,6 +18,79 @@ point = importlib.import_module("explain_execution_violations").classify_point
 
 
 class StopTests(unittest.TestCase):
+    def test_recovery_after_expired_candidate_remains_tied_to_original_stop(self):
+        explain = importlib.import_module("explain_tracking_recovery").recovery_records
+        score = dict(
+            summary=dict(window=dict(end_ros_s=5, wall_s=6)),
+            timeline=dict(
+                trajectories=[
+                    dict(
+                        exec_ns=7,
+                        next_tracker_accept_ros_s=4.0,
+                        next_tracker_accept_wall_s=4.5,
+                        next_exec_ns=9,
+                    ),
+                    dict(exec_ns=9, next_tracker_accept_ros_s=None),
+                ],
+                plans=[
+                    dict(
+                        plan=1,
+                        trigger="tracking_stop_replan_measured",
+                        start_ros_s=1.1,
+                        finish_ros_s=1.2,
+                        verdict_ros_s=1.3,
+                        outcome="timeout",
+                        gate="start_continuity",
+                    ),
+                    dict(
+                        plan=2,
+                        trigger="new_reference",
+                        start_ros_s=4.5,
+                        verdict_ros_s=4.6,
+                        outcome="safe",
+                    ),
+                ],
+            ),
+        )
+        evidence = dict(
+            all_hold_slices=[
+                dict(
+                    execution_stamp_ns=7,
+                    measured_near_static=True,
+                    from_ros_ns=1e9,
+                    to_ros_ns=4.5e9,
+                    from_wall_s=1.5,
+                    to_wall_s=5,
+                    category="state_evidence",
+                    reason="tracker/map_stale",
+                    simultaneous=["other/after_terminal_until_next_attempt/none"],
+                )
+            ]
+        )
+        a, b = explain(
+            score,
+            evidence,
+            [
+                dict(stamp_ns=10**9, execution_stamp_ns=7, reason="map_stale"),
+                dict(stamp_ns=4_100_000_000, execution_stamp_ns=9, reason="unknown"),
+            ],
+        )
+        self.assertEqual(a["next_execution_stamp_ns"], 9)
+        self.assertEqual(
+            a["near_static_hold_after_terminal_until_next_attempt_wall_s"], 3
+        )
+        self.assertEqual(
+            (
+                a["plan_starts"],
+                a["last_terminal"]["gate"],
+                a["plan_starts_after_last_terminal"],
+            ),
+            (1, "start_continuity", 0),
+        )
+        self.assertEqual([v["plan"] for v in b["attempts"]], [2])
+        self.assertEqual(b["near_static_hold_wall_s"], 0)
+        self.assertEqual(b["status"], "window_ended_with_owner")
+
     def test_handoff_fraction_without_an_eligible_successor_is_unmeasured(self):
         summary = importlib.import_module("round5_online_results").quartiles
         self.assertIsNone(summary([None, ""]))
