@@ -183,6 +183,7 @@ def collect(current, previous):
         for folder in (previous, current)
         for p in (folder / "window_scores").glob("*.json")
     }
+    tickets = []
     for tag, path in sorted(allscores.items()):
         cpath = current / "c0" / (tag + ".json")
         if not cpath.is_file():
@@ -398,7 +399,36 @@ def collect(current, previous):
             )
             for e in real_exhaustions
         )
-        r.update(L2_exhausted=len(real_exhaustions), L2_handled=handled)
+        observed_actions = sum(
+            any(
+                x["lineage"] == e["lineage"]
+                and x["wall_s"] >= e["wall_s"] - 0.001
+                and (
+                    (
+                        x["state"] == "task_continue_known_space"
+                        and x["stage"]
+                        in ("plan_request_accepted", "plan_already_running")
+                    )
+                    or (
+                        x["state"] == "task_terminal_blocked_unobservable"
+                        and x["stage"] == "tracker_hold_observed"
+                    )
+                )
+                for x in named
+            )
+            for e in real_exhaustions
+        )
+        r.update(
+            L2_exhausted=len(real_exhaustions),
+            L2_handled=handled,
+            L2_followthrough=observed_actions,
+            terminal_intents=sum(
+                x["stage"] == "intent" and x.get("terminal") == "1" for x in named
+            ),
+            terminal_tracker_holds=sum(
+                x["stage"] == "tracker_hold_observed" for x in named
+            ),
+        )
         for x in named:
             dispositions.append(dict(tag=tag, **x))
         chains.extend(causal_rows(tag, n))
@@ -415,6 +445,26 @@ def collect(current, previous):
                     wait_s=e["wait_wall_s"],
                     right_censored=e["window_end_censored"],
                     next_plan=(e["next_plan"] or {}).get("plan_seq"),
+                )
+            )
+        for e in n.get("retry_reservations", []):
+            marker = e.get("native") or {}
+            tickets.append(
+                dict(
+                    tag=tag,
+                    source=e["source"],
+                    ticket_ros_s=e["ticket_ros_s"],
+                    key=e.get("key"),
+                    raw=e.get("raw"),
+                    audit=e.get("audit"),
+                    failure=e.get("failure"),
+                    wait_outcome=e.get("wait_outcome"),
+                    retry_wait_s=e.get("wait_s"),
+                    exact_wait=e.get("exact_wait"),
+                    next_plan=e.get("next_plan"),
+                    native_to_plan_s=marker.get("wait_wall_s"),
+                    window_censored=marker.get("window_end_censored"),
+                    reservation_wall_bracket_s=e["wall_bracket_s"],
                 )
             )
         for x in n["all_wrist"]:
@@ -534,6 +584,7 @@ def collect(current, previous):
         "停顿因果链": chains,
         "原生静默区间": spans,
         "状态证据耗尽": retries,
+        "唯一重试券": tickets,
         "腕部每次拒绝": wrists,
         "R1状态新鲜度": fresh,
         "请求回执": receipts,

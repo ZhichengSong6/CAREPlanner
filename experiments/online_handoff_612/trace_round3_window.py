@@ -183,7 +183,11 @@ def unique_receipts(requests, receipts):
 
 def joined_exhaustions(events, duration):
     wrists = {e["audit"]: e for e in events if e["event"] == "WRIST_EVIDENCE"}
-    next_plans = [e for e in events if e["event"] == "STATE_EVIDENCE_NEXT_PLAN"]
+    next_plans = [
+        e
+        for e in events
+        if e["event"] == "STATE_EVIDENCE_NEXT_PLAN" and e.get("outcome") == "next_plan"
+    ]
     out = []
     for e in (x for x in events if x["event"] == "STATE_EVIDENCE_EXHAUSTED"):
         match = next(
@@ -191,6 +195,7 @@ def joined_exhaustions(events, duration):
                 x
                 for x in next_plans
                 if x["key"] == e["key"]
+                and x.get("phase", "hold") == e.get("phase", "hold")
                 and x["raw"] == e["raw"]
                 and x["audit"] == e["audit"]
                 and x["wall_s"] >= e["wall_s"] - 1.0e-5
@@ -211,6 +216,98 @@ def joined_exhaustions(events, duration):
             )
         )
     return out
+
+
+def reservation_rows(archive, score, samples, joined, window):
+    """Recover first ticket reservation in frozen profiles where only a later hold was instrumented."""
+    native = [x for x in joined if x["exhausted"].get("phase") == "ticket_reserved"]
+    rows = []
+    with ZipFile(archive) as z, z.open("run/verification_outcome.csv") as stream:
+        failures = []
+        for line in stream:
+            if not line[:1].isdigit() or b"safety_gate=state_evidence " not in line:
+                continue
+            stamp, _, message = line.partition(b",")
+            fields = dict(t.split("=", 1) for t in message.decode().split() if "=" in t)
+            failures.append((int(stamp) * 1.0e-9, fields))
+    for w in score["state_evidence_waits"]:
+        ros = w["start_ros_s"]
+        lo = max((s["wall_s"] for s in samples if s["ros_s"] <= ros), default=0.0)
+        hi = min(
+            (s["wall_s"] for s in samples if s["ros_s"] >= ros),
+            default=window["end_monotonic_s"] - window["start_monotonic_s"],
+        )
+        nearby = [v for t, v in failures if -0.025 <= ros - t <= 0.025]
+        receipt = nearby[0] if len(nearby) == 1 else {}
+        raw = receipt.get("raw_candidate_stamp_ns")
+        audit = receipt.get("audited_trajectory_stamp_ns")
+        marker = next(
+            (
+                x
+                for x in native
+                if x["exhausted"]["audit"] == audit and x["exhausted"]["raw"] == raw
+            ),
+            None,
+        )
+        hold = next(
+            (
+                x
+                for x in joined
+                if x["exhausted"]["raw"] == raw and x["exhausted"]["audit"] == audit
+            ),
+            None,
+        )
+        keys = {
+            s["state_evidence_retry_pending"]
+            for s in samples
+            if ros <= s["ros_s"] <= w["end_ros_s"]
+            and s["state_evidence_retry_pending"] != "none"
+        }
+        next_plan = next(
+            (p for p in score["timeline"]["plans"] if p["start_ros_s"] > ros), None
+        )
+        rows.append(
+            dict(
+                source="native_ticket" if marker else "native_wait_summary",
+                ticket_ros_s=ros,
+                wall_bracket_s=[lo, hi],
+                key=hold["exhausted"]["key"]
+                if hold
+                else next(iter(keys))
+                if len(keys) == 1
+                else None,
+                raw=raw,
+                audit=audit,
+                failure=receipt.get("failure_kind"),
+                wait_outcome=w["reason"],
+                wait_s=w["wall_s"],
+                exact_wait=w["exact"],
+                native=marker,
+                next_plan=next_plan["plan"] if next_plan else None,
+                next_plan_ros_s=next_plan["start_ros_s"] if next_plan else None,
+            )
+        )
+    covered = {(r["raw"], r["audit"]) for r in rows if r["native"]}
+    for x in native:
+        e = x["exhausted"]
+        if (e["raw"], e["audit"]) not in covered:
+            rows.append(
+                dict(
+                    source="native_ticket",
+                    ticket_ros_s=e["ros_s"],
+                    wall_bracket_s=[e["wall_s"], e["wall_s"]],
+                    key=e["key"],
+                    raw=e["raw"],
+                    audit=e["audit"],
+                    failure=e["failure_kind"],
+                    wait_outcome=None,
+                    wait_s=None,
+                    exact_wait=False,
+                    native=x,
+                    next_plan=(x["next_plan"] or {}).get("plan_seq"),
+                )
+            )
+    return rows
 
 
 def grant_phases(archive, window):
@@ -267,7 +364,8 @@ def run(workspace, output, tag):
     spells = silent_spells(samples, duration)
     receipts = [e for e in events if e["event"] == "SMOOTH_REQUEST_RECEIPT"]
     paired = unique_receipts(score["timeline"]["requests"], receipts)
-    exhausted = joined_exhaustions(events, duration)
+    joined = joined_exhaustions(events, duration)
+    exhausted = [x for x in joined if x["exhausted"].get("phase", "hold") == "hold"]
     with (root / (tag + "_observation.jsonl")).open() as stream:
         fresh = [json.loads(line) for line in stream if '"r1_joint_freshness"' in line]
     fresh = [
@@ -371,6 +469,7 @@ def run(workspace, output, tag):
         task_dispositions=task,
         request_pairs=paired,
         state_evidence=exhausted,
+        retry_reservations=reservation_rows(archive, score, samples, joined, w),
         all_wrist=[e for e in events if e["event"] == "WRIST_EVIDENCE"],
         r1_freshness=fresh,
         chains=chains,

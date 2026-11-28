@@ -74,6 +74,7 @@ class RoundThreeWindowTest(unittest.TestCase):
             ),
             dict(
                 event="STATE_EVIDENCE_NEXT_PLAN",
+                outcome="next_plan",
                 key="other",
                 raw="101",
                 audit="102",
@@ -87,6 +88,14 @@ class RoundThreeWindowTest(unittest.TestCase):
         self.assertEqual(r["wrist"]["detail"]["reason"], "snapshot_stale")
         data.append(dict(data[-1], key="K"))
         self.assertFalse(joined_exhaustions(data, 6.0)[0]["window_end_censored"])
+        # A reservation and a later hold can have identical key/raw/audit.
+        # Neither a reservation nor process shutdown is evidence that the hold was followed by motion planning.
+        data[-1].update(phase="ticket_reserved")
+        data.append(dict(data[-1],phase="hold",outcome="censored_shutdown"))
+        data.insert(0,dict(start,phase="ticket_reserved",wall_s=2.7))
+        reserved,held=joined_exhaustions(data,6.)
+        self.assertFalse(reserved["window_end_censored"])
+        self.assertTrue(held["window_end_censored"])
 
     def test_silent_hold_counts_since_onset_and_keeps_separate_episodes(self):
         rows = [
