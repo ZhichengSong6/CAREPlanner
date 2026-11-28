@@ -53,6 +53,18 @@ class ViewpointEvidenceTest(unittest.TestCase):
         self.assertIsNone(match_update(*args[:3],{"different_packet"},cell))
         event["filtered_sha"]="wrong";self.assertIsNone(match_update(*args))
 
+    def test_prerequisite_requires_a_live_node_response(self):
+        from unittest.mock import MagicMock
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"experiments/online_handoff_612"))
+        from check_live_ros_node import check
+        proxy=MagicMock()
+        endpoint=proxy.return_value.__enter__.return_value
+        endpoint.lookupNode.return_value=(1,"","http://node:5000")
+        endpoint.getPid.return_value=(1,"",125)
+        self.assertEqual(check("http://master","/guard",.2,proxy)["pid"],125)
+        endpoint.getPid.return_value=(-1,"",0)
+        self.assertFalse(check("http://master","/guard",.05,proxy)["ready"])
+
     def test_native_grid_preserves_axis_order(self):
         nz=4;step=32+nz;row=step*3
         data=bytearray(2*row)

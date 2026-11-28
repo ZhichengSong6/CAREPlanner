@@ -217,6 +217,14 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if tracking:
             from tracking_deployment import install_tracking
             changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
+            # The fixed launcher already requires this exact node before arming.
+            # Query the master and the node directly inside its original 3 s limit.
+            entry=Path("scripts/wait_required_ros_node.py")
+            check=Path(__file__).with_name("check_live_ros_node.py")
+            dest=runtime/entry;temporary=dest.with_suffix(".live")
+            shutil.copyfile(check,temporary);shutil.copymode(dest,temporary);os.replace(temporary,dest)
+            changed.append(entry)
+            deployment["startup_node_check"]=dict(file=str(entry),sha256=digest(check))
         if stage in ("chain_target", "chain") or tracking:
             recorder = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
             script = runtime / recorder
