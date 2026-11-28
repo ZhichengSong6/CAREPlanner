@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
+)
+from run_baseline import checked_snapshot, round3_switches
+from trace_round3_window import (
+    joined_exhaustions,
+    native_events,
+    silent_spells,
+    unique_receipts,
+)
+
+
+class RoundThreeWindowTest(unittest.TestCase):
+    def test_each_treatment_adds_exactly_one_behavior(self):
+        order = ("measure_first", "measure", "contract", "budget", "snapshot")
+        flags = (
+            "CARE_REPLACEMENT_GRANT_DISPATCH",
+            "CARE_REPLACEMENT_LOCAL_DIRECTION_CONTRACT",
+            "CARE_REPLACEMENT_BUDGET_V3",
+            "CARE_REPLACEMENT_SNAPSHOT_COMPUTE",
+        )
+        for a, b, flag in zip(order, order[1:], flags):
+            before, after = round3_switches(a), round3_switches(b)
+            self.assertEqual([k for k in before if before[k] != after[k]], [flag])
+        self.assertEqual(
+            round3_switches("snapshot")["CARE_REPLACEMENT_BUDGET_EVIDENCE_BONUS"],
+            "false",
+        )
+
+    def test_source_and_binary_pinned(self):
+        def digest(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            binary, source = folder / "node", folder / "source.py"
+            binary.write_bytes(b"binary")
+            source.write_bytes(b"implementation")
+            manifest = dict(
+                files={source.name: digest(source)}, native_sha256=digest(binary)
+            )
+            (folder / "round3_sources.json").write_text(json.dumps(manifest))
+            self.assertEqual(checked_snapshot(folder, binary, digest), manifest)
+            source.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "Frozen source"):
+                checked_snapshot(folder, binary, digest)
+            binary.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "executable"):
+                checked_snapshot(folder, binary, digest)
+
+    def test_exhaustion_at_same_raw_matches_key_and_is_window_censored(self):
+        start = dict(
+            event="STATE_EVIDENCE_EXHAUSTED",
+            key="K",
+            raw="101",
+            audit="102",
+            wall_s=3.0,
+        )
+        data = [
+            start,
+            dict(
+                event="WRIST_EVIDENCE",
+                audit="102",
+                detail={"reason": "snapshot_stale"},
+                wall_s=2.5,
+            ),
+            dict(
+                event="STATE_EVIDENCE_NEXT_PLAN",
+                key="other",
+                raw="101",
+                audit="102",
+                wall_s=4.0,
+                wait_wall_s=1.0,
+            ),
+        ]
+        r = joined_exhaustions(data, 6.0)[0]
+        self.assertTrue(r["window_end_censored"])
+        self.assertEqual(r["wait_wall_s"], 3.0)
+        self.assertEqual(r["wrist"]["detail"]["reason"], "snapshot_stale")
+        data.append(dict(data[-1], key="K"))
+        self.assertFalse(joined_exhaustions(data, 6.0)[0]["window_end_censored"])
+
+    def test_silent_hold_counts_since_onset_and_keeps_separate_episodes(self):
+        rows = [
+            dict(event=name, wall_s=t, silent_wall_s=str(d))
+            for name, t, d in (
+                ("LIVENESS_SAMPLE", 1.0, 0.0),
+                ("LIVENESS_STALL", 3.5, 2.5),
+                ("LIVENESS_STALL", 4.0, 3.0),
+                ("LIVENESS_SAMPLE", 4.5, 0.0),
+                ("LIVENESS_STALL", 8.5, 2.5),
+            )
+        ]
+        spells = silent_spells(rows, 9.0)
+        self.assertEqual([x["confirmed_s"] for x in spells], [3.0, 2.5])
+        self.assertEqual(spells[0]["end_uncertainty_s"], 0.5)
+
+    def test_ros_latest_symlink_does_not_double_count_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "id").mkdir()
+            (folder / "latest").symlink_to("id")
+            (folder / "id/rosout.log").write_text(
+                "3.05 INFO n [x] [topics: /rosout] [SMOOTH_REQUEST_RECEIPT] receipt_seq=1 wall_ns=10000000000 execution_stamp_ns=7\n"
+            )
+            win = dict(
+                start_wall_unix_s=9.0, start_monotonic_s=0.0, end_monotonic_s=2.0
+            )
+            receipts = native_events(folder, win)
+            self.assertEqual(len(receipts), 1)
+            paired = unique_receipts(
+                [dict(req=1, req_ros_s=3.0, out_exec_ns=7)], receipts
+            )
+            self.assertEqual(paired[0]["basis"], "execution_stamp")
+
+    def test_unused_credit_budget_cannot_supply_an_empirical_success_rate(self):
+        from report_round3 import release
+
+        rows = [
+            dict(
+                scene="empty",
+                group="pool",
+                M6_replacement_static_s=6.0,
+                M2_static_s=25.0,
+            )
+            for _ in range(6)
+        ]
+        base = dict(
+            scene="empty",
+            group="snapshot",
+            L1_s=0.0,
+            L2_handled=0,
+            L2_exhausted=0,
+            L3_errors=0,
+            M2_static_s=20.0,
+            M3_longest_s=2.0,
+            M6_replacement_static_s=5.0,
+            M4_native_p90_upper_ms=100.0,
+            lock_p90_upper_ms=10.0,
+            guard_pass=True,
+        )
+        rows.extend(dict(base) for _ in range(3))
+        result = release(rows, "snapshot")["empty"]
+        self.assertIsNone(result["gates"]["L2"])
+        self.assertFalse(result["pass_all"])
+        rows[-1].update(L2_handled=1, L2_exhausted=1)
+        self.assertTrue(release(rows, "snapshot")["empty"]["pass_all"])
+
+
+if __name__ == "__main__":
+    unittest.main()

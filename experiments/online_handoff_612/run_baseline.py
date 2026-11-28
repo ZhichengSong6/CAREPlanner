@@ -8,15 +8,52 @@ import sys
 from pathlib import Path
 
 
-def run(workspace, tag, scene, stage, native):
+ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot")
+
+
+def round3_switches(stage):
+    if stage not in ROUND3_STAGES:
+        raise ValueError("Unknown round-three stage: " + stage)
+    switches = {
+        "CARE_LIVENESS_DIAGNOSTICS": True,
+        "CARE_GRANT_PHASE_TIMING": True,
+        "CARE_STATE_EVIDENCE_DIAGNOSTICS": True,
+        "CARE_REPLACEMENT_DEDICATED_TICK": True,
+        "CARE_REPLACEMENT_GRANT_DISPATCH": stage != "measure_first",
+        "CARE_REPLACEMENT_LOCAL_DIRECTION_CONTRACT": stage
+        in ("contract", "budget", "snapshot"),
+        "CARE_REPLACEMENT_BUDGET_V3": stage in ("budget", "snapshot"),
+        "CARE_REPLACEMENT_SNAPSHOT_COMPUTE": stage == "snapshot",
+        "CARE_REPLACEMENT_BUDGET_EVIDENCE_BONUS": False,
+    }
+    return {name: str(enabled).lower() for name, enabled in switches.items()}
+
+
+def checked_snapshot(source_tree, native, digest):
+    import json
+
+    if source_tree is None or native is None:
+        raise ValueError(
+            "Provide the frozen round-three source tree and compiled planner"
+        )
+    manifest = json.loads((source_tree / "round3_sources.json").read_bytes())
+    if digest(native) != manifest["native_sha256"]:
+        raise ValueError("Planner executable differs from the frozen cohort")
+    for rel, expected in manifest["files"].items():
+        if digest(source_tree / rel) != expected:
+            raise ValueError("Frozen source differs from the cohort: " + rel)
+    return manifest
+
+
+def run(workspace, tag, scene, stage, native, source_tree=None):
     lock_dir = workspace / ".runtime_tmp"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / (tag + ".run.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return run_window(workspace, tag, scene, stage, native)
+        return run_window(workspace, tag, scene, stage, native, source_tree)
 
 
-def run_window(workspace, tag, scene, stage, native):
+def run_window(workspace, tag, scene, stage, native, source_tree=None):
     study = workspace / "experiments/unknown_task_lookahead_20261117"
     sys.path[:0] = [str(study / "revisions/terminal_brake_followup"), str(study)]
     from run_empty_scene_control import prepare_control
@@ -30,6 +67,11 @@ def run_window(workspace, tag, scene, stage, native):
         else "false",
         "CARE_REPLACEMENT_GRANT_DISPATCH": "true" if stage == "dispatch" else "false",
     }
+    round3 = stage in ROUND3_STAGES
+    snapshot = None
+    if round3:
+        snapshot = checked_snapshot(source_tree, native, digest)
+        changes.update(round3_switches(stage))
     receipt = folder / "baseline/runs" / (tag + ".json")
     if receipt.is_file():
         prior = read(receipt)
@@ -42,6 +84,22 @@ def run_window(workspace, tag, scene, stage, native):
                 for key, value in changes.items()
             )
         ):
+            if round3:
+                installed = read(folder / "deployment.json")["handoff_612_changes"]
+                for relative, expected in snapshot["files"].items():
+                    if installed.get(relative) != expected:
+                        raise ValueError(
+                            "Existing window used different source: " + relative
+                        )
+                from private_runtime import NATIVE
+
+                if (
+                    installed.get("devel/lib/egocentric_arm_planner/" + NATIVE)
+                    != snapshot["native_sha256"]
+                ):
+                    raise ValueError(
+                        "Existing window used a different planner executable"
+                    )
             return receipt
         raise ValueError(
             "This tag already belongs to a different or unfinished window: " + tag
@@ -81,12 +139,16 @@ def run_window(workspace, tag, scene, stage, native):
             reference_sources=manifest["native_and_online_sources"],
         ),
     )
-    if stage in ("p0", "p1a", "dispatch"):
+    if stage in ("p0", "p1a", "dispatch") or round3:
         from private_runtime import install, SOURCES, NATIVE
 
         if native is None or not native.is_file():
             raise ValueError("Provide the compiled 612 planner binary for P0")
-        checkout = Path(__file__).resolve().parents[2]
+        checkout = (
+            source_tree.resolve()
+            if source_tree
+            else Path(__file__).resolve().parents[2]
+        )
         install(runtime, checkout, native.resolve())
         binaries = [
             Path(subdir) / entry
@@ -97,21 +159,25 @@ def run_window(workspace, tag, scene, stage, native):
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
         changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
-        if stage in ("p1a", "dispatch"):
-            for name in (
+        if stage in ("p1a", "dispatch") or round3:
+            common = (
                 "vbc_blocker_aware_acquisition_impl.py",
                 "vbc_multi_deadline_obligation_impl.py",
                 "candidate_replacement_runtime.py",
                 "replacement_execution_runtime.py",
-            ):
-                relative = Path("src/care_visibility_cdf/scripts") / name
+            )
+            extra = [Path("src/care_visibility_cdf/scripts") / name for name in common]
+            if round3:
+                # The same immutable snapshot supplies both copied sources and the native build.
+                extra.extend(Path(p) for p in snapshot["additional_files"])
+            for relative in dict.fromkeys(extra):
                 dest = runtime / relative
                 # The frozen launcher starts the R1 Python entry from this private source tree.
                 tmp = dest.with_suffix(".new")
                 shutil.copy2(checkout / relative, tmp)
                 os.replace(tmp, dest)
                 if digest(dest) != digest(checkout / relative):
-                    raise ValueError("Private R1 runtime source differs: " + name)
+                    raise ValueError("Private runtime source differs: " + str(relative))
                 changed.append(relative)
         base = Path("outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime")
         for group in ("files", "entry_files", "binaries"):
@@ -119,7 +185,7 @@ def run_window(workspace, tag, scene, stage, native):
             if not isinstance(records, list):
                 continue
             for item in records:
-                if not isinstance(item, dict) or not "path" in item:
+                if not isinstance(item, dict) or "path" not in item:
                     continue
                 path = Path(item["path"])
                 if base not in path.parents:
@@ -133,6 +199,8 @@ def run_window(workspace, tag, scene, stage, native):
         deployment["handoff_612_changes"] = {
             str(rel): digest(runtime / rel) for rel in changed
         }
+        if round3:
+            deployment["round3_source_revision"] = snapshot["revision"]
         save(folder / "deployment.json", deployment)
     return launch_diagnostic(folder, window, changes)
 
@@ -143,13 +211,23 @@ if __name__ == "__main__":
     parser.add_argument("--scene", choices=["clutter", "empty"], required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument(
-        "--stage", choices=["baseline", "p0", "p1a", "dispatch"], default="baseline"
+        "--stage",
+        choices=["baseline", "p0", "p1a", "dispatch", *ROUND3_STAGES],
+        default="baseline",
     )
+    parser.add_argument("--source-tree", type=Path)
     parser.add_argument("--native", type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:
         parser.error("Use a short alphanumeric ROS run tag.")
     print(
-        run(args.workspace.resolve(), args.tag, args.scene, args.stage, args.native),
+        run(
+            args.workspace.resolve(),
+            args.tag,
+            args.scene,
+            args.stage,
+            args.native,
+            args.source_tree,
+        ),
         flush=True,
     )
