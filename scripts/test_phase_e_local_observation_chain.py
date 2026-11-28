@@ -190,6 +190,11 @@ class StepTests(unittest.TestCase):
         )
         self.assertIsNotNone(candidate)
         self.assertLessEqual(candidate["q"][0] - live[0], 0.05)
+        # Real directed window moved another 0.414 mrad opposite the R1 direction
+        # after the seed sample and before native planning.
+        self.assertLess(abs(candidate["q"][0]-(live[0]-.000414)),.05)
+        self.assertAlmostEqual(candidate["target_margin_m"],runtime._fov_objective(
+            np.zeros((8,3)),np.asarray(candidate["q"]),1))
 
     def advance(self, chain, clock, sent, amount=0.0):
         torch = SimpleNamespace(as_tensor=lambda x, **kw: Tensor(x), float32=np.float32)

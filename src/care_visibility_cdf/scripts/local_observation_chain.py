@@ -12,6 +12,7 @@ from local_chain_rays import CELL, RAY_COUNTS, RawRayJoin, cell_center, cell_key
 
 STEP = 0.05
 GAIN = 0.005
+PROPOSAL_LIMIT = STEP - 0.001
 NEAR = -0.020
 CORNERS = np.array(list(product((-0.5, 0.5), repeat=3))) * CELL
 
@@ -90,7 +91,13 @@ def select_step(runtime, seed, points, candidates, minimum_g, direction_origin=N
             diagnostics.append(dict(sensor=int(sid), reason="invalid_r1_joint_mask"))
             continue
         # Float32 round-off in the existing .05-rad proposal never expands the bound.
-        q = seed + np.clip(delta, -STEP, STEP) * mask
+        displacement = np.clip(delta, -STEP, STEP) * mask
+        max_delta = np.max(np.abs(displacement))
+        # Leave room for measured motion between optical evaluation and native
+        # admission. The native check still uses the actual start and 0.05 rad.
+        if max_delta > PROPOSAL_LIMIT:
+            displacement *= PROPOSAL_LIMIT / max_delta
+        q = seed + displacement
         if (
             np.max(np.abs(q - seed)) <= 1e-6
             or np.any(q < runtime.q_min_np)
@@ -726,6 +733,7 @@ def assemble(runtime):
         "configured",
         requested_cell=chain.requested,
         step_limit_rad=STEP,
+        proposal_limit_rad=PROPOSAL_LIMIT,
         minimum_gain_m=GAIN,
         full_fov_margin_m=NEAR,
         target_scope="original_live_obligation",
