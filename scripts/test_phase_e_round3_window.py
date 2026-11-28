@@ -163,6 +163,24 @@ class RoundThreeWindowTest(unittest.TestCase):
         rows[-1].update(L2_handled=1, L2_exhausted=1)
         self.assertTrue(release(rows, "snapshot")["empty"]["pass_all"])
 
+    def test_last_action_credit_needs_its_own_execution_or_terminal_receipt(self):
+        from report_round3 import signed_disposition
+
+        debit = dict(wall_ns="1000", mode_epoch="4", lineage="9/obligation/18",
+                     execution_stamp_ns="500")
+        running = dict(debit, wall_ns="1001", terminal="0", state="task_continue_known_space",
+                       stage="plan_request_accepted")
+        stale = [dict(running, mode_epoch="3"), dict(running, execution_stamp_ns="499"),
+                 dict(running, wall_ns="999"), dict(running, lineage="9/obligation/19")]
+        self.assertEqual(signed_disposition(debit, stale), (False, False))
+        self.assertEqual(signed_disposition(debit, [running]), (True, True))
+        terminal = dict(running, terminal="1", state="task_terminal_blocked_unobservable",
+                        stage="intent", execution_stamp_ns="0", intent_ros_ns="22")
+        other_stop = dict(terminal, stage="tracker_hold_observed", intent_ros_ns="21")
+        self.assertEqual(signed_disposition(debit, [terminal, other_stop]), (True, False))
+        self.assertEqual(signed_disposition(debit, [terminal, dict(other_stop, intent_ros_ns="22")]),
+                         (True, True))
+
 
 if __name__ == "__main__":
     unittest.main()

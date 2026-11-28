@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import csv
+import gzip
 import json
 from pathlib import Path
 from statistics import median
@@ -158,6 +159,31 @@ def causal_rows(tag, native):
     return rows
 
 
+def signed_disposition(debit, dispositions):
+    """Match a last credit to this epoch/lineage and the signed execution or terminal intent."""
+    start = int(debit["wall_ns"])
+    eligible = [
+        d for d in dispositions
+        if d["lineage"] == debit["lineage"] and d["mode_epoch"] == debit["mode_epoch"]
+        and int(d["wall_ns"]) >= start
+    ]
+    continuation = [
+        d for d in eligible if d["state"] == "task_continue_known_space"
+        and d["execution_stamp_ns"] == debit["execution_stamp_ns"]
+    ]
+    terminal = [
+        d for d in eligible if d["state"] == "task_terminal_blocked_unobservable"
+        and d["stage"] == "intent" and d["terminal"] == "1"
+    ]
+    intents = {d["intent_ros_ns"] for d in terminal}
+    acted = any(d["stage"] in ("plan_request_accepted", "plan_already_running")
+                for d in continuation) or any(
+        d["stage"] == "tracker_hold_observed" and d["terminal"] == "1"
+        and d["intent_ros_ns"] in intents for d in eligible
+    )
+    return bool(continuation or terminal), acted
+
+
 def collect(current, previous):
     historical = {
         e["tag"]: e for e in read(current / "liveness_historical.json")["windows"]
@@ -184,6 +210,8 @@ def collect(current, previous):
         for p in (folder / "window_scores").glob("*.json")
     }
     tickets = []
+    ledger = []
+    cooldown = []
     for tag, path in sorted(allscores.items()):
         cpath = current / "c0" / (tag + ".json")
         if not cpath.is_file():
@@ -248,6 +276,12 @@ def collect(current, previous):
                     category + "_" + k + "_mm": millis(v)
                     for category, obj in u.items()
                     for k, v in obj["to_centers_m"].items()
+                },
+                **{
+                    category + "_" + geometry + "_" + k + "_mm": millis(v)
+                    for category, obj in u.items()
+                    for geometry in ("to_closed_cubes_lower_m", "to_closed_cubes_upper_m")
+                    for k, v in obj[geometry].items()
                 },
             )
         )
@@ -322,10 +356,17 @@ def collect(current, previous):
                 L5_echo=f["counts"]["blocked_region_echo"],
                 **{"funnel_" + k: v for k, v in f["counts"].items()},
             )
-            outcomes.extend(
-                dict(tag=tag, scene=scene, group=group, outcome=k, requests=v)
-                for k, v in f["final_counts"].items()
-            )
+            for classification, counts in (
+                ("final_class", f["final_class_counts"]),
+                ("final_family", f["final_family_counts"]),
+                ("recorded_result", f["final_counts"]),
+                ("native_disposition", f["native_dispositions"]),
+            ):
+                outcomes.extend(
+                    dict(tag=tag, scene=scene, group=group, classification=classification,
+                         outcome=k, requests=v)
+                    for k, v in counts.items()
+                )
         npath = current / "native" / (tag + ".json")
         if not npath.is_file():
             continue
@@ -388,40 +429,91 @@ def collect(current, previous):
             if x["event"] == "REPLACEMENT_COMMITTED" and int(x["remaining"]) == 0
         ]
         named = n["task_dispositions"]
-        handled = sum(
-            any(
-                x["stage"] == "intent"
-                and x["state"]
-                in ("task_continue_known_space", "task_terminal_blocked_unobservable")
-                and x["lineage"] == e["lineage"]
-                and x["wall_s"] >= e["wall_s"] - 0.001
-                for x in named
-            )
-            for e in real_exhaustions
-        )
-        observed_actions = sum(
-            any(
-                x["lineage"] == e["lineage"]
-                and x["wall_s"] >= e["wall_s"] - 0.001
-                and (
-                    (
-                        x["state"] == "task_continue_known_space"
-                        and x["stage"]
-                        in ("plan_request_accepted", "plan_already_running")
-                    )
-                    or (
-                        x["state"] == "task_terminal_blocked_unobservable"
-                        and x["stage"] == "tracker_hold_observed"
+        with gzip.open(current / "native" / (tag + "_events.jsonl.gz"), "rt") as source:
+            for event in map(json.loads, source):
+                kind = event["event"]
+                if kind not in (
+                    "REPLACEMENT_BUDGET",
+                    "REPLACEMENT_RESULT",
+                    "REPLACEMENT_COMMITTED",
+                    "REPLACEMENT_BUDGET_EVIDENCE",
+                ):
+                    continue
+                ledger.append(
+                    dict(
+                        tag=tag,
+                        kind=kind,
+                        ledger=event.get(
+                            "ledger",
+                            event.get(
+                                "budget_kind",
+                                "committed_only"
+                                if kind
+                                in (
+                                    "REPLACEMENT_COMMITTED",
+                                    "REPLACEMENT_BUDGET_EVIDENCE",
+                                )
+                                else "legacy_shared",
+                            ),
+                        ),
+                        wall_s=event["wall_s"],
+                        ros_s=event["ros_s"],
+                        request_id=event.get("request_id"),
+                        mode_epoch=event.get("mode_epoch"),
+                        lineage=event.get("lineage"),
+                        result=event.get("result", event.get("reason")),
+                        remaining=event.get("remaining"),
+                        committed_before=event.get("committed_before"),
+                        committed_after=event.get("committed_after"),
+                        steering_before=event.get(
+                            "attempts_before", event.get("before")
+                        ),
+                        steering_after=event.get("attempts_after"),
+                        execution_stamp_ns=event.get("execution_stamp_ns"),
+                        old_token=event.get("old_token"),
+                        new_token=event.get("new_token"),
                     )
                 )
-                for x in named
-            )
-            for e in real_exhaustions
-        )
+                if (
+                    kind != "REPLACEMENT_RESULT"
+                    or event.get("budget_kind") != "committed_only"
+                    or event.get("new_token") != "none"
+                    or not fpath.is_file()
+                ):
+                    continue
+                now = int(event["wall_ns"])
+                following = []
+                for request in f["requests"]:
+                    deadline = request.get("native_deadline_wall_ns")
+                    if (
+                        not request.get("native_granted")
+                        or deadline is None
+                        or str(request.get("obligation_id")) != event["lineage"]
+                        or str(request.get("mode_epoch")) != event["mode_epoch"]
+                    ):
+                        continue
+                    issue = int(deadline) - 10_000_000_000
+                    if issue > now:
+                        following.append((issue, request["request_id"]))
+                earliest = min(following, default=None)
+                cooldown.append(
+                    dict(
+                        tag=tag,
+                        request=event["request_id"],
+                        lineage=event["lineage"],
+                        result=event["result"],
+                        actual_remaining=event["remaining"],
+                        next_native_grant=earliest[1] if earliest else None,
+                        to_next_same_lineage_s=(earliest[0] - now) / 1.0e9
+                        if earliest
+                        else None,
+                    )
+                )
+        matched = [signed_disposition(debit, named) for debit in real_exhaustions]
         r.update(
             L2_exhausted=len(real_exhaustions),
-            L2_handled=handled,
-            L2_followthrough=observed_actions,
+            L2_handled=sum(handled for handled, _ in matched),
+            L2_followthrough=sum(acted for _, acted in matched),
             terminal_intents=sum(
                 x["stage"] == "intent" and x.get("terminal") == "1" for x in named
             ),
@@ -589,6 +681,8 @@ def collect(current, previous):
         "R1状态新鲜度": fresh,
         "请求回执": receipts,
         "任务状态": dispositions,
+        "预算流水": ledger,
+        "无效尝试到下次同源授权": cooldown,
         "替代结果": outcomes,
         "PLAN_BLOCKED": block,
         "分组PLAN_BLOCKED": blocking_cohorts,
@@ -640,6 +734,111 @@ def release(rows, stage):
     return out
 
 
+def plot_windows(path, rows):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+    from matplotlib.lines import Line2D
+
+    stages = ("pool", "measure", "contract", "budget", "snapshot")
+    labels = ("611/P0", "计量", "C2", "C2+C3", "C2+C3+C5")
+    metrics = ("M2_static_s", "M6_replacement_static_s", "L1_s", "lock_p90_ms")
+    axes_titles = (
+        "实测近静止总时长（s）",
+        "等替代候选时近静止（s）",
+        "原生静默保持（s）",
+        "授权等锁 p90（ms）",
+    )
+    with plt.rc_context(
+        {
+            "font.sans-serif": [
+                "Noto Sans CJK SC",
+                "Noto Sans CJK JP",
+                "WenQuanYi Zen Hei",
+                "DejaVu Sans",
+            ],
+            "axes.unicode_minus": False,
+        }
+    ):
+        fig, axes = plt.subplots(4, 2, sharex=True, sharey="row", figsize=(10.2, 9.0))
+        fig.subplots_adjust(
+            left=0.105, right=0.98, bottom=0.11, top=0.91, hspace=0.24, wspace=0.13
+        )
+        for col, (scene, color, title) in enumerate(
+            (("clutter", "#096974", "height_clutter"), ("empty", "#7148a5", "空场"))
+        ):
+            pool = [r for r in rows if r["scene"] == scene and r["group"] == "pool"]
+            for i, (k, label) in enumerate(zip(metrics, axes_titles)):
+                ax = axes[i, col]
+                if i == 0:
+                    ax.set_title(title)
+                if not col:
+                    ax.set_ylabel(label)
+                for idx, stage in enumerate(stages):
+                    values = [
+                        r[k]
+                        for r in rows
+                        if r["scene"] == scene
+                        and r["group"] == stage
+                        and r.get(k) is not None
+                    ]
+                    if not values:
+                        continue
+                    x = [
+                        idx + (v - (len(values) - 1) * 0.5) * 0.085
+                        for v in range(len(values))
+                    ]
+                    ax.scatter(x, values, s=26, color=color, alpha=0.8, zorder=3)
+                    ax.plot(
+                        [idx - 0.23, idx + 0.23],
+                        [median(values)] * 2,
+                        color="#172e39",
+                        lw=2.1,
+                        zorder=4,
+                    )
+                threshold = (
+                    median(r[k] for r in pool)
+                    if i == 0
+                    else min(r[k] for r in pool)
+                    if i == 1
+                    else 0
+                    if i == 2
+                    else 30
+                )
+                ax.axhline(threshold, color="#a55734", dashes=(4, 3), lw=1.2)
+                ax.grid(axis="y", alpha=0.15)
+                ax.set_axisbelow(True)
+                ax.set_xlim(-0.45, 4.45)
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
+                if i == 3:
+                    ax.set_xticks(range(len(labels)))
+                    ax.set_xticklabels(labels)
+        fig.suptitle("case014 实测窗口与判定门槛", fontsize=16)
+        handles = [
+            Line2D([], [], marker="o", ls="", color="#096974", label="单次运行"),
+            Line2D([], [], color="#172e39", lw=2, label="组内中位数"),
+            Line2D([], [], color="#a55734", ls="--", label="该场景、该指标的门槛"),
+        ]
+        fig.legend(
+            handles=handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.036),
+            ncol=3,
+            frameon=False,
+        )
+        fig.text(
+            0.5,
+            0.012,
+            "每个场景的基线池含 6 窗，各新配置含 3 窗。历史 L1 使用区间归因，原生等锁计量始于本轮。",
+            ha="center",
+            fontsize=9,
+        )
+        fig.savefig(path, dpi=170)
+        plt.close(fig)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, required=True)
@@ -658,6 +857,7 @@ def main():
             raise ValueError(
                 "Expected 26 historical and 26 measured windows with scored final cohorts"
             )
+        plot_windows(cur / "round3_performance.png", tabs["窗口"])
     workbook(cur / "round3_results.xlsx", tabs)
     with (cur / "round3_windows.csv").open("w", newline="") as f:
         keys = list(dict.fromkeys(k for r in tabs["窗口"] for k in r))
