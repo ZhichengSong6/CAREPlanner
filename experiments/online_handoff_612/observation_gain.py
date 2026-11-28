@@ -236,8 +236,13 @@ def bound_bin_clock_gains(first_free, first_hit, initial, roi, edges, clock):
     ]
 
 
-def scene_paths(workspace, tag):
+def scene_paths(workspace, tag, evaluation=None):
     study = workspace / STUDY
+    if evaluation is not None:
+        case = evaluation / "window_inputs" / tag
+        return (case, case / "baseline/fixed/runtime",
+                evaluation / "repeated_body" / (tag + "_first_free.npz"),
+                read(evaluation / "c0" / (tag + ".json")))
     archives = [study / "612_round3", study / "612_round2"]
     round_dir = next(p for p in archives if (p / "window_inputs" / tag).is_dir())
     case = round_dir / "window_inputs" / tag
@@ -255,8 +260,8 @@ def scene_paths(workspace, tag):
     return case, run, first, c0
 
 
-def score_window(workspace, out, tag):
-    case, runtime, ft_path, c0 = scene_paths(workspace, tag)
+def score_window(workspace, out, tag, evaluation=None):
+    case, runtime, ft_path, c0 = scene_paths(workspace, tag, evaluation)
     rec = read(case / "baseline/runs" / (tag + ".json"))
     win = rec["result"]["benchmark_window"]
     archive = next(runtime.glob("*RESULT*.zip"))

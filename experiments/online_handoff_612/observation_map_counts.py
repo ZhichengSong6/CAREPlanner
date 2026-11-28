@@ -57,8 +57,8 @@ def completed_map_bounds(
     return max(0, possible_new_roi - missing), min(remaining_roi, possible_new_roi)
 
 
-def native_audit(workspace, out, tag):
-    case, rt, _, c0 = scene_paths(workspace, tag)
+def native_audit(workspace, out, tag, evaluation=None):
+    case, rt, _, c0 = scene_paths(workspace, tag, evaluation)
     with ZipFile(next(rt.glob("*RESULT*.zip"))) as z:
         native = list(ros_fields(z, "e3_summary"))
         data = z.read("run/geometry_observations.bag")
