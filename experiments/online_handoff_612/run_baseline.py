@@ -8,12 +8,15 @@ import sys
 from pathlib import Path
 
 
-ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot")
+ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure")
 
 
 def round3_switches(stage):
     if stage not in ROUND3_STAGES:
         raise ValueError("Unknown round-three stage: " + stage)
+    slow_measure = stage == "slow_measure"
+    if slow_measure:
+        stage = "snapshot"
     switches = {
         "CARE_LIVENESS_DIAGNOSTICS": True,
         "CARE_GRANT_PHASE_TIMING": True,
@@ -26,6 +29,8 @@ def round3_switches(stage):
         "CARE_REPLACEMENT_SNAPSHOT_COMPUTE": stage == "snapshot",
         "CARE_REPLACEMENT_BUDGET_EVIDENCE_BONUS": False,
     }
+    if slow_measure:
+        switches["CARE_SLOW_MOTION_DIAGNOSTICS"] = True
     return {name: str(enabled).lower() for name, enabled in switches.items()}
 
 

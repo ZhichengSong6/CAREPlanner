@@ -95,6 +95,8 @@ private:
 
   struct SparseSolveResult {
     bool solved = false;
+    unsigned long long slow_solve_id = 0;
+    Eigen::MatrixXd slow_solved_q, slow_solved_u;
     bool repair_unknown_soft = false;
     std::string status = "not_solved";
     int box_conflicting_cdf_rows = 0;
@@ -333,7 +335,8 @@ private:
       const std::vector<Eigen::Vector3d>& normal_blocking_unknown_points,
       const std::vector<Eigen::Vector3d>& geometric_restore_points = {},
       bool margin_recovery = false,
-      const std::vector<Eigen::Vector3d>& fixed_start_recovery_points = {});
+      const std::vector<Eigen::Vector3d>& fixed_start_recovery_points = {},
+      const SparseSolveResult* source_solve = nullptr);
   bool publishLocalGcdfRecoveryEvidence(
       const care_collision_cdf::CollisionCDFConstraintBatch& batch,
       const SparseSolveResult& result,
@@ -624,6 +627,7 @@ private:
   // Smooth handoff requests are advisory and mode-aware. PROBE remains owned
   // by the verified single-flight state machine.
   unsigned long long diagnostic_budget_request_ = 0;
+  bool slow_motion_diagnostics_ = false;
   bool liveness_diagnostics_enabled_ = false;
   PlannerLivenessDiagnostics liveness_;
   ros::WallTimer liveness_timer_;

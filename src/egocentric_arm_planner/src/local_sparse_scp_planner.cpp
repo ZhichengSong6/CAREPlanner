@@ -10,6 +10,8 @@
 #include "egocentric_arm_planner/qp_reachable_conflict.hpp"
 #include "egocentric_arm_planner/primitive_reachable_conflict.hpp"
 #include "egocentric_arm_planner/qp_snapshot.hpp"
+#include "egocentric_arm_planner/slow_motion_diagnostics.hpp"
+#include <atomic>
 #include <cstdio>
 #include <cfenv>
 #include <iostream>
@@ -793,6 +795,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
       rolling_visibility_guidance_enabled_, guidance_mode && std::string(guidance_mode)!="off");
   pnh_.param<bool>("local_planner/candidate_replacement_enabled",
                    candidate_replacement_enabled_, false);
+  const char* slow_motion = std::getenv("CARE_SLOW_MOTION_DIAGNOSTICS");
+  slow_motion_diagnostics_ = slow_motion && std::string(slow_motion) == "true";
   const char* liveness = std::getenv("CARE_LIVENESS_DIAGNOSTICS");
   liveness_diagnostics_enabled_ = liveness && std::string(liveness) == "true";
   if (liveness_diagnostics_enabled_) {
@@ -5471,6 +5475,10 @@ void LocalSparseSCPPlanner::workerLoop() {
       slack_linear_weight = plan_cdf_slack_linear_weight_;
       iteration = scp_iteration_;
       expected_stamp = current_query_stamp_;
+      if (slow_motion_diagnostics_ && !probe)
+        ROS_INFO_STREAM("[SLOW_MOTION_QUERY] plan_seq=" << solve_plan_sequence
+            << " mode_epoch=" << solve_mode_epoch << " mode=" << (repair ? "REPAIR" : "NORMAL")
+            << " iteration=" << iteration << " query_stamp_ns=" << batch->header.stamp.toNSec());
       if(view_preview_aligned_enabled_ && batch->header.stamp==expected_stamp &&
           witnesses_fresh && (!repair || observation_phase) && !probe &&
           frontier.recovery_attempt==0 && !executable_recheck_only) {
@@ -6376,7 +6384,7 @@ void LocalSparseSCPPlanner::workerLoop() {
               result.normal_blocking_unknown_points,
               geometric_restore_applied ? result.geometric_restore_guard_points : result.primitive_margin_recovery_points,
               !geometric_restore_applied && !result.primitive_margin_recovery_points.empty(),
-              geometric_restore_applied ? result.fixed_start_recovery_points : std::vector<Eigen::Vector3d>{});
+              geometric_restore_applied ? result.fixed_start_recovery_points : std::vector<Eigen::Vector3d>{}, &result);
           if (repair && !observation_phase)
             requestPlanLocked("repair_observation_after_safe_retreat");
         }
@@ -8247,6 +8255,87 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     for (int j = 0; j < dof_; ++j)
       out.u(j, k) = result.x[uIndex(k, j)];
 
+  if (slow_motion_diagnostics_ && !preview && !force_diagnostic_slack && !probe_mode) {
+    static std::atomic<unsigned long long> next_id{0};
+    out.slow_solve_id = ++next_id;
+    out.slow_solved_q = out.q;
+    out.slow_solved_u = out.u;
+    SlowConstraintStats vbc, gcdf, obligation, occupied, ground, trust, speed, acceleration, velocity_trust;
+    const Eigen::VectorXd gx = G * result.x;
+    const double tolerance = std::max(1e-5, piqp_eps_abs_);
+    const double dual_nan=std::numeric_limits<double>::quiet_NaN();
+    const int geometry_offset=n_acc+n_cdf_rows;
+    std::vector<bool> movable(primitive_rows.size(),false);
+    for (const auto& term:g_triplets) {
+      const int offset=term.row()-geometry_offset;
+      if (offset>=0 && offset<static_cast<int>(movable.size()) && std::abs(term.value())>1e-12)
+        movable[offset]=true;
+    }
+    // Hold endpoints with no free variable can be exactly tight for every
+    // feasible motion. Their multipliers do not identify an impediment.
+    double linear_gcdf_min=std::numeric_limits<double>::infinity();
+    for(int r=0;r<n_cdf_rows;++r) {
+      const auto& row=selected[r];
+      const int index=n_acc+r;
+      const double gap=gx[index]-h_l[index];
+      double slack=0.;
+      if(slack_enabled)slack=result.x[slack0+(per_constraint_slack?r:step_to_slack[row.k])];
+      linear_gcdf_min=std::min(linear_gcdf_min,row.safety_margin+gap-slack);
+      gcdf.add(gap,result.z_l[index],tolerance);
+      if(row.obligation)obligation.add(gap,result.z_l[index],tolerance);
+    }
+    for(std::size_t r=0;r<primitive_rows.size();++r) {
+      const auto& row=primitive_rows[r];
+      auto& family=row.known_ground?ground:(row.occupied_volume?occupied:vbc);
+      const int index=geometry_offset+r;
+      family.add(gx[index]-h_l[index],result.z_l[index],tolerance,movable[r]);
+    }
+    for(int k=0;k<num_intervals_;++k)for(int j=0;j<dof_;++j) {
+      const int qi=qIndex(k+1,j),ui=uIndex(k,j);
+      const double lower=q_bar(j,k+1)-trust_radius,upper=q_bar(j,k+1)+trust_radius;
+      // Attribute a box multiplier only if this physical bound supplied the
+      // side, with no tighter/equal joint limit, other trust box or pinned end.
+      const bool ordinary=!executable_recheck_only;
+      trust.add(result.x[qi]-lower,result.z_bl[qi],tolerance,ordinary && lower>q_min_[j]+joint_position_margin_+1e-10);
+      trust.add(upper-result.x[qi],result.z_bu[qi],tolerance,ordinary && upper<q_max_[j]-joint_position_margin_-1e-10);
+      const double cap=velocity_limits_[j];
+      const bool fixed=std::abs(x_u[ui]-x_l[ui])<1e-12;
+      const bool local=executable_velocity_knots.count(k)>0;
+      const double radius=executable_step_scale*repair_executable_settings_.acceleration[j]*repair_executable_settings_.brake_dt;
+      const double vl=u_bar(j,k)-radius,vu=u_bar(j,k)+radius;
+      speed.add(result.x[ui]+cap,result.z_bl[ui],tolerance,ordinary && !fixed && (!local || -cap>vl+1e-10));
+      speed.add(cap-result.x[ui],result.z_bu[ui],tolerance,ordinary && !fixed && (!local || cap<vu-1e-10));
+      if(local) {
+        velocity_trust.add(result.x[ui]-vl,result.z_bl[ui],tolerance,ordinary && !fixed && vl>-cap+1e-10);
+        velocity_trust.add(vu-result.x[ui],result.z_bu[ui],tolerance,ordinary && !fixed && vu<cap-1e-10);
+      }
+    }
+    for(int i=0;i<n_acc;++i) {
+      acceleration.add((gx[i]-h_l[i])/dt_,result.z_l[i]*dt_,tolerance/dt_);
+      acceleration.add((h_u[i]-gx[i])/dt_,result.z_u[i]*dt_,tolerance/dt_);
+    }
+    Eigen::Isometry3d start_pose,end_pose;
+    const bool poses=prefix_task_goal_valid && geometry_guard.framePose(out.q.col(0),terminal_ee_frame_,&start_pose) &&
+        geometry_guard.framePose(out.q.rightCols(1),terminal_ee_frame_,&end_pose);
+    const double before=poses?(start_pose.translation()-prefix_task_goal.translation()).norm():dual_nan;
+    const double after=poses?(end_pose.translation()-prefix_task_goal.translation()).norm():dual_nan;
+    const double v0=nodal_motion?previous_command.cwiseAbs().maxCoeff():0.;
+    std::ostringstream line;
+    line<<std::setprecision(14)<<"[SLOW_MOTION_SOLVE] solve_id="<<out.slow_solve_id
+        <<" query_stamp_ns="<<batch.header.stamp.toNSec()<<" mode="<<(repair_mode?"REPAIR":"NORMAL")
+        <<" fixed_recheck="<<executable_recheck_only<<" previous_margin_trial="<<previous_vbc_margins
+        <<" free_joint_trial="<<free_joint_task<<" tolerance="<<tolerance<<" dt_s="<<dt_
+        <<" primal_residual="<<out.primal_residual<<" peak_ref_rad_s="<<std::max(v0,out.u.cwiseAbs().maxCoeff())
+        <<" gcdf_linearization_min_model="<<out.min_distance<<" gcdf_solution_linear_min_model="<<(n_cdf_rows?linear_gcdf_min:dual_nan)
+        <<" start_goal_m="<<before<<" end_goal_m="<<after<<" goal_reduction_m="<<(before-after)
+        <<" trust_radius_rad="<<trust_radius<<" start_q=";
+    for(int j=0;j<dof_;++j)line<<(j?",":"")<<out.q(j,0);
+    vbc.write(line,"vbc");gcdf.write(line,"gcdf");obligation.write(line,"gcdf_obligation");
+    occupied.write(line,"occupied");ground.write(line,"ground");trust.write(line,"trust");
+    speed.write(line,"speed");acceleration.write(line,"accel");velocity_trust.write(line,"velocity_trust");
+    ROS_INFO_STREAM(line.str());
+  }
+
   if (executable_recheck_only &&
       ((out.q-q_bar).cwiseAbs().maxCoeff()>fixed_recheck_tolerance ||
        (out.u-u_bar).cwiseAbs().maxCoeff()>fixed_recheck_tolerance)) {
@@ -8741,7 +8830,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
     const std::vector<Eigen::Vector3d>& normal_blocking_unknown_points,
     const std::vector<Eigen::Vector3d>& geometric_restore_points,
     bool margin_recovery,
-    const std::vector<Eigen::Vector3d>& fixed_start_recovery_points) {
+    const std::vector<Eigen::Vector3d>& fixed_start_recovery_points, const SparseSolveResult* source_solve) {
   if (repair_prefix_binding_enabled_ && plan_repair_mode_ && !plan_probe_mode_ &&
       !prefixSelectionCurrentLocked(plan_prefix_selection_))return;
   const auto* normal_initial_velocity =
@@ -8838,6 +8927,19 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
   candidate_trajectory_pub_.publish(msg);
+  if (slow_motion_diagnostics_ && !plan_probe_mode_) {
+    const bool same = source_solve && source_solve->slow_solve_id &&
+        q.rows()==source_solve->slow_solved_q.rows() && q.cols()==source_solve->slow_solved_q.cols() &&
+        u.rows()==source_solve->slow_solved_u.rows() && u.cols()==source_solve->slow_solved_u.cols() &&
+        (q-source_solve->slow_solved_q).cwiseAbs().maxCoeff()<=1e-10 &&
+        (u-source_solve->slow_solved_u).cwiseAbs().maxCoeff()<=1e-10;
+    double peak=0.;
+    for(const auto& point:msg.points)for(double v:point.velocities)peak=std::max(peak,std::abs(v));
+    ROS_INFO_STREAM("[SLOW_MOTION_RAW] plan_seq="<<plan_sequence_<<" query_stamp_ns="<<batch.header.stamp.toNSec()
+        <<" raw_candidate_stamp_ns="<<msg.header.stamp.toNSec()<<" mode="<<(plan_repair_mode_?"REPAIR":"NORMAL")
+        <<" solve_id="<<(source_solve?source_solve->slow_solve_id:0)
+        <<" same_qp_solution="<<same<<" peak_raw_reference_rad_s="<<std::setprecision(14)<<peak);
+  }
   if (replacement_budget_v3_)
     replacement_budget_.published(plan_sequence_,msg.header.stamp.toNSec(),plan_mode_epoch_,plan_observation_token_,
                                  observation_token,latest_observation_token_,replacementLineageLocked());
