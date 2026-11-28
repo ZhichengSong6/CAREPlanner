@@ -1374,6 +1374,11 @@ def attach_candidate_replacement(node):
         runtime_type = ReplacementExecution
     runtime = runtime_type(node, lambda: rospy.Time.now().to_sec(),
         lambda text: publisher.publish(String(data=text)), log)
+    if os.environ.get('CARE_LOCAL_OBSERVATION_CHAIN') == 'true':
+        if runtime_type is CandidateReplacement:
+            raise ValueError('Local chain requires the active wall-clock replacement execution path')
+        from local_observation_chain import assemble
+        runtime.local_chain = assemble(runtime)
     grant_type, grant_callback = String, lambda msg: runtime.receive(msg.data)
     if os.environ.get('CARE_GRANT_PHASE_TIMING') == 'true':
         from grant_phase_timing import attach

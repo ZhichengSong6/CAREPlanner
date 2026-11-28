@@ -3284,6 +3284,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
         if (seen or not self.local_observation_directions or not published or diag.get('status') != 'ok'
                 or diag.get('progress_observation_token') != published['observation_token']):
             return
+        chain = getattr(getattr(self, '_candidate_replacement', None), 'local_chain', None)
+        if chain is not None and chain.owns(published['observation_token']):
+            return
         step = self._local_head_step(ob,published['q_vis'])
         if step is None or not step['start_margin_m'] < step['target_margin_m'] < 0.:
             return
@@ -3321,6 +3324,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
         """Record a bounded publication identity for target-aware recovery."""
         msg = super()._traced_waypoint(ob, q)
         target = getattr(self, '_trace_published_target', None)
+        chain = getattr(getattr(self, '_candidate_replacement', None), 'local_chain', None)
+        if chain is not None and target is not None:
+            chain.publication(ob, target)
         if target is not None:
             token = str(target.get('observation_token', ''))
             if token:
@@ -3373,6 +3379,10 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 request = reached_request
                 self._final_recovery_active_request = request
         if request is None:
+            return
+        chain = getattr(getattr(self, '_candidate_replacement', None), 'local_chain', None)
+        if (len(request) == 3 and request[2] in ('reached_local', 'stalled_view')
+                and chain is not None and chain.owns(request[1])):
             return
         continuing = len(request) == 3 and request[2] == 'reached_local'
         stalled_view = len(request) == 3 and request[2] == 'stalled_view' 

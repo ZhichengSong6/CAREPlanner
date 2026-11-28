@@ -31,6 +31,9 @@ class ReplacementExecution(CandidateReplacement):
         self.grant_dispatch = self.dedicated_tick and os.environ.get('CARE_REPLACEMENT_GRANT_DISPATCH') == 'true'
 
     def receive(self, text):
+        chain = getattr(self, 'local_chain', None)
+        if chain is not None and chain.event(text):
+            return
         if self.grant_dispatch:
             # Count contention from the transport callback entry. Reading a seed
             # or renewing an exact grant never needs the schedule publisher.
@@ -182,6 +185,9 @@ class ReplacementExecution(CandidateReplacement):
                  float(grant['generation_budget_s'])))
 
     def process(self):
+        chain = getattr(self, 'local_chain', None)
+        if chain is not None and chain.poll():
+            return
         work = None
         if self.idle_tick():
             return
@@ -331,6 +337,12 @@ class ReplacementExecution(CandidateReplacement):
                     measured, stamp = getattr(n, '_trace_measured', (None, float('nan')))
                     if measured is None or not 0 <= self.now()-stamp <= .2:
                         reason = 'stale_measured_state'; return
+                    chain = getattr(self, 'local_chain', None)
+                    if chain is not None and chain.try_start(p, grant, points):
+                        # The native lease now belongs to this closed-loop sequence.
+                        # The upper-level obligation and its q_vis stay in place.
+                        finish_here = False
+                        return
                     seed = np.asarray(measured, dtype=float).copy()
                     if self.snapshot_io:
                         with self.lock:
