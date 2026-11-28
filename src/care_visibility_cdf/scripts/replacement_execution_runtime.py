@@ -10,6 +10,7 @@ from candidate_replacement_runtime import (
     CandidateReplacement, PLANNER_TARGET_REPLACEMENT_REASONS,
     high_witness_sensor_preference, sensor_mount_group_id)
 from observation_identity import observation_region_token, observation_target_state
+from proposal_contract import local_contract_enabled, local_step_geometry, publication_fields
 
 
 def remaining_points(points, token, region, feedback, now):
@@ -327,7 +328,8 @@ class ReplacementExecution(CandidateReplacement):
                     n._seed_override = n._candidate_replacement_override = None
             finally:
                 n._progressive_shared_lock.release()
-            hybrid = result.get('per_sensor_hybrid', {})
+            hybrid = (None if local_contract_enabled() and not isinstance(result, dict)
+                      else result.get('per_sensor_hybrid', {}))
             detail = dict(hybrid=hybrid, points=points.tolist(), full_points=p['points'].tolist(),
                 measured_seed=seed.tolist(), measured_seed_stamp=stamp,
                 model_compute_wall_s=compute_end-compute_start, generation_started_wall=started,
@@ -365,11 +367,18 @@ class ReplacementExecution(CandidateReplacement):
                     current_points = self._points(p)
                 if not len(current_points):
                     reason = 'observation_already_seen'; return
-                if hybrid.get('accepted') is not True:
+                contracted = local_contract_enabled()
+                adapted = hybrid
+                if contracted:
+                    target, status = self._contract_target(p, grant, result, detail)
+                    if target is None:
+                        reason = status; return
+                    adapted = publication_fields(target)
+                elif hybrid.get('accepted') is not True:
                     with self.lock:
                         self.families[p['lineage']].update(int(a['sensor_id']) for a in hybrid.get('attempts', []))
                     reason = 'no_geometric_candidate'; return
-                q = np.asarray(hybrid['selected_q_vis'], dtype=float)
+                q = np.asarray(adapted['selected_q_vis'], dtype=float)
                 if q.shape != (7,) or not np.all(np.isfinite(q)):
                     reason = 'invalid_candidate'; return
                 live, live_stamp = getattr(n, '_trace_measured', (None, float('nan')))
@@ -406,28 +415,37 @@ class ReplacementExecution(CandidateReplacement):
                     application_full_remaining_count=len(current_points),
                     application_scope='generated_remaining_subset' if os.environ.get(
                         'CARE_OBSERVATION_ACTION_PROGRESS') == 'true' else 'fresh_full_remaining')
-                geometry = n._per_sensor_runtime._candidate_geometry(application_points, q,
-                    int(hybrid['selected_sensor_id']), minimum_conservative_g=override['minimum_conservative_g'])
+                if contracted:
+                    geometry = local_step_geometry(n._per_sensor_runtime, application_points, target,
+                                                   override['minimum_conservative_g'])
+                else:
+                    geometry = n._per_sensor_runtime._candidate_geometry(application_points, q,
+                        int(hybrid['selected_sensor_id']), minimum_conservative_g=override['minimum_conservative_g'])
                 detail['application_geometry'] = geometry
                 if not geometry['accepted']:
-                    reason = 'application_geometry_changed'; return
+                    reason = ('geometry_rejected:' + geometry['reject_reason']
+                              if contracted else 'application_geometry_changed'); return
+                if contracted:
+                    self._contract_event(p, 'geometry_passed', detail)
                 if self._expired(grant, compute_start):
                     reason = 'generation_expired'; return
                 with self.lock:
                     poses = self.poses.setdefault(p['lineage'], [])
                     if any(np.max(np.abs(q-old)) <= .01 for old in [p['previous_q']]+poses):
-                        self.families[p['lineage']].add(int(hybrid['selected_sensor_id']))
+                        self.families[p['lineage']].add(int(adapted['selected_sensor_id']))
                         reason = 'candidate_not_distinct'; return
                 with n._obligation_lock:
                     if not self._current(p):
                         return
                     ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
                     ob.update(q_vis=q.copy(), q_vis_joint_mask=np.asarray(
-                        hybrid.get('selected_joint_mask', [1.]*7), dtype=float).reshape(7).copy(),
+                        adapted.get('selected_joint_mask', [1.]*7), dtype=float).reshape(7).copy(),
                         q_zero=np.asarray(result['q_zero'], dtype=float).copy(),
-                        per_sensor_selected_sensor_id=int(hybrid['selected_sensor_id']),
-                        per_sensor_selected_sensor_frame=hybrid['selected_sensor_frame'],
-                        per_sensor_selected_rank=int(hybrid['selected_rank']))
+                        per_sensor_selected_sensor_id=int(adapted['selected_sensor_id']),
+                        per_sensor_selected_sensor_frame=adapted['selected_sensor_frame'],
+                        per_sensor_selected_rank=int(adapted['selected_rank']))
+                    if contracted and target['kind'] == 'local_r1_direction':
+                        ob['per_sensor_hybrid'] = hybrid
                     n._dependency_pins[p['active_id']] = dict(region=p['region'],
                         **observation_target_state(ob), preserve_on_growth=True)
                     n._progressive_shared_cache_key = n._progressive_shared_cache = None
@@ -435,7 +453,7 @@ class ReplacementExecution(CandidateReplacement):
                 new_token = n._trace_published_target['observation_token']
                 with self.lock:
                     poses.append(q.copy())
-                    self.families[p['lineage']].add(int(hybrid['selected_sensor_id']))
+                    self.families[p['lineage']].add(int(adapted['selected_sensor_id']))
                 reason = 'applied_requires_existing_gates'
         except Exception as exc:
             reason = 'generation_error'; detail['error'] = str(exc)

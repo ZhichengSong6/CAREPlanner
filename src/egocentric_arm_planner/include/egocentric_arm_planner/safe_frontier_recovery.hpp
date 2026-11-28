@@ -51,15 +51,38 @@ struct SafeFrontierRecovery {
   struct ReplacementCharge {
     std::string key; unsigned long long epoch = 0;
     int before = 0, after = 0, generation = 0, segments = 0;
-    bool final_before = false, final_after = false, valid = false;
+    bool final_before = false, final_after = false, active_before = false, valid = false;
   };
   ReplacementCharge replacementCharge() const {
     ReplacementCharge c; c.key=key; c.epoch=epoch; c.before=attempts;
-    c.final_before=final_stage_replacement_used; return c;
+    c.final_before=final_stage_replacement_used; c.active_before=active; return c;
   }
   void sealReplacementCharge(ReplacementCharge& c) const {
     c.after=attempts; c.final_after=final_stage_replacement_used;
     c.generation=generation; c.segments=segments; c.valid=true;
+  }
+  // A malformed software proposal never consumes a steering attempt. Undo
+  // only this matched lease's provisional debit, even if its target was saved
+  // while the worker held the lease. Preserve unrelated motion/segment facts.
+  void cancelContractReservation(ReplacementCharge& c) {
+    if (!c.valid) return;
+    c.valid = false;
+    if (c.epoch != epoch) return;  // select() already retired the entire old epoch
+    auto undo = [&c](int& used, bool& is_active, bool& final_used) {
+      const bool same_stage = used == c.after;
+      used = std::max(0, used - (c.after - c.before));
+      if (same_stage && c.final_after != c.final_before) final_used = c.final_before;
+      if (!used) is_active = c.active_before;
+    };
+    if (c.key == key) {
+      const int before = attempts; const bool was_final = final_stage_replacement_used;
+      undo(attempts, active, final_stage_replacement_used);
+      budgetEvent("contract_error_cancel_reservation", before, segments, was_final);
+    } else {
+      const auto saved = budgets.find(c.key);
+      if (saved != budgets.end())
+        undo(saved->second.attempts, saved->second.active, saved->second.final_stage_replacement_used);
+    }
   }
   bool canRetryUnappliedReplacement() const { return unapplied_replacements < 3; }
   bool refundUnappliedReplacement(ReplacementCharge& c) {

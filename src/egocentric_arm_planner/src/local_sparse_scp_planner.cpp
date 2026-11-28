@@ -492,7 +492,7 @@ bool LocalSparseSCPPlanner::initialize(
           ROS_INFO_STREAM("[TASK_ROUTE] accepted observed route token=" << msg->header.frame_id);
         });
   }
-  if(terminal_retention_enabled_ || primitive_observation_guard_.knownGroundEnabled()) {
+  if(terminal_retention_enabled_ || primitive_observation_guard_.knownGroundEnabled() || replacement_contract_enabled_) {
     terminal_goal_sub_=nh_.subscribe("/care_planner/ee_target_pose",1,&LocalSparseSCPPlanner::terminalGoalCallback,this);
   }
   if(terminal_retention_enabled_) {
@@ -806,6 +806,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
   }
   const char* timing = std::getenv("CARE_HANDOFF_TIMING");
   handoff_timing_enabled_ = timing && std::string(timing) == "true";
+  const char* contract = std::getenv("CARE_REPLACEMENT_LOCAL_DIRECTION_CONTRACT");
+  replacement_contract_enabled_ = contract && std::string(contract) == "true";
   const char* replacement_v2=std::getenv("CARE_REPLACEMENT_EXECUTION_V2");
   candidate_replacement_execution_v2_=replacement_v2 && std::string(replacement_v2)=="true";
   const char* task_first=std::getenv("CARE_TASK_FIRST_RESEARCH");
@@ -1733,6 +1735,10 @@ void LocalSparseSCPPlanner::terminalGoalCallback(const geometry_msgs::PoseStampe
   goal.translation()=position;goal.linear()=orientation.toRotationMatrix();
   if(terminal_goal_valid_ && (goal.matrix()-terminal_goal_.matrix()).cwiseAbs().maxCoeff()<=1e-9)return;
   terminal_goal_=goal;terminal_goal_valid_=true;++terminal_goal_revision_;
+  if (replacement_contract_enabled_) {
+    replacement_contract_ = ReplacementContractState();
+    liveness_.terminal_reason = "none";
+  }
   known_ground_hold_.bind(terminal_goal_revision_);
   ground_retry_goal_=terminal_goal_revision_;ground_resource_retries_=0;ground_resource_blocked_=false;ground_admission_.clear();
   geometry_resource_blocked_reason_="ground_proof_unavailable_hold";
@@ -3273,6 +3279,10 @@ void LocalSparseSCPPlanner::observationProgressCallback(const std_msgs::StringCo
   }
 }
 
+std::string LocalSparseSCPPlanner::replacementLineageLocked() const {
+  return std::to_string(terminal_goal_revision_) + "/obligation/" + std::to_string(latest_vbc_obligation_id_);
+}
+
 std::string LocalSparseSCPPlanner::finishReplacementLocked(
     bool refresh_failed_target, const std::string& reason, bool unapplied_resource) {
   candidate_replacement_pending_=false;
@@ -3327,6 +3337,32 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
         ros::WallTime::now()>=candidate_replacement_wall_deadline_) {
       const auto event=finishReplacementLocked(true,"candidate_replacement_expired",true);
       lock.unlock();publishSummary(event);return;
+    }
+    if (replacement_contract_enabled_ && !replacement_lease_.owner) {
+      if (!parseUnsignedToken(msg->data,"mode_epoch",&epoch) ||
+          !parseUnsignedToken(msg->data,"query_stamp_ns",&query) ||
+          !replacement_lease_.matches(id,epoch,query,fields["observation_token"])) {
+        ROS_WARN_STREAM("[REPLACEMENT_RESULT_IGNORED] request_id="<<id<<" reason=lease_identity");
+        return;
+      }
+      if (fields["generation_result"]=="contract_error") {
+        if (fields["new_token"]!="none" || fields["contract_error_field"].empty()) return;
+        diagnostic_budget_request_=id;
+        safe_frontier_recovery_.cancelContractReservation(candidate_replacement_charge_);
+        diagnostic_budget_request_=0;
+        const auto count=replacement_contract_.fail(replacement_lease_.lineage,ros::SteadyTime::now().toSec());
+        const bool terminal=!replacement_contract_.terminal.empty();
+        if (terminal) liveness_.terminal_reason=replacement_contract_.terminal;
+        const auto event=finishReplacementLocked(false,terminal ? replacement_contract_.terminal :
+                                                "replacement_contract_error_retry",false);
+        ROS_WARN_STREAM("[REPLACEMENT_CONTRACT] request_id="<<id<<" lineage="<<replacement_lease_.lineage
+            <<" mode_epoch="<<epoch<<" query_stamp_ns="<<query<<" count="<<count
+            <<" field="<<fields["contract_error_field"]<<" attempts="<<safe_frontier_recovery_.attempts
+            <<" transition="<<event);
+        if (terminal) ROS_ERROR_STREAM("[TASK_TERMINAL] state="<<event
+            <<" reason=contract_error_limit request_id="<<id<<" lineage="<<replacement_lease_.lineage);
+        lock.unlock();publishSummary(event);return;
+      }
     }
     if (fields["new_token"].find("care_obs_v1_") == 0)
       candidate_replacement_new_token_ = fields["new_token"];
@@ -3413,7 +3449,11 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   const bool resource_available=!candidate_replacement_execution_v2_ || owner_promotion_request ||
       safe_frontier_recovery_.canRetryUnappliedReplacement();
   if (liveness_diagnostics_enabled_) diagnostic_budget_request_=id;
-  const bool granted = valid && resource_available && (owner_promotion_request
+  const auto lineage = replacementLineageLocked();
+  const bool contract_terminal = replacement_contract_enabled_ && !replacement_contract_.terminal.empty();
+  const bool contract_cooling = replacement_contract_enabled_ && !owner_promotion_request &&
+      replacement_contract_.cooling(lineage,ros::SteadyTime::now().toSec());
+  const bool granted = valid && !contract_terminal && !contract_cooling && resource_available && (owner_promotion_request
       ? owner_promotion_reason && safe_frontier_recovery_.authorizeOwnerPromotion()
       : final_vbc_request
       ? safe_frontier_recovery_.reserveReplacementAfterVbc(
@@ -3421,6 +3461,7 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
       : safe_frontier_recovery_.reserveReplacement());
   if (liveness_diagnostics_enabled_) diagnostic_budget_request_=0;
   const std::string denial = granted ? "none" : !valid ? "stale_context" :
+      contract_terminal ? "task_terminal_software_fault" : contract_cooling ? "contract_error_cooldown" :
       !resource_available ? "generation_resource_exhausted" :
       owner_promotion_request ? "owner_unavailable" : "recovery_budget_exhausted";
   std_msgs::String reply;
@@ -3431,6 +3472,8 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
     << " owner_promotion=" << static_cast<int>(owner_promotion_request)
     << " denial_reason=" << denial;
   if (granted) {
+    if (replacement_contract_enabled_)
+      replacement_lease_ = ReplacementLeaseIdentity{id,epoch,query,fields["observation_token"],lineage,owner_promotion_request};
     if(!owner_promotion_request)safe_frontier_recovery_.beginViewReplacement();
     if(!owner_promotion_request)safe_frontier_recovery_.sealReplacementCharge(replacement_charge);
     candidate_replacement_charge_=replacement_charge;
@@ -4232,6 +4275,7 @@ std::string LocalSparseSCPPlanner::handleHandoffResidualLocked(unsigned long lon
 
 bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason,
     unsigned long long rejected_raw, unsigned long long rejected_audit) {
+  if (replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) return false;
   const bool path_counterexample=reason=="geometric_restore_path_counterexample" ||
       reason=="geometric_restore_proof_resource_exhausted" ||
       reason=="geometric_restore_handoff_residual_insufficient";
@@ -4285,6 +4329,9 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  if (replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) {
+    plan_requested_=false; plan_request_reason_=replacement_contract_.terminal; return;
+  }
   if(primitive_observation_guard_.knownGroundEnabled() && ground_resource_blocked_ &&
       ground_retry_goal_==terminal_goal_revision_) {
     plan_requested_=false;plan_request_reason_=geometry_resource_blocked_reason_;return;
@@ -4419,7 +4466,8 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
+    if ((replacement_contract_enabled_ && !replacement_contract_.terminal.empty()) ||
+        execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
         candidate_replacement_pending_ || candidate_replacement_trigger_pending_ ||
         plan_running_ || !plan_requested_) {
       refreshPlanBlockLocked();
@@ -8529,6 +8577,10 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
   candidate_trajectory_pub_.publish(msg);
+  if (replacement_contract_enabled_)
+    ROS_INFO_STREAM("[REPLACEMENT_DIRECTION_RAW] plan_seq="<<plan_sequence_
+        <<" observation_token="<<plan_observation_token_<<" candidate_observation_token="<<observation_token
+        <<" mode_epoch="<<plan_mode_epoch_<<" raw_candidate_stamp_ns="<<msg.header.stamp.toNSec());
   if (repair_prefix_binding_enabled_) {
     CandidateTransfer planned;
     planned.action="planned";planned.trajectory=msg;

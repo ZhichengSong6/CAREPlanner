@@ -33,6 +33,7 @@ install(FILES
   scripts/pending_vbc_blockers.py
   scripts/pending_observation_relevance.py
   scripts/bounded_visibility_recovery.py
+  scripts/proposal_contract.py
   scripts/check_visibility_self_occlusion.py
   scripts/evaluate_direct_vs_projection_ascent.py
   scripts/export_ncdf_l4casadi.py

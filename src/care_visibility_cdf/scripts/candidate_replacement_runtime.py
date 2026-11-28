@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from bounded_visibility_recovery import region_key
+from proposal_contract import local_contract_enabled, local_step_geometry, publication_fields, replacement_target
 from observation_identity import observation_region_token, observation_token
 from observation_identity import observation_target_state
 
@@ -1036,12 +1037,41 @@ class CandidateReplacement:
                 self.qp_owner_lock['expires_wall'] = time.monotonic()+4.0
             else:
                 self._release_qp_owner_locked(reason)
-        self.send('action=finish request_id={} new_token={} generation_result={}'.format(
-            p['request_id'], new_token, reason))
+        message = 'action=finish request_id={} new_token={} generation_result={}'.format(
+            p['request_id'], new_token, reason)
+        if local_contract_enabled() or os.environ.get('CARE_REPLACEMENT_BUDGET_V3') == 'true':
+            message += ' mode_epoch={} query_stamp_ns={} observation_token={} obligation_id={}'.format(
+                grant.get('mode_epoch', 0), grant.get('query_stamp_ns', 0),
+                p['event']['observation_token'], p['active_id'])
+            if reason == 'contract_error':
+                message += ' contract_error_field=' + detail['contract_error_field']
+        self.send(message)
         self.log(reason, request_id=p['request_id'], grant=grant, new_token=new_token,
                  lifetime_wall_s=time.monotonic()-p['offered_wall'],
                  grant_received_wall=p.get('grant_received_wall'),
                  first_process_wall=p.get('first_process_wall'), **detail)
+
+    def _contract_target(self, p, grant, result, detail):
+        target, status, field = replacement_target(result)
+        detail.update(old_token=p['event']['observation_token'], obligation_id=p['active_id'],
+                      mode_epoch=grant['mode_epoch'], query_stamp_ns=grant['query_stamp_ns'])
+        if isinstance(result, dict):
+            detail['proposal_return_fields'] = {key: result[key] for key in (
+                'q_vis','q_zero','q_vis_joint_mask','per_sensor_selected_sensor_id',
+                'per_sensor_selected_sensor_frame','per_sensor_selected_rank') if key in result}
+        if target is None:
+            if status == 'contract_error':
+                detail['contract_error_field'] = field
+            return None, status
+        detail.update(proposal_kind=target['kind'], selected_joint_candidate=target['q'],
+                      selected_sensor_id=target['sensor'])
+        self._contract_event(p, 'joint_candidate_built', detail)
+        return target, status
+
+    def _contract_event(self, p, stage, detail):
+        self.log(stage, request_id=p['request_id'], **{key: detail[key] for key in
+            ('old_token','obligation_id','mode_epoch','query_stamp_ns','proposal_kind',
+             'selected_joint_candidate','selected_sensor_id')})
 
     def _promote_owner(self, p, grant):
         """Push one exact live-point owner; observation completion pops it."""
@@ -1213,7 +1243,9 @@ class CandidateReplacement:
                 model_end = time.monotonic()
             finally:
                 n._seed_override = n._candidate_replacement_override = None
-            detail = dict(hybrid=result.get('per_sensor_hybrid', {}), points=p['points'].tolist(),
+            hybrid = (None if local_contract_enabled() and not isinstance(result, dict)
+                      else result.get('per_sensor_hybrid', {}))
+            detail = dict(hybrid=hybrid, points=p['points'].tolist(),
                 measured_seed=seed.tolist(), measured_seed_stamp=stamp, generation_end_ros_s=self.now(),
                 model_compute_wall_s=model_end-model_start, generation_started_wall=started)
             return result, seed, detail
@@ -1225,19 +1257,29 @@ class CandidateReplacement:
         n = self.node
         reason, new_token = 'context_changed', 'none'
         try:
-            if result is None:
+            contracted = local_contract_enabled()
+            if result is None and ('error' in detail or not contracted):
                 reason = 'generation_error'; return
             hybrid = detail['hybrid']
-            for attempt in hybrid.get('attempts', []):
-                self.families[p['lineage']].add(int(attempt['sensor_id']))
+            if not contracted:
+                for attempt in hybrid.get('attempts', []):
+                    self.families[p['lineage']].add(int(attempt['sensor_id']))
             if self.dedicated_tick:
                 if self._legacy_expired(p, grant):
                     reason = 'generation_expired'; return
                 if not self._current(p):
                     return
-            if hybrid.get('accepted') is not True:
+            adapted = hybrid
+            if contracted:
+                target, status = self._contract_target(p, grant, result, detail)
+                if target is None:
+                    reason = status; return
+                adapted = publication_fields(target)
+                for attempt in hybrid.get('attempts', []):
+                    self.families[p['lineage']].add(int(attempt['sensor_id']))
+            elif hybrid.get('accepted') is not True:
                 reason = 'no_geometric_candidate'; return
-            q = np.asarray(hybrid['selected_q_vis'], dtype=float)
+            q = np.asarray(adapted['selected_q_vis'], dtype=float)
             if q.shape != (7,) or not np.all(np.isfinite(q)):
                 reason = 'invalid_candidate'; return
             poses = self.poses.setdefault(p['lineage'], [])
@@ -1252,6 +1294,13 @@ class CandidateReplacement:
             if (live is None or not 0. <= self.now()-live_stamp <= .2 or
                     np.max(np.abs(np.asarray(live)-seed)) > .01):
                 reason = 'measured_state_changed'; return
+            if contracted:
+                threshold = float(getattr(n,'per_sensor_replacement_min_conservative_g',0.))
+                geometry = local_step_geometry(n._per_sensor_runtime, p['points'], target, threshold)
+                detail['application_geometry'] = geometry
+                if not geometry['accepted']:
+                    reason = 'geometry_rejected:' + geometry['reject_reason']; return
+                self._contract_event(p, 'geometry_passed', detail)
             with n._obligation_lock:
                 if not self._current(p):
                     return
@@ -1259,12 +1308,14 @@ class CandidateReplacement:
                 # Preserve identity, safety points, ancestor stack and edges.
                 ob['q_vis'] = q.copy()
                 ob['q_vis_joint_mask'] = np.asarray(
-                    hybrid.get('selected_joint_mask', [1.0] * 7),
+                    adapted.get('selected_joint_mask', [1.0] * 7),
                     dtype=float).reshape(7).copy()
                 ob['q_zero'] = np.asarray(result['q_zero'], dtype=float).copy()
-                ob['per_sensor_selected_sensor_id'] = int(hybrid['selected_sensor_id'])
-                ob['per_sensor_selected_sensor_frame'] = hybrid['selected_sensor_frame']
-                ob['per_sensor_selected_rank'] = int(hybrid['selected_rank'])
+                ob['per_sensor_selected_sensor_id'] = int(adapted['selected_sensor_id'])
+                ob['per_sensor_selected_sensor_frame'] = adapted['selected_sensor_frame']
+                ob['per_sensor_selected_rank'] = int(adapted['selected_rank'])
+                if contracted and target['kind'] == 'local_r1_direction':
+                    ob['per_sensor_hybrid'] = hybrid
                 n._dependency_pins[p['active_id']] = dict(region=p['region'],
                     **observation_target_state(ob), preserve_on_growth=True)
                 n._progressive_shared_cache_key = n._progressive_shared_cache = None

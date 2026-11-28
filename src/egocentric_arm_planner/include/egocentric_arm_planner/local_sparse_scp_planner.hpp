@@ -29,6 +29,7 @@
 #include "egocentric_arm_planner/safe_frontier_recovery.hpp"
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
+#include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
 #include "egocentric_arm_planner/execution_response_monitor.hpp"
 #include "egocentric_arm_planner/repair_candidate_failure.hpp"
@@ -442,6 +443,10 @@ private:
   std::string candidate_replacement_trigger_observation_token_;
   bool candidate_replacement_enabled_ = false;
   bool candidate_replacement_execution_v2_ = false;
+  bool replacement_contract_enabled_ = false;
+  ReplacementContractState replacement_contract_;
+  ReplacementLeaseIdentity replacement_lease_;
+  std::string replacementLineageLocked() const;
   SafeFrontierRecovery::ReplacementCharge candidate_replacement_charge_;
   bool candidate_replacement_pending_ = false;
   bool candidate_replacement_trigger_pending_ = false;

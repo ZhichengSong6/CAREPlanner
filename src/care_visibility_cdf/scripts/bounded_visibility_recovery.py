@@ -1,6 +1,7 @@
 """Bounded steering refresh policy; never an execution/safety certificate."""
 import math
 import struct
+from proposal_contract import classify_proposal, joint_vector, local_contract_enabled
 
 
 def region_key(points):
@@ -32,6 +33,11 @@ class VisibilityRecoveryBudget:
 
 
 def certified_distinct_q(result, previous):
+    if local_contract_enabled():
+        kind, q, _, _ = classify_proposal(result)
+        old = joint_vector(previous)
+        return (kind in ("accepted_view", "local_r1_direction", "scalar") and
+                old is not None and max(abs(a-b) for a,b in zip(q,old)) > .01)
     hybrid = result.get('per_sensor_hybrid')
     q = result.get('q_vis', [])
     if (len(q) != 7 or len(previous) != 7 or

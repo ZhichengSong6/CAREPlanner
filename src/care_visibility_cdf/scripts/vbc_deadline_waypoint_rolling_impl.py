@@ -769,6 +769,11 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
             retry = getattr(self, '_candidate_replacement_override', None) or {}
             local = self._local_r1_view(x, q0, retry.get('excluded', ()))
             if local is None:
+                if retry:
+                    from proposal_contract import local_contract_enabled
+                    if local_contract_enabled():
+                        return dict(per_sensor_hybrid=dict(proposal_kind='local_r1_direction',
+                                                          candidates=[]))
                 raise ValueError('no local R1 observation direction for this blocker')
             elapsed_ms = 1000. * (time.perf_counter() - generation_wall_start)
             local['deadline_absolute_ros_s'] = deadline_abs_s
