@@ -14,8 +14,10 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from audit_mount_envelope import replay
+from directional_guards import STUDY
 from e2_native_snapshot_sensitivity import (
     evidence_epoch,
+    map_path,
     native_equal,
     retain_receipt,
     verify_bundle,
@@ -23,6 +25,21 @@ from e2_native_snapshot_sensitivity import (
 
 
 class Snapshots(unittest.TestCase):
+    def test_mounts_archived_map_after_the_live_runtime_is_removed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            retained = (
+                root / STUDY / "612_round5/e2/native_snapshots/receipts/trial.jsonl.gz"
+            )
+            retained.parent.mkdir(parents=True)
+            retained.write_bytes(gzip.compress(b"{}"))
+            record = {
+                "actual_environment": {
+                    "CARE_AUDIT_MAP_EVIDENCE": str(root / "old" / "map")
+                }
+            }
+            self.assertEqual(map_path(root, root / "stage", "trial", record), retained)
+
     def test_snapshot_only_in_temporary_runtime_is_retained_and_hash_checked(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -29,6 +29,7 @@ def map_path(root, stage, tag, record):
     cases = [
         stage / "map_receipts" / (tag + name + ".gz"),
         stage / "window_inputs" / tag / "receipts" / ("map.jsonl" + name + ".gz"),
+        root / STUDY / "612_round5/e2/native_snapshots/receipts" / (tag + ".jsonl.gz"),
         live,
         live.with_suffix(".jsonl.gz"),
     ]
