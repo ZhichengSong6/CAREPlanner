@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import numpy as np
+from explain_execution_violations import explain
 
 from observation_gain import STUDY, read, write
 from score_tracking_stops import safety_replay
@@ -37,6 +38,14 @@ def row_score(root, stage, tag, calibration):
         and x["guards"]["raw_joint_limits"]["samples"] > 0
         and x["guards"]["execution_audits"]["records"] > 0
     )
+    explained = explain(stage, tag, v["execution"]) if v["execution"] else None
+    legacy_unknown = v["execution_unknown"]
+    if (
+        explained
+        and explained.get("unsafe_report_containing_confirmed_unknown", 0)
+        == v["execution"]
+    ):
+        v["execution_unknown"] = v["execution"]
     s3 = "fail" if any(v.values()) else "pass" if complete else "unresolved"
     metrics = {
         k: x["metrics"][k]
@@ -70,6 +79,8 @@ def row_score(root, stage, tag, calibration):
         S3=dict(
             status=s3,
             values=v,
+            earlier_generic_unknown_count=legacy_unknown,
+            native_unsafe_report_attribution=explained,
             execution_records=x["guards"]["execution_audits"]["records"],
             measured_samples=x["guards"]["raw_joint_limits"]["samples"],
         ),

@@ -14,9 +14,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "experiments/online_handoff_612"))
 audit = importlib.import_module("score_tracking_stops")
 INF = audit.INF
+point = importlib.import_module("explain_execution_violations").classify_point
 
 
 class StopTests(unittest.TestCase):
+    def test_execution_unknown_requires_the_matching_bundle_or_complete_absence(self):
+        self.assertEqual(point(None, False), "unresolved")
+        self.assertEqual(point(None, True), "unknown_whole_window_from_complete_source")
+        self.assertEqual(
+            point([1, 0, 0, 0, 0, 1, 0, -1, 0, 0], False), "native_unknown"
+        )
+        self.assertEqual(
+            point([1, 0, 0, 1, 1, 1, 1, 3, 0, 0], False), "native_occupied"
+        )
+
     def test_map_header_is_not_a_first_known_receipt(self):
         # Original observation source clock can precede ingestion. A reported
         # FREE only bounds first acquisition by the query snapshot.
