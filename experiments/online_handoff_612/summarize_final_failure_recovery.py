@@ -15,7 +15,25 @@ START = re.compile(r"\[LocalSparseSCPPlanner\] plan (\d+) started reason=(\S+)")
 FIELDS = re.compile(r"([^\s=]+)=([^\s]+)")
 
 
-def trace(z,w):
+def recorded_start_reasons(runtime, tag):
+    # Other nodes share the stdout pipe and may overwrite half of a trigger name.
+    projection = runtime.parents[2] / "native_tracker_events.log"
+    rosout = runtime / "outputs/cdf_model_ab" / (tag + "_ros_logs")
+    sources = [projection] if projection.is_file() else sorted(rosout.glob("*/rosout.log*"))
+    reasons = {}
+    for source in sources:
+        with source.open("rb") as lines:
+            for line in lines:
+                if b"[LocalSparseSCPPlanner] plan " not in line:
+                    continue
+                text = line.decode(errors="replace")
+                m = START.search(text)
+                if m and text.split(" ", 1)[0].replace(".", "", 1).isdigit():
+                    reasons[int(m[1])] = (float(text.split(" ", 1)[0]), m[2])
+    return reasons
+
+
+def trace(z,w,starts):
     out=[]
     for line in z.read("logs/controlled.log").decode(errors="replace").splitlines():
         m=PREFIX.search(line)
@@ -23,7 +41,11 @@ def trace(z,w):
         t=float(m[1])-w["start_wall_unix_s"];s=m[3]
         start=START.match(s)
         if start:
-            out.append(dict(wall_s=t,ros_s=float(m[2]),event="START",plan=int(start[1]),reason=start[2]));continue
+            plan = int(start[1])
+            ros = float(m[2])
+            measured = starts.get(plan)
+            reason = measured[1] if measured and abs(measured[0] - ros) < .05 else start[2]
+            out.append(dict(wall_s=t,ros_s=ros,event="START",plan=plan,reason=reason));continue
         mr=re.match(r"^\[(PLAN_START_FAILED|PLAN_BLOCKED|F1_LIVENESS|F1_FINAL_FAILURE|F1_FINAL_RESOLVED|REPLACEMENT_RESULT|TASK_DISPOSITION)\]",s)
         if not mr:continue
         f=dict(FIELDS.findall(s))
@@ -73,7 +95,7 @@ def analyze(root,stage,out):
         elif tag.startswith("c616f3"):phase=stage/"f3"
         else:continue
         runtime,archive,w=paths(root,phase,tag)
-        with ZipFile(archive) as z:ev=trace(z,w)
+        with ZipFile(archive) as z:ev=trace(z,w,recorded_start_reasons(runtime,tag))
         for a,b in result["L1_confirmed_spans_s"]:
             context=finish(tag,max(0,a-2.),b,ev,result["actual_starts"])
             context.update(silent_from_wall_s=a,silent_s=b-a)

@@ -139,6 +139,22 @@ def score(root, out, tag):
     }
     if delta != {"CARE_FINAL_FAILURE_OWNER_RETURN": [None, "true"]}:
         raise ValueError(f"Unexpected measured environment differences: {delta}")
+    frozen = read(out / "frozen_inputs.json")
+    expected = {
+        **frozen["safety_native_sha256"],
+        PLANNER: frozen["planner_sha256"],
+        "tracking_envelope.json": frozen["tracking_envelope_sha256"],
+        "tracking_speed_envelope.json": frozen["speed_envelope_sha256"],
+    }
+    installed = read(case / "deployment.json")["handoff_612_changes"]
+    verified = {}
+    for name, digest in expected.items():
+        matches = {
+            path: value for path, value in installed.items() if Path(path).name == name
+        }
+        if not matches or any(value != digest for value in matches.values()):
+            raise ValueError(f"Installed {name} does not match the frozen input")
+        verified.update(matches)
     recovery = audit(root, out, tag, out)
     normal = read(out / "window_scores" / (tag + ".json"))
     c0 = read(out / "c0" / (tag + ".json"))
@@ -260,6 +276,7 @@ def score(root, out, tag):
             seed=p["seed"],
             world_sha256=p["world_sha256"],
             actual_switch_delta=delta,
+            verified_deployed_hashes=verified,
             separate_from_formal_24=True,
             L1_s=recovery["L1_confirmed_s"],
             L1_possible_s=recovery["L1_possible_s"],
