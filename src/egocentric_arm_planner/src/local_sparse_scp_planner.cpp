@@ -838,6 +838,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
   liveness_diagnostics_enabled_ = liveness && std::string(liveness) == "true";
   const char* final_failure=std::getenv("CARE_FINAL_FAILURE_RECOVERY");
   final_failure_recovery_enabled_=final_failure && std::string(final_failure)=="true";
+  const char* overlap=std::getenv("CARE_FINAL_FAILURE_OBSERVATION_OVERLAP");
+  final_failure_observation_overlap_=final_failure_recovery_enabled_ && overlap && std::string(overlap)=="true";
   const char* unified=std::getenv("CARE_UNIFIED_MARGIN");
   unified_monitor_enabled_=unified && std::string(unified)=="true";
   if (liveness_diagnostics_enabled_) {
@@ -2974,7 +2976,10 @@ void LocalSparseSCPPlanner::refreshPlanBlockLocked() {
   else if (candidate_replacement_trigger_pending_) reason = "replacement_trigger_pending";
   else if (!state_evidence_retry_pending_.empty()) reason = "state_evidence_retry_pending";
   else if (execution_response_monitor_.blocked) reason = "execution_response_blocked";
-  else if (repair_mode_ && final_vbc_no_progress_.progress.blocked()) reason = "final_vbc_no_progress_blocked";
+  else if (repair_mode_ && final_vbc_no_progress_.progress.blocked() &&
+           !observationWaitCurrentLocked(waiting_task_) &&
+           !(plan_running_ && observationWaitCurrentLocked(plan_frontier_.observation_wait)))
+    reason = "final_vbc_no_progress_blocked";
   else if (repair_mode_ && repair_no_progress_.blocked()) reason = "repair_no_progress_blocked";
   else if (repair_mode_ && !probe_mode_ && safe_frontier_recovery_enabled_ && safe_frontier_recovery_.blocked())
     reason = "safe_frontier_blocked";
@@ -4379,6 +4384,69 @@ unsigned long long LocalSparseSCPPlanner::finalFailureGoalLocked() const {
       terminal_goal_revision_ : final_failure_recovery_.passive_goal_revision;
 }
 
+bool LocalSparseSCPPlanner::observationWaitCurrentLocked(const ObservationWaitTask& task) const {
+  return final_failure_observation_overlap_ && task.raw && repair_mode_ && !probe_mode_ &&
+      repair_observation_phase_ && !observation_chain_.active() && !viewpoint_.id &&
+      task.goal==finalFailureGoalLocked() && task.epoch==mode_epoch_ &&
+      task.reference_stamp==latest_reference_.header.stamp.toNSec() &&
+      task.token==latest_observation_token_ && task.progress==repair_no_progress_.active.progress;
+}
+
+bool LocalSparseSCPPlanner::observationStillWaitingLocked() const {
+  return final_vbc_no_progress_.progress.blocked() ||
+      (latest_schedule_.empty() && !(latest_single_waypoint_active_ && has_single_waypoint_q_));
+}
+
+void LocalSparseSCPPlanner::offerObservationWaitTaskLocked(const FinalFailureRecovery::Failure& failure,
+    const FinalFailureRecovery::Fields& fields) {
+  if (!final_failure_observation_overlap_ || failure.gate!="vbc" || failure.result!="unsafe" ||
+      !repair_mode_ || probe_mode_ || !repair_observation_phase_ || observation_chain_.active() ||
+      viewpoint_.id || !primitive_observation_guard_enabled_ || !repair_executable_view_enabled_ ||
+      cdf_slack_enabled_ || !has_joint_state_ || !has_reference_ || !terminal_goal_valid_ ||
+      !observationStillWaitingLocked() || repair_no_progress_.blocked() ||
+      safe_frontier_recovery_.blocked() || latest_reference_.points.empty()) return;
+  // A full-horizon NORMAL receipt can arrive immediately after its REPAIR transition.
+  // No other retired epoch can authorize new work.
+  const bool entered_repair=mode_epoch_>0 && failure.owner.epoch==mode_epoch_-1 &&
+      FinalFailureRecovery::field(fields,"verification_view")=="full_horizon" &&
+      latest_schedule_.empty() && !(latest_single_waypoint_active_ && has_single_waypoint_q_);
+  if (failure.owner.epoch!=mode_epoch_ && !entered_repair) return;
+  ObservationWaitTask task;
+  if (!parsePrimitiveObservationEvidence(FinalFailureRecovery::field(fields,"vbc_evidence"),
+                                        failure.audit,&task.witnesses)) return;
+  const double age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
+  Eigen::VectorXd measured;
+  std::vector<int> order;
+  if (latest_joint_state_.header.stamp.isZero() || age<0. || age>.2 ||
+      !extractMeasuredQ(latest_joint_state_,measured) ||
+      !buildTrajectoryMapping(latest_reference_,order)) return;
+  task.goal_q.resize(dof_);
+  const auto& end=latest_reference_.points.back().positions;
+  for (int j=0;j<dof_;++j) {
+    if (order[j]<0 || static_cast<std::size_t>(order[j])>=end.size()) return;
+    task.goal_q[j]=end[order[j]];
+  }
+  if (!task.goal_q.allFinite() || (task.goal_q-measured).lpNorm<Eigen::Infinity>()<=.001) return;
+  task.raw=failure.raw;task.audit=failure.audit;task.goal=failure.owner.goal;
+  task.epoch=mode_epoch_;task.token=latest_observation_token_;task.progress=repair_no_progress_.active.progress;
+  task.reference_stamp=latest_reference_.header.stamp.toNSec();
+  const auto context=std::make_tuple(task.goal,task.epoch,task.progress,task.token);
+  if (context!=waiting_task_context_) {
+    waiting_task_attempts_.clear();waiting_task_context_=context;
+  }
+  ReplacementCommitBudget::Points cells;
+  for (const auto& witness:task.witnesses)
+    cells.insert({std::llround(1e5*witness.point.x()),std::llround(1e5*witness.point.y()),
+                  std::llround(1e5*witness.point.z())});
+  // Only one task-direction search per unchanged observed failure geometry;
+  // an additional rejection or timer tick cannot buy another trial.
+  if (waiting_task_attempts_.size()>=64 || !waiting_task_attempts_.insert(cells).second) return;
+  waiting_task_=std::move(task);
+  ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=offered raw="<<failure.raw<<" audit="<<failure.audit
+      <<" owner_epoch="<<failure.owner.epoch<<" epoch="<<mode_epoch_<<" token="<<waiting_task_.token
+      <<" witnesses="<<waiting_task_.witnesses.size()<<" source=nominal_reference_final_joint_target");
+}
+
 void LocalSparseSCPPlanner::recoverFinalFailure(const std_msgs::StringConstPtr& msg) {
   if(!msg)return;
   FinalFailureRecovery::Fields f;std::istringstream stream(msg->data);std::string entry;
@@ -4402,6 +4470,7 @@ void LocalSparseSCPPlanner::recoverFinalFailure(const std_msgs::StringConstPtr& 
   if(replacementTerminalLocked() || liveness_.terminal_reason!="none")action="named_terminal";
   else if(!state_evidence_retry_pending_.empty())action="existing_state_retry";
   else {
+    offerObservationWaitTaskLocked(e,f);
     requestPlanLocked(reason);
     action="request_plan";final_failure_recovery_.last_demand=steady;
   }
@@ -5347,7 +5416,8 @@ void LocalSparseSCPPlanner::requestPlanLocked(
     publishLocalR1HandoffLocked(true);
     return;
   }
-  if (repair_mode_ && final_vbc_no_progress_.progress.blocked()) {
+  if (repair_mode_ && final_vbc_no_progress_.progress.blocked() &&
+      !observationWaitCurrentLocked(waiting_task_)) {
     plan_requested_ = false;
     plan_request_reason_ = "repair_final_vbc_no_progress_hold";
     recordPlanBlockLocked("final_vbc_no_progress_blocked");
@@ -5386,7 +5456,9 @@ bool LocalSparseSCPPlanner::startPlan() {
   bool observation_phase = true;
   bool probe = false;
   std::string reason;
-  unsigned long long start_mode_epoch = 0, start_viewpoint_id=0;
+  unsigned long long start_mode_epoch = 0, start_viewpoint_id=0, overlap_plan=0;
+  RepairNoProgress::Ticket overlap_ticket;
+  bool overlap_without_visibility=false;
   RepairPrefixSelection start_prefix_selection;
 
   {
@@ -5418,7 +5490,8 @@ bool LocalSparseSCPPlanner::startPlan() {
         return false;
       }
     }
-    if (repair_mode_ && (repair_no_progress_.blocked() || final_vbc_no_progress_.progress.blocked() ||
+    const bool overlap=observationWaitCurrentLocked(waiting_task_) && observationStillWaitingLocked();
+    if (repair_mode_ && (repair_no_progress_.blocked() || (final_vbc_no_progress_.progress.blocked() && !overlap) ||
         (safe_frontier_recovery_enabled_ && !probe_mode_ && safe_frontier_recovery_.blocked()))) {
       refreshPlanBlockLocked();
       plan_requested_ = false;
@@ -5523,6 +5596,20 @@ bool LocalSparseSCPPlanner::startPlan() {
       frontier.active=true;frontier.frontier_weight_scale=1.;frontier.qvis_weight_scale=1.;
       frontier.q=target;frontier.joint_mask=mask;
     }
+    if (overlap) {
+      const double age=(ros::Time::now()-joint_state.header.stamp).toSec();
+      if (joint_state.header.stamp.isZero() || age<0. || age>.2) {
+        recordStartFailure("observation_wait_stale_measurement");return false;
+      }
+      overlap_without_visibility=schedule.empty() && !(single_waypoint_active && has_single_waypoint_q);
+      frontier=FrontierObjective();
+      frontier.observation_wait=std::move(waiting_task_);
+      waiting_task_=ObservationWaitTask();
+      schedule.clear();
+      // The active R1 target and its token remain owned by the original protocol.
+      // This separate objective does not get a synthetic visibility waypoint.
+      single_waypoint_active=false;
+    }
     plan_probe_mode_ = probe;
     plan_mode_epoch_ = start_mode_epoch;
     reason = plan_request_reason_;
@@ -5534,6 +5621,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     waiting_for_cdf_ = false;
     pending_batch_.reset();
     ++plan_sequence_;
+    if (overlap) { overlap_plan=plan_sequence_;overlap_ticket=plan_repair_ticket_; }
     if(observation_chain_.phase==LocalObservationChain::Phase::Planning)
       observation_chain_.plan=plan_sequence_;
   }
@@ -5567,7 +5655,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   // selector from falling back to the task trajectory to discover the next
   // blocker. Treat this as a normal waiting state instead: request an immediate
   // task-trajectory bootstrap and publish no candidate until q_vis arrives.
-  if (repair && observation_phase && schedule.empty()) {
+  if (repair && observation_phase && schedule.empty() && !frontier.observation_wait.raw) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       plan_running_ = false;
@@ -5592,7 +5680,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   // A real visibility target is available, so normal predicted-trajectory VBC
   // selection may resume.
   std_msgs::Bool bootstrap_msg;
-  bootstrap_msg.data = false;
+  bootstrap_msg.data = overlap_without_visibility;
   force_vbc_bootstrap_pub_.publish(bootstrap_msg);
 
   Eigen::VectorXd q_current;
@@ -5855,7 +5943,31 @@ bool LocalSparseSCPPlanner::startPlan() {
   }
   if (repair_executable_view_enabled_ && repair && !probe) {
     Eigen::MatrixXd seed_target = q_init;
-    if (observation_phase && frontier.active && frontier.recovery_attempt == 0 &&
+    if (frontier.observation_wait.raw) {
+      const auto& task=frontier.observation_wait;
+      const double prefix_s=repair_prefix_binding_enabled_ ? start_prefix_selection.prefix_s : .25;
+      align_executable_prefix(task.goal_q-q_current,prefix_s,seed_target);
+      const Eigen::VectorXd bounded=seed_target.col(num_intervals_);
+      Eigen::Isometry3d before,after;
+      double progress=0.;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (observationWaitCurrentLocked(task) &&
+            primitive_observation_guard_.framePose(q_current,terminal_ee_frame_,&before) &&
+            primitive_observation_guard_.framePose(bounded,terminal_ee_frame_,&after)) {
+          progress=(before.translation()-terminal_goal_.translation()).norm()-
+                   (after.translation()-terminal_goal_.translation()).norm();
+        }
+      }
+      if (progress<=1e-5 || (bounded-q_current).lpNorm<Eigen::Infinity>()<=.001) {
+        abortPlan("observation_wait_task_reference_has_no_progress");return false;
+      }
+      q_ref=seed_target;
+      initialization_mode="repair_observation_wait_task_reference";
+      ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=formed raw="<<task.raw<<" audit="<<task.audit
+          <<" token="<<task.token<<" prefix_s="<<prefix_s<<" task_progress_m="<<progress
+          <<" joint_span_rad="<<(bounded-q_current).lpNorm<Eigen::Infinity>());
+    } else if (observation_phase && frontier.active && frontier.recovery_attempt == 0 &&
         schedule.size() == 1 && schedule[0].q.size() == dof_ &&
         schedule[0].joint_mask.size() == dof_) {
       // Query the collision models around a dynamically bounded shape toward
@@ -5880,7 +5992,8 @@ bool LocalSparseSCPPlanner::startPlan() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (start_viewpoint_id && start_viewpoint_id!=viewpoint_.id) return false;
-    if (start_mode_epoch != mode_epoch_ ||
+    if ((frontier.observation_wait.raw && !observationWaitCurrentLocked(frontier.observation_wait)) ||
+        start_mode_epoch != mode_epoch_ ||
         (repair_prefix_binding_enabled_ && repair && !probe &&
          !prefixSelectionCurrentLocked(start_prefix_selection)) ||
         (repair && !repair_no_progress_.targetCurrent(plan_repair_ticket_))) {
@@ -5889,7 +6002,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       return false;
     }
     int warm_iterations = 0;
-    if (repair && !probe && observation_phase && repair_executable_view_enabled_ &&
+    if (!frontier.observation_wait.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
         takeRepairWarmStartLocked(q_current, previous_command, q_init, u_init, warm_iterations)) {
       initialization_mode = "repair_progress_shape_rebuilt";
       ROS_INFO_STREAM("[REPAIR_WARM_START] plan_seq=" << plan_sequence_
@@ -5936,7 +6049,10 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_cdf_roundtrip_count_ = 0;
   }
 
-  publishQueryTrajectory(q_init, u_init, current_frame_id_);
+  if (overlap_plan)
+    publishQueryTrajectory(q_init,u_init,current_frame_id_,overlap_plan,start_mode_epoch,&overlap_ticket);
+  else
+    publishQueryTrajectory(q_init,u_init,current_frame_id_);
 
   ROS_INFO_STREAM(
       "[LocalSparseSCPPlanner] plan " << plan_sequence_
@@ -7257,6 +7373,11 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     if(restore_path_guard_scope_==std::to_string(mode_epoch_)+":"+latest_observation_token_)
       path_guards=restore_path_guard_points_;
   }
+  for (const auto& witness:frontier.observation_wait.witnesses) {
+    if (std::none_of(path_guards.begin(),path_guards.end(),[&](const PrimitiveObservationPoint& previous) {
+          return (previous.point-witness.point).lpNorm<Eigen::Infinity>()<=1e-5;
+        })) path_guards.push_back(witness);
+  }
   if(capture) {
     capture->witnesses=witnesses;capture->path_guards=path_guards;
     capture->points=active_observation_points;
@@ -7823,7 +7944,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       Eigen::VectorXd::Constant(n, PIQP_INF);
 
   const double task_scale =
-      repair_mode ? repair_task_tracking_scale_ : 1.0;
+      repair_mode && !frontier.observation_wait.raw ? repair_task_tracking_scale_ : 1.0;
   const bool selected_view_cost = repair_motion && frontier.active &&
       frontier.recovery_attempt == 0 && schedule.size() == 1 &&
       schedule[0].q.size() == dof_ && schedule[0].joint_mask.size() == dof_ &&
@@ -9363,7 +9484,8 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
          expected_mode_epoch != mode_epoch_ || expected_mode_epoch != plan_mode_epoch_ ||
          !plan_running_ || !repair_mode_ || !plan_repair_mode_ || probe_mode_ ||
          expected_repair_ticket == nullptr ||
-         !repair_no_progress_.current(*expected_repair_ticket))) {
+         !repair_no_progress_.current(*expected_repair_ticket) ||
+         (plan_frontier_.observation_wait.raw && !observationWaitCurrentLocked(plan_frontier_.observation_wait)))) {
       // Reject the stale seed, but finish the cancellation handoff if this
       // worker still owns the current plan and no newer query is armed.
       // Otherwise running=true/waiting=false has neither a timeout nor a
@@ -9460,6 +9582,8 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
           // receding-horizon, so the guard is refreshed on every replan.
           std::vector<Eigen::Vector3d> vbc_obligation_points =
               latest_vbc_obligation_points_;
+          for (const auto& w:plan_frontier_.observation_wait.witnesses)
+            vbc_obligation_points.push_back(w.point);
           const int visibility_target_horizon = std::max(
               1, std::min(num_intervals_,
                           visibility_obligation_cdf_horizon_steps_));
@@ -9492,6 +9616,10 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
           if(!repairCdfExecutableSamples(q,u,dt_,settings,&executable_queries,&error))executable_contract_error=true;
           else {
             std::vector<Eigen::Vector3d> points=latest_vbc_obligation_points_;
+            for (const auto& w:plan_frontier_.observation_wait.witnesses)
+              if(std::none_of(points.begin(),points.end(),[&](const Eigen::Vector3d& p) {
+                  return (p-w.point).lpNorm<Eigen::Infinity>()<=1e-5;
+                })) points.push_back(w.point);
             for(const auto& w:repair_unknown_witnesses_)if(std::none_of(points.begin(),points.end(),
                 [&](const Eigen::Vector3d& p){return (p-w.point).lpNorm<Eigen::Infinity>()<=1e-5;}))points.push_back(w.point);
             for(std::size_t i=0;i<executable_queries.size();++i)for(const auto& p:points) {
@@ -9565,6 +9693,11 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
     const std::vector<Eigen::Vector3d>& geometric_restore_points,
     bool margin_recovery,
     const std::vector<Eigen::Vector3d>& fixed_start_recovery_points, const SparseSolveResult* source_solve) {
+  if (plan_frontier_.observation_wait.raw && !observationWaitCurrentLocked(plan_frontier_.observation_wait)) {
+    ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=discard_stale_candidate source_raw="
+        <<plan_frontier_.observation_wait.raw<<" plan="<<plan_sequence_);
+    return;
+  }
   if (observation_chain_.phase==LocalObservationChain::Phase::Planning &&
       observation_chain_.plan==plan_sequence_ &&
       (!plan_repair_mode_ || plan_probe_mode_ || !plan_repair_observation_phase_ ||
@@ -9624,14 +9757,14 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
           << " query_stamp_ns=" << batch.header.stamp.toNSec() << " context=" << context
           << " raw_span_inf=" << span);
   }
-  if (plan_repair_mode_ && !plan_probe_mode_ &&
+  if (plan_repair_mode_ && !plan_probe_mode_ && !plan_frontier_.observation_wait.raw &&
       !final_vbc_no_progress_.remember(msg.header.stamp.toNSec(), mode_epoch_, plan_sequence_)) {
     ROS_ERROR("[LocalSparseSCPPlanner] duplicate/zero candidate identity; not published");
     return;
   }
   if (plan_repair_mode_ && !plan_probe_mode_) {
     const auto context=vbcFailureContextLocked();
-    if (context.token==observation_token)
+    if (!plan_frontier_.observation_wait.raw && context.token==observation_token)
       vbc_failure_direction_memory_.remember(msg.header.stamp.toNSec(),batch.header.stamp.toNSec(),context);
     if (safe_frontier_recovery_enabled_ && plan_repair_observation_phase_ &&
         (plan_frontier_.active || !geometric_restore_points.empty())) {

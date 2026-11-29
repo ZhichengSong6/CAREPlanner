@@ -83,7 +83,14 @@ private:
   // Learned visibility-frontier steering is an objective-only hint. The
   // producer supplies a short local target plus relative weights; hard GCDF
   // and exact VBC remain the only executable safety authorities.
+  struct ObservationWaitTask {
+    std::uint64_t raw=0, audit=0, goal=0, epoch=0, progress=0, reference_stamp=0;
+    std::string token;
+    Eigen::VectorXd goal_q;
+    std::vector<PrimitiveObservationPoint> witnesses;
+  };
   struct FrontierObjective {
+    ObservationWaitTask observation_wait;
     bool active = false;
     double frontier_weight_scale = 0.0;
     double qvis_weight_scale = 1.0;
@@ -676,6 +683,14 @@ private:
   bool slow_motion_diagnostics_ = false;
   bool liveness_diagnostics_enabled_ = false;
   bool final_failure_recovery_enabled_ = false;
+  bool final_failure_observation_overlap_ = false;
+  ObservationWaitTask waiting_task_;
+  std::tuple<std::uint64_t,std::uint64_t,std::uint64_t,std::string> waiting_task_context_;
+  std::set<ReplacementCommitBudget::Points> waiting_task_attempts_;
+  bool observationWaitCurrentLocked(const ObservationWaitTask& task) const;
+  bool observationStillWaitingLocked() const;
+  void offerObservationWaitTaskLocked(const FinalFailureRecovery::Failure& failure,
+                                      const FinalFailureRecovery::Fields& fields);
   bool unified_monitor_enabled_ = false;
   MonitorStartRefusal monitor_start_refusal_;
   ros::Subscriber monitor_start_refusal_sub_;
