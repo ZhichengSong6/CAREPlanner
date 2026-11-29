@@ -434,6 +434,8 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
                 str(root),
                 "--cohort",
                 cohort,
+                "--output",
+                str(out),
                 "--session",
                 str(session),
                 "--attempt",
@@ -729,7 +731,13 @@ class Live:
         m.header.stamp = rospy.Time.now()
         tok = m.header.stamp.to_nsec()
         qlive = np.array(self.latest["joint"][1:8])
-        for t, p, v in profile(row, qlive):
+        path_knots = profile(row, qlive)
+        if "endpoint_hold_s" in row:
+            terminal_t, terminal_q, terminal_v = path_knots[-1]
+            if not np.all(terminal_v == 0) or not row["endpoint_hold_s"] > 0:
+                raise ValueError("The H2 planned-stop trial requires an actual zero terminal velocity")
+            path_knots.append((terminal_t + row["endpoint_hold_s"], terminal_q, terminal_v))
+        for t, p, v in path_knots:
             knot = JointTrajectoryPoint()
             knot.time_from_start = rospy.Duration.from_sec(t)
             knot.positions = p.tolist()
@@ -762,8 +770,8 @@ class Live:
             )
             settled = self.latest["tracker"][0]
             self.wait(
-                lambda: self.latest["joint"][0] >= settled + 30_000_000,
-                1,
+                lambda: self.latest["joint"][0] >= settled + int(row.get("post_stop_hold_s", .03)*1e9),
+                2 + row["post_stop_hold_s"] if "post_stop_hold_s" in row else 1,
                 "post-settle measured state",
             )
         finally:
@@ -834,6 +842,7 @@ def main():
         "action", choices=("design", "collect", "worker", "score", "surface")
     )
     p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--output", type=Path, help="Separate enrolled experiment directory")
     p.add_argument("--cohort", default="main")
     p.add_argument("--per-kind", type=int, default=200)
     p.add_argument("--seed", type=int, default=6170029)
@@ -846,7 +855,7 @@ def main():
     p.add_argument("--cylinder-vertices", type=int, default=32)
     args = p.parse_args()
     root = args.workspace.resolve()
-    out = root / STUDY / "612_round7/g1"
+    out = args.output.resolve() if args.output else root / STUDY / "612_round7/g1"
     path = out / args.cohort / "design.json"
     if args.action == "design":
         if path.exists():
@@ -864,6 +873,11 @@ def main():
         save_json(path, d)
     elif args.action == "collect":
         d = read(path)
+        if d.get("schema") == "care_h2_physical_design_v1" and args.cohort.startswith("independent"):
+            freeze = read(out / "freeze.json")
+            if (freeze["model_sha256"] != sha(out / "phase_envelope.json") or
+                    freeze["registered_sha256"][args.cohort] != sha(path)):
+                raise ValueError("The independent trial set requires the original frozen model and enrollment")
         ids = [
             r["index"]
             for r in d["rows"]
