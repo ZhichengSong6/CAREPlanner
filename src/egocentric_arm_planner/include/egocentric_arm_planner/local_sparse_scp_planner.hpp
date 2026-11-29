@@ -480,8 +480,22 @@ private:
   void handleFinalVerification(const std_msgs::StringConstPtr& msg);
   void chainTrackerLocked(unsigned long long execution,unsigned long long sample,
                           bool complete,bool aborted);
-  struct ReplacementProof { std::string kind, token; unsigned long long request=0, raw=0, audit=0, epoch=0; ReplacementCommitBudget::Points points; };
+  struct ReplacementProof {
+    std::string kind, token;
+    unsigned long long request=0, raw=0, audit=0, epoch=0;
+    ReplacementCommitBudget::Points points, audited_repeated_points;
+    unsigned long long progress_epoch=0;
+  };
   std::map<std::string,ReplacementProof> replacement_proof_;
+  struct FinalVbcOwnerReturn {
+    unsigned long long raw=0, audit=0, epoch=0, query=0, goal=0, lease=0;
+    std::string old_token, restored_token;
+    ReplacementCommitBudget::Points audited_repeated_points;
+    double applied_ros_s=0.;
+  };
+  bool final_vbc_owner_return_enabled_=false;
+  FinalVbcOwnerReturn final_vbc_owner_return_;
+  void evaluateReturnedVbcOwnerLocked(double query_ros_s, bool fully_unseen);
   ros::Publisher replacement_task_disposition_pub_;
   std::string replacement_task_state_, replacement_task_lineage_, replacement_task_reason_;
   bool replacement_terminal_ack_=false;
