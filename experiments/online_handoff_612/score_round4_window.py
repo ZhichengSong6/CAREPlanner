@@ -26,6 +26,31 @@ def compare_bin(value, floor):
     return "unresolved"
 
 
+def protocol_bins(source_bins, native_bins, floor):
+    if (
+        len(floor) != 6
+        or len(source_bins) != len(native_bins)
+        or len(source_bins) < len(floor)
+    ):
+        raise ValueError("Incomplete ten-second source, map or baseline bin series")
+    audit_tail = []
+    for index, (source, native) in enumerate(zip(source_bins, native_bins)):
+        start = 10.0 * index
+        if (
+            source["bin"] != index + 1
+            or source["wall_start_s"] != start
+            or not start < source["wall_end_s"] <= start + 10
+            or native is not None
+            and native["bin"] != index + 1
+        ):
+            raise ValueError(
+                "Source and native bin identities or wall-time bounds differ"
+            )
+        if start >= 60.0:
+            audit_tail.append(dict(source=source, native=native))
+    return [b["known_new"] for b in source_bins[:6]], native_bins[:6], audit_tail
+
+
 def evaluate(workspace, stage, tag):
     study = workspace / STUDY
     frozen = study / "612_round4/d1"
@@ -82,14 +107,11 @@ def evaluate(workspace, stage, tag):
     source = score_window(workspace, stage, tag, stage)
     native = native_audit(workspace, stage, tag, stage)
     reference = read(frozen / "o4_guardrails.json")
-    bounds = native["native_grid_and_source_bin_bounds"]
     scene_key = {"height_clutter": "clutter", "baseline": "empty"}[source["scene"]]
     floor = reference["native_pool_minimum_ranges"][scene_key]
-    counts = [row["known_new"] for row in source["bins"]]
-    if len(bounds) != len(floor) or len(bounds) != len(counts):
-        raise ValueError(
-            "Source, live observations and baseline must cover the same time bins"
-        )
+    counts, bounds, audit_tail = protocol_bins(
+        source["bins"], native["native_grid_and_source_bin_bounds"], floor
+    )
     interval_decisions = [
         compare_bin(value, lower) for value, lower in zip(bounds, floor)
     ]
@@ -102,6 +124,7 @@ def evaluate(workspace, stage, tag):
         native_bins=bounds,
         source_bins=counts,
         native_pool_floor=floor,
+        watchdog_tail_after_60_wall_s=audit_tail,
         bin_decisions=interval_decisions,
         O4=all(x == "pass" for x in interval_decisions),
         S1=result["absolute"]["passed"],
