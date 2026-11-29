@@ -704,6 +704,22 @@ def main():
         if scene == "empty" and not stage.startswith("historical"):
             for reference in original_empty:
                 pairings += pair(reference, case)
+    # The original empty-seed-1 G2 window shares the clean background of the other nine,
+    # but its paired original baseline was loaded. Retain both explicit, physical comparisons.
+    explicit_cohorts = {}
+    for scene in ("height_clutter", "empty"):
+        for repeat in (1, 2, 3):
+            baseline = data.get(("baseline", scene, repeat))
+            g2 = data.get(("g2", scene, repeat))
+            original_baseline = data.get(("baseline_loaded", scene, repeat), baseline)
+            original_g2 = data.get(("g2_loaded", scene, repeat), g2)
+            for cohort, old, new in (("original", original_baseline, original_g2), ("clean", baseline, g2)):
+                if old and new:
+                    explicit_cohorts.setdefault((old["tag"], new["tag"]), []).append(cohort)
+                    if not any(r["reference"] == old["tag"] and r["current"] == new["tag"] for r in pairings):
+                        pairings.extend(pair(old,new))
+    for comparison in pairings:
+        comparison["paired_load_cohorts"] = explicit_cohorts.get((comparison["reference"], comparison["current"]), [])
     csv_rows(out / "excluded_windows.csv", excluded)
     csv_rows(out / "r1_by_window.csv", table)
     csv_rows(out / "actual_publications.csv", emitted)
