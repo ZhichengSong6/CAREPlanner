@@ -527,6 +527,7 @@ def main():
     out = options.out
     out.mkdir(parents=True, exist_ok=True)
     liveness = []
+    excluded = []
     data = {}
     table = []
     emitted = []
@@ -549,6 +550,24 @@ def main():
             ).is_file():
                 # A live runner can commit its preliminary score before sealing the raw archive.
                 continue
+            if not name.startswith("historical"):
+                from run_baseline import verify_calibration_controller
+
+                run = stage / "window_inputs" / tag / "baseline/runs" / (tag + ".json")
+                receipt = json.loads(run.read_bytes())
+                try:
+                    verify_calibration_controller(receipt)
+                except ValueError as mismatch:
+                    real = receipt["result"]["benchmark_window"]["actuator_readiness"]
+                    individual = out / "windows" / (tag + ".json")
+                    if individual.is_file():
+                        archive_dir = out / "excluded"
+                        archive_dir.mkdir(exist_ok=True)
+                        individual.replace(archive_dir / individual.name)
+                    excluded.append(dict(tag=tag, configuration=name, reason=str(mismatch),
+                                         receiver_counts=real["receiver_counts"],
+                                         archive_sha256=receipt["result"]["archive_sha256"]))
+                    continue
             case = samples(stage, tag)
             if options.workspace and not name.startswith("historical"):
                 liveness.append(
@@ -627,12 +646,17 @@ def main():
         if scene == "empty" and not stage.startswith("historical"):
             for reference in original_empty:
                 pairings += pair(reference, case)
+    csv_rows(out / "excluded_windows.csv", excluded)
     csv_rows(out / "r1_by_window.csv", table)
     csv_rows(out / "actual_publications.csv", emitted)
     csv_rows(out / "reference_publication_comparison.csv", pairings)
     csv_rows(out / "source_frontier_dispositions.csv", frontiers)
     csv_rows(out / "generation_dispositions.csv", generations)
-    csv_rows(out / "liveness_by_window.csv", liveness)
+    if liveness:
+        csv_rows(out / "liveness_by_window.csv", liveness)
+    else:
+        # A controller identity exclusion can remove the last provisional trial.
+        (out / "liveness_by_window.csv").write_text("tag,L1_confirmed_s,L1_possible_s,L2_total,L2_within_2s\n")
     summary(out, table, generations, pairings, liveness)
     (out / "attribution_notes.json").write_text(
         json.dumps(
@@ -645,6 +669,7 @@ def main():
                 },
                 comparisons=len(pairings),
                 publications=len(emitted),
+                excluded_windows=excluded,
             ),
             indent=2,
         )
