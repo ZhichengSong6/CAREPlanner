@@ -1,11 +1,32 @@
 """Summarize finite reachability, original-task certification and single-factor raw-packet counterfactuals."""
 
 import argparse
+import gzip
+import hashlib
+import json
 from pathlib import Path
 from collections import Counter
 from calibrate_tracking_envelope import save_json, sha
 from h4_view_search import MODES
 from oracle_exploration import STUDY, csv_file, read
+
+
+def common_pose_domain(values):
+    if any(x != values[0] for x in values[1:]) or set(values[0]) != set(
+        range(len(values[0]))
+    ):
+        raise ValueError(
+            "Frozen clearance contracts require identical per-view geometry and optical identification"
+        )
+    encoded = json.dumps(
+        [values[0][i] for i in range(len(values[0]))],
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return dict(
+        distinct_poses_per_contract=len(values[0]),
+        identity_sha256=hashlib.sha256(encoded).hexdigest(),
+    )
 
 
 def summarize(root):
@@ -67,6 +88,7 @@ def summarize(root):
                 )
     csv_file(out / "g5_actual_16937.csv", actual)
     refs = []
+    pair_domains = {}
     cases = []
     rows = []
     for environment in ("height_clutter", "baseline"):
@@ -330,6 +352,21 @@ def summarize(root):
                 data = f.with_suffix(".jsonl.gz")
                 if sha(data) != j["sha256"]:
                     raise ValueError("Changed blocker ledger " + str(data))
+                domain = pair_domains.setdefault((environment, name), {})
+                with gzip.open(data, "rt") as stream:
+                    for raw in stream:
+                        pose = json.loads(raw)
+                        ordinal = pose["ordinal"]
+                        if ordinal in domain:
+                            raise ValueError(
+                                "A blocker ledger pose appears more than once"
+                            )
+                        domain[ordinal] = (
+                            pose["type"],
+                            pose["source"],
+                            pose["id"],
+                            pose["heads"],
+                        )
                 refs.append(
                     dict(
                         path=str(data.relative_to(out)),
@@ -338,6 +375,12 @@ def summarize(root):
                         statuses=j["count"],
                     )
                 )
+    common = {}
+    for environment in ("height_clutter", "baseline"):
+        values = [pair_domains[k] for k in pair_domains if k[0] == environment]
+        if not values:
+            continue
+        common[environment] = common_pose_domain(values)
     csv_file(out / "results.csv", rows)
     save_json(
         out / "results.json",
@@ -345,6 +388,7 @@ def summarize(root):
             contracts=calibrated,
             configuration_results=cases,
             source_artifacts=refs,
+            paired_pose_domains=common,
             H2_independent_validation=dict(
                 path="../h2/independent_validation.json",
                 sha256=sha(h2_validation),

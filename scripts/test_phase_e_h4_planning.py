@@ -16,10 +16,25 @@ from h4_certification import Contract, motion_knots
 from h4_residual_views import representatives
 from h4_start_phase import covering_samples
 from oracle_path import LINKS
+from report_h4 import common_pose_domain
 from unified_margin import UnsupportedSpeed
 
 
 class SourceClockTest(unittest.TestCase):
+    def test_contracts_require_identical_view_membership_and_sensors(self):
+        row = ("20623", "surveys.npz", 17, {"native25": [7]})
+        other = (*row[:3], {"native25": [2]})
+        self.assertEqual(
+            common_pose_domain([{0: row}, {0: row}])["distinct_poses_per_contract"], 1
+        )
+        for a, b in [
+            ({0: row}, {0: other}),
+            ({2: row}, {2: row}),
+            ({0: row, 1: other}, {0: row}),
+        ]:
+            with self.assertRaises(ValueError):
+                common_pose_domain([a, b])
+
     def test_residual_sampling_retains_distinct_spatial_extremes_and_preceding_clock(
         self,
     ):
