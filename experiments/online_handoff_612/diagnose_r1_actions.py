@@ -306,8 +306,12 @@ def inputs_for_action(z, actions, workspace):
     return cooldown
 
 
-def save_window(workspace, out, tag):
-    study, score = window_data(workspace, tag)
+def save_window(workspace, out, tag, study=None, gain_directory=None):
+    if study is None:
+        study, score = window_data(workspace, tag)
+    else:
+        score = read(study / "window_scores" / (tag + ".json"))
+    gains = gain_directory or out
     case = study / "window_inputs" / tag
     rt = case / "baseline/fixed/runtime"
     rec = read(case / "baseline/runs" / (tag + ".json"))
@@ -322,8 +326,8 @@ def save_window(workspace, out, tag):
         raise ValueError("Action receipt and real source archive differ")
     with ZipFile(archive) as z:
         cooldown = inputs_for_action(z, actions, case)
-    with np.load(out / "voxel_ledger" / (tag + ".npz")) as l, np.load(
-        out / "task_roi.npz"
+    with np.load(gains / "voxel_ledger" / (tag + ".npz")) as l, np.load(
+        gains / "task_roi.npz"
     ) as g:
         first, unknown = l["first_tof_known_ros_ns"], ~l["known_at_window_start"]
         roi = g["roi"]
