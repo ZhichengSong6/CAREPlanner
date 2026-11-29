@@ -339,3 +339,8 @@ target_link_libraries(body_sample_model OpenSSL::Crypto)
 
 target_link_libraries(trajectory_vbc_selector_temporal_cluster_node OpenSSL::Crypto)
 target_link_libraries(confidence_map_node OpenSSL::Crypto)
+
+add_library(care_certified_reference SHARED src/certified_reference.cpp)
+add_dependencies(care_certified_reference ${catkin_EXPORTED_TARGETS} ${${PROJECT_NAME}_EXPORTED_TARGETS})
+target_link_libraries(care_certified_reference trajectory_risk_evaluator ${catkin_LIBRARIES} pinocchio::pinocchio OpenSSL::Crypto)
+install(TARGETS care_certified_reference LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION})

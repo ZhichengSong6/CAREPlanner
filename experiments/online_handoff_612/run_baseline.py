@@ -244,6 +244,11 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         changes.update(CARE_CERTIFIED_PATH_EXEC="true",
              CARE_CERTIFIED_SRV_ROOT=str(folder/"baseline/fixed/runtime/certified_python"),
              CARE_CERTIFIED_GEOMETRY_ROOT=str(folder/"baseline/fixed/runtime/experiments/online_handoff_612"))
+    if certified and os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true":
+        if phased:
+            raise ValueError("Round-nine profiling requires the approved G2 table")
+        changes.update(CARE_CERTIFIED_SPEED_PROFILE="true",
+            CARE_CERTIFIED_REFERENCE_LIBRARY=str(folder/"baseline/fixed/runtime/libcare_certified_reference.so"))
     if phased:
         phase_table = Path(os.environ["CARE_PHASE_ENVELOPE_FILE"])
         if digest(phase_table) != os.environ["CARE_PHASE_ENVELOPE_SHA256"]:

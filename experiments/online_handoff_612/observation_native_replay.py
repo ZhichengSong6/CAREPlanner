@@ -145,6 +145,10 @@ def summarize_vbc(msg):
         violation=fields.get("has_violation") != "0",
         reason=fields.get("reason"),
         n=count,
+        unified_check=fields.get("unified_check"),
+        subcondition=fields.get("state_evidence_subcondition"),
+        unified_envelope_sha256=fields.get("unified_envelope_sha256"),
+        map_stamp_ns=fields.get("map_stamp_ns"),
         session=fields.get("context_request_session"),
         sequence=integer("context_request_sequence"),
         stamp=integer("trajectory_stamp_ns", 0),
@@ -167,7 +171,20 @@ def summarize_vbc(msg):
 
 
 class OfflineGates:
-    def __init__(self, scene, root, out, work, stack):
+    def __init__(
+        self,
+        scene,
+        root,
+        out,
+        work,
+        stack,
+        *,
+        source_environment=None,
+        frozen_evidence=None,
+        tracking_grid=None,
+        selector=None,
+        overrides=None,
+    ):
         import rospy
         from sensor_msgs.msg import JointState, PointCloud2, PointField
         from std_msgs.msg import Header, String
@@ -208,16 +225,21 @@ class OfflineGates:
 
         cfg = self.cfg
         env = os.environ.copy()
-        source = read(
-            scene.results
-            / "window_inputs"
-            / scene.row["tag"]
-            / "baseline/runs"
-            / (scene.row["tag"] + ".json")
-        )["actual_environment"]
+        source = (
+            source_environment
+            if source_environment is not None
+            else read(
+                scene.results
+                / "window_inputs"
+                / scene.row["tag"]
+                / "baseline/runs"
+                / (scene.row["tag"] + ".json")
+            )["actual_environment"]
+        )
         for key, value in source.items():
             if str(value).lower() in ("true", "false", "enforce"):
                 env[key] = str(value)
+        env.update(overrides or {})
         if env.get("CARE_VBC_UNKNOWN_POLICY") != "enforce":
             raise ValueError("UNKNOWN must be enforced")
         if env.get("CARE_EXECUTABLE_TASK_RESEARCH") != "true":
@@ -343,7 +365,9 @@ class OfflineGates:
             time.sleep(0.05)
         else:
             raise RuntimeError("GPU worker readiness timeout")
-        self.frozen_prior, age, conf = evidence(scene, root)
+        self.frozen_prior, age, conf = (
+            frozen_evidence if frozen_evidence is not None else evidence(scene, root)
+        )
         self.conf = conf
         self.age = age
         self.ref_wall = rospy.Time.now().to_sec()
@@ -441,9 +465,17 @@ class OfflineGates:
         )
         self.state = (scene.q0, scene.dq, self.u0)
 
+        if tracking_grid is not None:
+            from monitor_grid_replay import GRID
+
+            self.tracking = rospy.Publisher(GRID, PointCloud2, queue_size=1, latch=True)
+
         def fresh(_):
             q, v, u = self.state
             now = rospy.Time.now()
+            if tracking_grid is not None:
+                tracking_grid.header.stamp = now
+                self.tracking.publish(tracking_grid)
             self.joints.publish(
                 JointState(
                     header=Header(stamp=now),
@@ -475,6 +507,8 @@ class OfflineGates:
         )
         for node in nodes:
             binary = scene.runtime / "devel/lib" / node.package / node.type
+            if selector is not None and node.name == "trajectory_vbc_selector_node":
+                binary = selector
             if not binary.is_file():
                 raise ValueError(str(binary))
             launch(

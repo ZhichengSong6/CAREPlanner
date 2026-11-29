@@ -11,7 +11,7 @@ import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from certified_path_contract import path_record
+from certified_path_contract import path_record, canonical
 from unified_margin import LINKS, UnifiedMargin
 
 
@@ -154,9 +154,29 @@ class PathSearch:
             else:
                 margin = self.table.at_speed(link, self.table.rows[link][1]).r_m
             self.margins[i] = [margin, margin + max(0.0, prior[link] - 0.005)]
+        self.profile = None
+        if os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true":
+            if phase_path:
+                raise ValueError("certified_speed_profile_requires_g2")
+            from certified_speed_profile import NativeReferenceAudit
+
+            self.profile = NativeReferenceAudit(urdf, self.table.sha256)
+            self.margins = self.cert.margins((0.0,) * 7)
         self.gpu = GpuSamples()
 
-    def run(self, start, goals, stamp, state, occupied_check, deadline, gpu=None):
+    def run(
+        self,
+        start,
+        goals,
+        stamp,
+        state,
+        occupied_check,
+        deadline,
+        gpu=None,
+        horizon=0.25,
+        joint_limit=2.0,
+        max_knots=50,
+    ):
         q = np.asarray(start, dtype=float)
         goals = np.asarray(goals, dtype=float)
         if (
@@ -182,6 +202,10 @@ class PathSearch:
                 budget()
                 fail = self.cert.check(pose, body, state, self.margins)
                 if fail:
+                    if self.profile:
+                        fail["configuration"] = pose.tolist()
+                        if fail.get("signed_reserve_m") is not None:
+                            fail["deficit_m"] = max(0., -fail["signed_reserve_m"])
                     return fail
             return None
 
@@ -195,22 +219,40 @@ class PathSearch:
                 envelope_sha256=self.table.sha256,
                 grid_sha256=map_hash,
             )
+        if self.profile:
+            self.profile.set_grid(
+                state, self.cert.dims, self.geom.replay.LO, self.geom.replay.RES, stamp
+            )
         start_failure = verify(q[None, :])
         if start_failure:
             return None, dict(
                 reason="start_infeasible", witness=start_failure, grid_sha256=map_hash
             )
         feasible = []
+        goal_witnesses = []
         for goal in goals:
             budget()
-            if verify(goal[None, :]) is None:
+            witness = verify(goal[None, :])
+            if witness is None:
                 feasible.append(goal)
+            else:
+                goal_witnesses.append(dict(q=goal.tolist(), **witness))
         if not feasible:
-            return None, dict(reason="goals_infeasible", grid_sha256=map_hash)
+            return None, dict(
+                reason="goals_infeasible",
+                grid_sha256=map_hash,
+                witnesses=goal_witnesses,
+            )
         occupied = self.geom.replay.COORDS[np.flatnonzero(state == 2)]
 
         def edge(a, b):
             batch = self.geom.lattice(a, b)
+            if self.profile:
+                fail = verify(batch)
+                if not fail and len(occupied):
+                    fail = occupied_check(batch, occupied, deadline)
+                budget()
+                return fail
             for i in range(0, len(batch), 20):
                 part = batch[i : i + 20]
                 fail = verify(part)
@@ -223,12 +265,50 @@ class PathSearch:
                         return fail
             return None
 
-        for goal in feasible:
-            if edge(q, goal) is None:
-                budget()
-                return path_record([q, goal], stamp, map_hash, self.table.sha256), dict(
-                    reason="direct"
+        def finish(path, info):
+            record = path_record(path, stamp, map_hash, self.table.sha256)
+            if self.profile:
+                from certified_speed_profile import parameterize
+                from certified_path_runtime import message
+
+                try:
+                    parts = parameterize(
+                        record["vertices"],
+                        self.table,
+                        self.profile.distances,
+                        joint_limit=joint_limit,
+                        horizon=horizon,
+                        budget=budget,
+                        max_knots=max_knots,
+                    )
+                    for part in parts:
+                        budget()
+                        self.profile.check_trajectory(message(part["points"], stamp))
+                except ValueError as exc:
+                    return None, dict(
+                        reason="profile_infeasible", subcondition=str(exc)
+                    )
+                record["segments"] = parts
+                record["path_id"] = hashlib.sha256(
+                    canonical(
+                        {k: v for k, v in record.items() if k != "path_id"}
+                    ).encode()
+                ).hexdigest()
+                info.update(
+                    prefix_duration_s=sum(p["prefix_s"] for p in parts),
+                    segments=len(parts),
                 )
+            budget()
+            return record, info
+
+        last_failure = None
+        for goal in feasible:
+            last_failure = edge(q, goal)
+            if last_failure is None:
+                record, detail = finish([q, goal], dict(reason="direct"))
+                if record is not None:
+                    return record, detail
+                last_failure = detail
         seed = int(map_hash[:16], 16) ^ int(stamp)
         samples = (gpu or self.gpu).batch(seed, 128)
         budget()
@@ -243,5 +323,10 @@ class PathSearch:
             )
             budget()
             if path is not None:
-                return path_record(path, stamp, map_hash, self.table.sha256), info
-        return None, dict(reason="search_exhausted", grid_sha256=map_hash)
+                record, detail = finish(path, info)
+                if record is not None:
+                    return record, detail
+                last_failure = detail
+        return None, dict(
+            reason="search_exhausted", grid_sha256=map_hash, witness=last_failure
+        )

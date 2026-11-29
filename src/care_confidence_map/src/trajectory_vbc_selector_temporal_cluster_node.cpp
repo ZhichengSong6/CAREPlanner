@@ -1,6 +1,7 @@
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
 #include <care_confidence_map/unified_margin.hpp>
+#include <care_confidence_map/unified_reference_audit.hpp>
 #include <care_confidence_map/envelope_speed_cap.hpp>
 #include <fstream>
 #include <iomanip>
@@ -3193,9 +3194,7 @@ private:
       const size_t k=std::distance(measured->name.begin(),it);
       qm[j]=measured->position[k];vm[j]=measured->velocity[k];
     }
-    std::vector<VbcPrimitiveFrame> physical,frames;
-    std::vector<int> steps;
-    std::vector<double> starts;
+    std::vector<VbcPrimitiveFrame> physical;
     std::string error;
     try {
       if (!qm.allFinite() || !vm.allFinite()) {missing("joint_state_nonfinite");return;}
@@ -3218,42 +3217,12 @@ private:
         if(!subcondition.empty()) {missing("issued_hold_physical_check");unified_witness_.result="state_evidence";return;}
         missing("measured_frame_check");unified_witness_=receipt;return;
       }
-      if (!speed_geometry_.computeContinuousTrajectory(evaluator_,q,indices,times,&frames,&steps,&starts,
-                                                        &error,true,curves)) {missing("path_fk_failed");return;}
-      // The tracker copies explicit endpoint velocities, and interpolates
-      // inside each segment. Its quadratic derivative is affine in time.
-      std::vector<Eigen::VectorXd> bounds;
-      for (size_t f=0;f<frames.size();++f) {
-        Eigen::VectorXd v=Eigen::VectorXd::Zero(7);
-        if (q.size()>1) {
-          size_t i=frames[f].original_eval_timestep;
-          const double dt=times.at(i+1)-times.at(i);
-          if (!(dt>0.)) {missing("path_time_invalid");return;}
-          const double a=(starts[f]-times[i])/dt;
-          const double b=((f+1<frames.size()?starts[f+1]:times.back())-times[i])/dt;
-          const Eigen::VectorXd delta=q[i+1]-q[i];
-          const auto& c=curves.at(i);
-          v=((delta+(4.-8.*a)*c)/dt).cwiseAbs().cwiseMax(((delta+(4.-8.*b)*c)/dt).cwiseAbs());
-        }
-        for (size_t idx: {size_t(0), trajectory.points.size()-1}) {
-          if ((idx==0 && f!=0) || (idx!=0 && f+1!=frames.size())) continue;
-          const auto& knot=trajectory.points[idx];
-          if (knot.velocities.size()!=trajectory.joint_names.size()) {missing("path_velocity_dimension_invalid");return;}
-          for (int j=0;j<7;++j) {
-            const double val=knot.velocities.at(mapping[j]); if (!std::isfinite(val)) {missing("path_velocity_nonfinite");return;}
-            v[j]=std::max(v[j],std::abs(val));
-          }
-        }
-        bounds.push_back(std::move(v));
-      }
-      for (bool signing:{false,true}) {
-        for (size_t f=0;f<frames.size();++f) {
-          const double until=f+1<frames.size()?starts[f+1]:times.back();
-          const auto phases=unified_.phased()?schedule.covering(starts[f],until):allReferencePhases;
-          if (!unifiedFrame(unified_,frames[f],bounds[f],*cloud,grid,tracking_margins_,signing,starts[f],receipt,phases)) {
-            missing(signing?"path_tracking_clearance":"path_stop_clearance");unified_witness_=receipt;return;
-          }
-        }
+      const std::string outcome=care_confidence_map::auditUnifiedReference(unified_,speed_geometry_,evaluator_,
+          trajectory,mapping,q,indices,times,curves,*cloud,grid,tracking_margins_,schedule,receipt);
+      if (outcome!="pass") {
+        missing(outcome.c_str());
+        if (receipt.has_cell) unified_witness_=receipt;
+        return;
       }
       unified_witness_=receipt;
       missing("pass");

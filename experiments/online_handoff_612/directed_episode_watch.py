@@ -13,7 +13,7 @@ from std_msgs.msg import String
 class DirectedWindow:
     def __init__(self):
         spec = json.loads(Path(os.environ["CARE_ORACLE_STEP_FILE"]).read_text())
-        self.budget = 20.0 if spec.get("experiment") == "target_sequence" else 8.0
+        self.budget = 20.0 if spec.get("experiment") == "target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true" else 8.0
         self.token = None
         self.start = None
         self.end = None

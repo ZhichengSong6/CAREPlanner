@@ -98,6 +98,23 @@ def install(runtime):
         + "\n"
     )
 
+    profile_files = []
+    if os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true":
+        library = Path(os.environ["CARE_CERTIFIED_REFERENCE_LIBRARY"])
+        attestation = json.loads(library.with_suffix(".json").read_bytes())
+        if (
+            hashlib.sha256(library.read_bytes()).hexdigest()
+            != attestation["binary_sha256"]
+        ):
+            raise ValueError("Certified reference preview library identity mismatch")
+        # The selector links the same continuous audit, primitive FK and G2 lookup.
+        for name, digest in attestation["sources"].items():
+            if hashlib.sha256((runtime / name).read_bytes()).hexdigest() != digest:
+                raise ValueError("Frozen certified-reference source differs: " + name)
+        rel_library = Path("libcare_certified_reference.so")
+        copyfile(library, runtime / rel_library)
+        profile_files.append(rel_library)
+
     watcher = Path("scripts/wait_for_phase_d_goal.py")
     helper = Path("scripts/directed_episode_watch.py")
     copyfile(Path(__file__).with_name(helper.name), runtime / helper)
@@ -124,6 +141,7 @@ def install(runtime):
     os.replace(tmp, runtime / watcher)
     return [
         compiled,
+        *profile_files,
         kernel_manifest,
         watcher,
         helper,

@@ -4,6 +4,7 @@ from collections import OrderedDict
 import hashlib
 import json
 import os
+import struct
 import threading
 import time
 
@@ -13,7 +14,7 @@ from geometry_msgs.msg import Point
 from sensor_msgs.msg import JointState, PointCloud2
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
-from care_collision_cdf.srv import QueryCollisionCDFPairs
+from care_collision_cdf.srv import QueryCollisionCDFPairs, QueryCollisionCDFPairsRequest
 from egocentric_arm_planner.msg import CandidateTransfer
 import egocentric_arm_planner
 
@@ -60,6 +61,23 @@ def message(points, stamp):
     return msg
 
 
+class PackedPairs(QueryCollisionCDFPairsRequest):
+    """Wire-compatible ROS request for contiguous arrays of Point and float64."""
+
+    def __init__(self, xyz, joints):
+        super().__init__()
+        self.xyz_bytes = np.ascontiguousarray(xyz, dtype="<f8").tobytes()
+        self.joint_bytes = np.ascontiguousarray(joints, dtype="<f8").tobytes()
+        self.num_pairs = len(xyz)
+
+    def serialize(self, buff):
+        buff.write(struct.pack("<I", self.num_pairs))
+        buff.write(self.xyz_bytes)
+        buff.write(struct.pack("<I", 7 * self.num_pairs))
+        buff.write(self.joint_bytes)
+        buff.write(struct.pack("<i", self.num_pairs))
+
+
 class Executor:
     def __init__(self, owner):
         self.owner = owner
@@ -82,10 +100,19 @@ class Executor:
             if os.getenv("CARE_PHASE_ENVELOPE") == "true"
             else None,
         )
+        self.max_knots = int(
+            rospy.get_param(
+                "/final_executable_gcdf_pair_export/gcdf_primitive_anchors/max_eval_timesteps",
+                50,
+            )
+        )
+        self.joint_limit = float(rospy.get_param("~certified_profile_joint_limit", 2.0))
         self.horizon = float(rospy.get_param("~certified_path_prefix_s", 0.25))
         self.learned_margin = float(owner.final_gcdf_safety_margin)
         self.preview = rospy.ServiceProxy(
-            "/care_planner/collision_cdf/query_pairs", QueryCollisionCDFPairs
+            "/care_planner/collision_cdf/query_pairs",
+            QueryCollisionCDFPairs,
+            persistent=self.search.profile is not None,
         )
         self.events = rospy.Publisher(TOPIC + "/events", String, queue_size=100)
         self.request = rospy.Publisher(VIEW + "/request", String, queue_size=8)
@@ -177,6 +204,30 @@ class Executor:
 
     def check_occupied(self, poses, occupied, deadline):
         """The path query uses the same final GCDF worker as the executable gate."""
+        if self.search.profile:
+            # Same learned worker and every occupied cell/pose pair. The service
+            # and its deployed model worker accept batches of up to 8,000.
+            total = len(occupied) * len(poses)
+            for first in range(0, total, 8000):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("certification_deadline")
+                ids = np.arange(first, min(total, first + 8000))
+                req = PackedPairs(
+                    occupied[ids % len(occupied)], poses[ids // len(occupied)]
+                )
+                response = self.preview(req)
+                distances = np.asarray(response.distance)
+                if (
+                    not response.success
+                    or len(distances) != len(ids)
+                    or not np.isfinite(distances).all()
+                ):
+                    return dict(reason="occupied_gcdf_unavailable")
+                if distances.min() < self.learned_margin:
+                    return dict(
+                        reason="occupied_gcdf", minimum_m=float(distances.min())
+                    )
+            return None
         for group in np.array_split(
             occupied, max(1, int(np.ceil(len(poses) * len(occupied) / 2048)))
         ):
@@ -220,7 +271,15 @@ class Executor:
             try:
                 result.extend(
                     self.search.run(
-                        q, goals, stamp, state, self.check_occupied, deadline
+                        q,
+                        goals,
+                        stamp,
+                        state,
+                        self.check_occupied,
+                        deadline,
+                        horizon=self.horizon,
+                        joint_limit=self.joint_limit,
+                        max_knots=self.max_knots,
                     )
                 )
             except Exception as exc:
@@ -263,9 +322,14 @@ class Executor:
             res.path_id = rec["path_id"]
             res.path.joint_names = list(JOINTS)
             res.path.header.stamp = ros_time(stamp)
-            res.path.points = [
-                JointTrajectoryPoint(positions=row) for row in rec["vertices"]
-            ]
+            if "segments" in rec:
+                from certified_speed_profile import execution_points
+
+                res.path = message(execution_points(rec["segments"]), stamp)
+            else:
+                res.path.points = [
+                    JointTrajectoryPoint(positions=row) for row in rec["vertices"]
+                ]
         self.emit("service_result", path_id=res.path_id, **info)
         return res
 
@@ -552,11 +616,15 @@ class Executor:
                 self.finish(s, "certified_path_invalidated")
                 return
             try:
-                pieces = segments(
-                    rec["vertices"],
-                    self.search.table,
-                    horizon=self.horizon,
-                    joint_speed=s["speed"],
+                pieces = (
+                    rec["segments"]
+                    if "segments" in rec
+                    else segments(
+                        rec["vertices"],
+                        self.search.table,
+                        horizon=self.horizon,
+                        joint_speed=s["speed"],
+                    )
                 )
             except ValueError as exc:
                 self.emit("parameterization_failed", token=s["token"], reason=str(exc))
@@ -575,7 +643,7 @@ class Executor:
                 "path_bound",
                 token=s["token"],
                 id=s["id"],
-                record=rec,
+                record={k: v for k, v in rec.items() if k != "segments"},
                 segments=len(pieces),
             )
             self.submit(s)

@@ -286,7 +286,7 @@ class ViewpointRuntime:
         request = dict(action="offer", id=ident, token=token, epoch=self.epoch, q=spec["q"],
                        center=spec["center"], cell=list(cell), frontier_stamp_ns=source,
                        oracle_sha=spec["sha"], oracle_map_state="unknown")
-        if os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" and self.oracle.get("experiment")=="target_sequence":
+        if os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true"):
             request["experiment"]="target_sequence"
             request["certified_joint_speed"]=self.oracle["speed"]
         self.request.publish(json.dumps(request))
@@ -315,7 +315,7 @@ class ViewpointRuntime:
                     self.log("offer_unacknowledged",id=self.active["id"])
                     self.active=None
                     return
-                if self.active and time.monotonic()-self.active["wall"]>(21. if self.oracle and self.oracle.get("experiment")=="target_sequence" and os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" else 9.):
+                if self.active and time.monotonic()-self.active["wall"]>(21. if self.oracle and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true") and os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" else 9.):
                     self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
                     self.active=None
                 return
