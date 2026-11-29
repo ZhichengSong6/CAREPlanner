@@ -916,6 +916,15 @@ def summarize(root, d, dest, rows, stage_status):
                      conditional_continuous_ground_lower_m=v['S3']['conditional_ground_clearance_lower_m'],
                      receipt='online/' + v['safety_evidence']['contact_audit']) for v in rows]
     table(dest / 'S3_contacts.csv', contacts, idfields[:4])
+    reserve_witnesses = []
+    for row in rows:
+        s4 = row['S4']
+        if s4['maximum_witness']:
+            reserve_witnesses.append(dict(stage=row['stage'], scene=row['scene'], tag=row['tag'],
+                                          scope=s4['scope'], table_sha256=s4['table_sha256'],
+                                          **s4['maximum_witness']))
+    table(dest / 'S4_witnesses.csv', reserve_witnesses,
+          ['stage', 'scene', 'tag', 'link', 'measured_header_ns', 'actual_clearance_m', 'r_m', 'reserve_depth_m'])
     raw_index = []
     for row in rows:
         phase, tag = row['stage'], row['tag']
@@ -1190,8 +1199,8 @@ def markdown(out, result):
         "清场后的调度器记录了每次启动前存活的 Gazebo/ROS 进程组和主机 1、5、15 分钟负载。[逐窗主机负载](load_context.csv)",
         "开窗后的控制器故障计入正式结果，逐窗记录 TRACKING、制动、锁停的实测帧数及第一次故障发生在任务开始后的时刻。[控制器状态](actuator_states.csv)",
         "",
-        "|配置与场景|实测窗数|60 s 达成|刹车前接上|近静止（墙钟 s）|末端位置误差（cm）|绝对 5 mm 最小净距（mm）|",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "|配置与场景|实测窗数|60 s 达成|刹车前接上·逐窗（%）|有交接机会的窗|接上数 / 全部机会|近静止（墙钟 s）|末端位置误差（cm）|实测最小净距（mm，底线 5 mm）|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     def fmt(values, scale=1):
@@ -1211,8 +1220,9 @@ def markdown(out, result):
             )
             passing = sum(q["M0_60s_qualified"] is True for q in a)
             known = sum(q["M0_60s_qualified"] is not None for q in a)
+            handoff_fractions = [q['M1_on_time_fraction'] for q in a if q['M1_eligible'] > 0]
             text.append(
-                f"|{names[ph]} · {names[sc]}|{len(a)}|{passing}/{known}|{handoff[0]}/{handoff[1]}|{fmt([q['M2_near_static_s'] for q in a])}|{fmt([q['M11_final_position_m'] for q in a], 100)}|{fmt([q['S2_minimum_clearance_m'] for q in a], 1000)}|"
+                f"|{names[ph]} · {names[sc]}|{len(a)}|{passing}/{known}|{fmt(handoff_fractions, 100)}|{len(handoff_fractions)}/{len(a)}|{handoff[0]}/{handoff[1]}|{fmt([q['M2_near_static_s'] for q in a])}|{fmt([q['M11_final_position_m'] for q in a], 100)}|{fmt([q['S2_minimum_clearance_m'] for q in a], 1000)}|"
             )
     text += [
         "",
@@ -1247,11 +1257,12 @@ def markdown(out, result):
             else f"{q['G3_L1_confirmed_s']:.3f}–{q['G3_L1_possible_s']:.3f}"
         )
         text.append(
-            f"|{q['tag']}|{q['S2_status']}|{q['S3_status']}|{q['S4_measured_frames']}/{q['S4_measured_episodes']}/{1000 * q['S4_maximum_reserved_penetration_m']:.2f}|{q['S5_known_false_stops']}–{q['S5_maximum_false_stops']} / {q['S5_unknown_decisions']}|{q['S6_min_clearance_m'] * 1000:.2f}|{q['start_distinct_refused_owners']} / {q['start_signed']} ({q['Z1']})|{q['start_signed_moving_zero_ros_s']:.3f} ({q['Z2']})|{l1}|{q['G3_L2_failures_within_two_seconds']} / {q['G3_L2_final_failures']}|{q['G3_r1_published']}|"
+            f"|{q['tag']}|{q['S2_status']}|{q['S3_status']}|{q['S4_measured_frames']}/{q['S4_measured_episodes']}/{1000 * q['S4_maximum_reserved_penetration_m']:.2f}|{q['S5_known_false_stops']}–{q['S5_maximum_false_stops']} / {q['S5_unknown_decisions']} ({q['S5_status']})|{q['S6_min_clearance_m'] * 1000:.2f}|{q['start_distinct_refused_owners']} / {q['start_signed']} ({q['Z1']})|{q['start_signed_moving_zero_ros_s']:.3f} ({q['Z2']})|{l1}|{q['G3_L2_failures_within_two_seconds']} / {q['G3_L2_final_failures']}|{q['G3_r1_published']}|"
         )
     text += [
         "",
-        "基线 S4 把冻结 G2 表作用于同一袋中的实测关节角、速度和原生 UNKNOWN 格心。该组控制器实际执行了 F2。S4 只描述硬底线之外进入预留区的采样，不作为安全失败。S5 分别重建决策时地图上的名义制动全扫掠和对应执行所有者截至实测停稳的物理扫掠。命令覆盖缺口、被接替或未能证实停稳的片段保留在逐事件数据。[真实停机](stop_evidence.csv) · [逐轨迹零命令区间](start_owners.csv)",
+        "基线 S4 把冻结 G2 表作用于同一袋中的实测关节角、速度和原生 UNKNOWN 格心。该组控制器实际执行了 F2。S4 计入实测净距达到 5 mm 硬底线、同时小于查表预留距离的帧。表中深度等于该帧的预留距离减去实测净距，附表保留产生每窗最大值的连杆、速度档、跟踪裕量、制动裕量、距离及格心。[预留区最大值的实测依据](S4_witnesses.csv)",
+        "S5 分别重建决策时地图上的名义制动全扫掠和对应执行所有者截至实测停稳的物理扫掠。命令覆盖缺口、被接替或未能证实停稳的片段保留在逐事件数据。[真实停机](stop_evidence.csv) · [逐轨迹零命令区间](start_owners.csv)",
         "S3 结合箱体或世界接触流、原始关节限位及 5 mm 执行审核计分。空场的箱体数和箱体传感器分母均为 0，整窗零接触需要世界物理步完整；部分覆盖保留时间缺口。全物体接触、移动连杆涉及的接触、实测几何对地净距和有条件的帧间界分别上报。[逐窗接触证据](S3_contacts.csv)",
         "",
         "L1 统计跟踪器保持、目标未达、无具名终止，且最近 2 秒内没有真正启动 CDF 求解的墙钟时长。第一批 CDF 查询实际发出时重置计时；已有求解在运行或请求已排队均继续计时。L2 分母为终审失败。零签发或零失败时保留 0/0，单列无机会。M2 的保持、执行低速、执行跟踪滞后三部分及缺证时间总和等于实测近静止总时长。M10 保留 requested 标记。[规划阻塞明细](M10_blocked.csv) · [M2 历史及同控制器比较](M2_decisions.csv)",
