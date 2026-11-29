@@ -86,7 +86,9 @@ class OptimizedTrajectoryContinuityNode:
             self._unified_verification = UnifiedVerification.load(
                 os.environ["CARE_BRAKE_START_ENVELOPE_FILE"], os.environ["CARE_UNIFIED_COLLISION_URDF"])
             rospy.loginfo("[UNIFIED_VERIFICATION] table_sha256=%s", self._unified_verification.table_sha)
-        self._wrist_diagnostics = os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true'
+        self._ladder_diagnostics = any(os.environ.get(flag) == 'true' for flag in
+                                      ('CARE_REPLAN_LADDER', 'CARE_LIVENESS_WATCHDOG'))
+        self._wrist_diagnostics = self._ladder_diagnostics or os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true'
         self._timeline = None
         if os.environ.get('ROOT_OUT'):
             from ground_timeline import GroundTimeline
@@ -2724,6 +2726,13 @@ class OptimizedTrajectoryContinuityNode:
             (diag or {}).get('shell_recovery_onset_detail', {'reason': 'not_checked'}),
             separators=(',', ':'), allow_nan=False))
         msg.data += " failure_kind={}".format((diag or {}).get('failure_kind', 'none'))
+        if not committed and getattr(self, '_ladder_diagnostics', False):
+            from replan_failure_detail import failure_detail
+            details = diag or {}
+            msg.data += " failure_subcondition={} native_state_check_ns={} native_joint_stamp_ns={} native_grid_stamp_ns={}".format(
+                failure_detail(safety_gate, details, getattr(self, '_last_source', '')),
+                details.get('native_state_check_ns', 0), details.get('native_joint_stamp_ns', 0),
+                details.get('native_grid_stamp_ns', 0))
         if diag and 'wrist_evidence' in diag:
             compact=json.dumps(diag['wrist_evidence'],separators=(',',':'),allow_nan=False)
             msg.data += " state_evidence_subreason={} wrist_evidence={}".format(
@@ -3339,6 +3348,11 @@ class OptimizedTrajectoryContinuityNode:
             with self._state_guard("_global_summary_cb"):
                 if self._outstanding is not None and self._outstanding.header.stamp.to_nsec() == trajectory_stamp_ns:
                     unified_details = dict(self._outstanding_diag or {})
+                    if getattr(self, '_ladder_diagnostics', False):
+                        for key in ('native_state_subcondition', 'native_state_check_ns',
+                                    'native_joint_stamp_ns', 'native_grid_stamp_ns'):
+                            if key in fields:
+                                unified_details[key] = fields[key]
                     unified_gate = unified.check(fields, unified_details, trajectory_stamp_ns, rospy.Time.now().to_nsec())
                     if missing_vbc:
                         unified_gate = "state_evidence"

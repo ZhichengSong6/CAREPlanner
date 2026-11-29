@@ -2330,6 +2330,10 @@ private:
     unified_witness_=care_confidence_map::UnifiedWitness{};
     unified_witness_.result="state_evidence";
     unified_grid_stamp_=0;
+    if (ladder_diagnostics_) {
+      native_state_subcondition_="unified_audit_not_reached";
+      native_state_check_ns_=native_joint_stamp_ns_=native_grid_stamp_ns_=0;
+    }
     current_eval_trigger_ = evaluation_trigger;
 
     auto finalize_total = [this, &eval_begin]() {
@@ -3145,17 +3149,27 @@ private:
     { std::lock_guard<std::mutex> lock(mutex_);cloud=unified_grid_;measured=latest_measured_; }
     VbcGrid grid;
     const auto now=ros::Time::now();
-    if (!cloud || !unifiedGrid(*cloud,grid)) return;
+    const auto missing=[this](const char* reason) {
+      if (ladder_diagnostics_) native_state_subcondition_=reason;
+    };
+    if (ladder_diagnostics_) {
+      native_state_check_ns_=now.toNSec();native_joint_stamp_ns_=measured?measured->header.stamp.toNSec():0;
+      native_grid_stamp_ns_=cloud?cloud->header.stamp.toNSec():0;
+    }
+    if (!cloud || !unifiedGrid(*cloud,grid)) {missing(cloud?"grid_invalid":"grid_missing");return;}
     unified_grid_stamp_=cloud->header.stamp.toNSec();
     const double map_age=(now-cloud->header.stamp).toSec();
-    if (map_age<0. || map_age>tracking_grid_max_age_s || !measured || measured->header.stamp.isZero()) return;
+    if (map_age<0. || map_age>tracking_grid_max_age_s) {missing(map_age<0.?"grid_future":"grid_too_old");return;}
+    if (!measured || measured->header.stamp.isZero()) {missing("joint_state_missing");return;}
     const double age=(now-measured->header.stamp).toSec();
-    if (age<0. || age>.05 || measured->velocity.size()!=measured->name.size() ||
-        measured->position.size()!=measured->name.size()) return;
+    if (age<0. || age>.05) {missing(age<0.?"joint_state_future":"joint_state_too_old");return;}
+    if (measured->velocity.size()!=measured->name.size() || measured->position.size()!=measured->name.size()) {
+      missing("joint_state_dimension_invalid");return;
+    }
     Eigen::VectorXd qm(7),vm(7);
     for (int j=0;j<7;++j) {
       const auto it=std::find(measured->name.begin(),measured->name.end(),evaluator_.activeJointNames().at(j));
-      if (it==measured->name.end()) return;
+      if (it==measured->name.end()) {missing("joint_state_missing_joint");return;}
       const size_t k=std::distance(measured->name.begin(),it);
       qm[j]=measured->position[k];vm[j]=measured->velocity[k];
     }
@@ -3164,14 +3178,14 @@ private:
     std::vector<double> starts;
     std::string error;
     try {
-      if (!qm.allFinite() || !vm.allFinite() ||
-          !speed_geometry_.computeTrajectory(evaluator_,{qm},&physical,&error)) return;
+      if (!qm.allFinite() || !vm.allFinite()) {missing("joint_state_nonfinite");return;}
+      if (!speed_geometry_.computeTrajectory(evaluator_,{qm},&physical,&error)) {missing("measured_fk_failed");return;}
       UnifiedWitness receipt;
       if (!unifiedFrame(unified_,physical.front(),vm,*cloud,grid,tracking_margins_,false,0.,receipt)) {
-        unified_witness_=receipt;return;
+        missing("measured_frame_check");unified_witness_=receipt;return;
       }
       if (!speed_geometry_.computeContinuousTrajectory(evaluator_,q,indices,times,&frames,&steps,&starts,
-                                                        &error,true,curves)) return;
+                                                        &error,true,curves)) {missing("path_fk_failed");return;}
       // The tracker copies explicit endpoint velocities, and interpolates
       // inside each segment. Its quadratic derivative is affine in time.
       std::vector<Eigen::VectorXd> bounds;
@@ -3180,7 +3194,7 @@ private:
         if (q.size()>1) {
           size_t i=frames[f].original_eval_timestep;
           const double dt=times.at(i+1)-times.at(i);
-          if (!(dt>0.)) return;
+          if (!(dt>0.)) {missing("path_time_invalid");return;}
           const double a=(starts[f]-times[i])/dt;
           const double b=((f+1<frames.size()?starts[f+1]:times.back())-times[i])/dt;
           const Eigen::VectorXd delta=q[i+1]-q[i];
@@ -3190,9 +3204,9 @@ private:
         for (size_t idx: {size_t(0), trajectory.points.size()-1}) {
           if ((idx==0 && f!=0) || (idx!=0 && f+1!=frames.size())) continue;
           const auto& knot=trajectory.points[idx];
-          if (knot.velocities.size()!=trajectory.joint_names.size()) return;
+          if (knot.velocities.size()!=trajectory.joint_names.size()) {missing("path_velocity_dimension_invalid");return;}
           for (int j=0;j<7;++j) {
-            const double val=knot.velocities.at(mapping[j]); if (!std::isfinite(val)) return;
+            const double val=knot.velocities.at(mapping[j]); if (!std::isfinite(val)) {missing("path_velocity_nonfinite");return;}
             v[j]=std::max(v[j],std::abs(val));
           }
         }
@@ -3201,14 +3215,17 @@ private:
       for (bool signing:{false,true}) {
         for (size_t f=0;f<frames.size();++f) {
           if (!unifiedFrame(unified_,frames[f],bounds[f],*cloud,grid,tracking_margins_,signing,starts[f],receipt)) {
-            unified_witness_=receipt;return;
+            missing(signing?"path_tracking_clearance":"path_stop_clearance");unified_witness_=receipt;return;
           }
         }
       }
       unified_witness_=receipt;
+      missing("pass");
     } catch(const UnsupportedUnifiedSpeed& error) {
+      missing("unsupported_speed");
       unified_witness_.result="unsupported_speed";
     } catch(const std::exception& error) {
+      missing("invalid_audit_input");
       ROS_ERROR_STREAM_THROTTLE(1.,"Incomplete unified trajectory audit: "<<error.what());
     }
   }
@@ -3224,6 +3241,9 @@ private:
           <<" unified_link="<<w.link<<" unified_distance_lower_m="<<w.raw
           <<" unified_predicted_min_m="<<w.predicted<<" unified_planning_reserve_m="<<w.reserve;
       else out<<" blocker_cell=none blocker_point_m=none";
+      if (ladder_diagnostics_) out<<" native_state_subcondition="<<native_state_subcondition_
+          <<" native_state_check_ns="<<native_state_check_ns_<<" native_joint_stamp_ns="<<native_joint_stamp_ns_
+          <<" native_grid_stamp_ns="<<native_grid_stamp_ns_;
     }
     if (speed_schedule_.enabled() && std::isfinite(speed_min_applied_))
       out<<std::setprecision(12)<<" speed_margin_min_m="<<speed_min_applied_
@@ -3233,6 +3253,14 @@ private:
   care_confidence_map::SpeedTrackingSchedule speed_schedule_;
   care_confidence_map::UnifiedMargin unified_;
   care_confidence_map::UnifiedWitness unified_witness_;
+  const bool ladder_diagnostics_=[] {
+    for (auto name:{"CARE_REPLAN_LADDER","CARE_LIVENESS_WATCHDOG"}) {
+      const char* value=std::getenv(name);if (value && std::string(value)=="true") return true;
+    }
+    return false;
+  }();
+  std::string native_state_subcondition_;
+  uint64_t native_state_check_ns_=0,native_joint_stamp_ns_=0,native_grid_stamp_ns_=0;
   uint64_t unified_grid_stamp_=0;
   ros::Subscriber unified_grid_sub_;
   sensor_msgs::PointCloud2ConstPtr unified_grid_;
