@@ -1,10 +1,11 @@
 """Expose the actual outstanding gate and its release for nonzero L1 and late L2 intervals."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 import json
 from pathlib import Path
 import re
+from statistics import median
 from zipfile import ZipFile
 
 from audit_final_failure_recovery import STUDY, paths, save, sha
@@ -27,6 +28,7 @@ def trace(z,w):
         if not mr:continue
         f=dict(FIELDS.findall(s))
         keep=("plan","plan_seq","gate","raw","seq","outcome","next_plan","reason","duration_s","state","stage","recovery",
+              "request_id","generation_result","mode_epoch","new_token","query_stamp_ns","remaining",
               "plan_request_reason","terminal_reason","tracker_source","plan_requested","plan_running","candidate_replacement_pending","replacement_trigger_pending","state_retry_pending")
         out.append(dict(wall_s=t,ros_s=float(m[2]),event=mr[1],**{k:f[k] for k in keep if k in f}))
     return sorted(out,key=lambda x:x["wall_s"])
@@ -43,8 +45,9 @@ def finish(tag,clock_start,clock_end,rows,actual):
     gated=Counter(x["reason"] for x in records if x["event"]=="PLAN_BLOCKED" and x.get("reason"))
     if failed.get("waiting_visibility_obligation"):
         cause="waiting_for_observation_waypoint"
-    elif any(gated.get(k) for k in ["safe_frontier_blocked","final_vbc_no_progress_blocked","repair_no_progress_blocked"]):
-        cause="documented_no_progress_with_recovery"
+    elif (any(gated.get(k) for k in ["safe_frontier_blocked","final_vbc_no_progress_blocked","repair_no_progress_blocked"]) or
+          any("no_progress_hold" in key for key in flags)):
+        cause="documented_no_progress_then_plan" if resolution else "documented_no_progress_to_window_end"
     elif any("replacement" in k for k in list(gated)+list(flags)):
         cause="replacement_lease_or_trigger"
     elif any("state_evidence" in k for k in list(gated)+list(flags)):
@@ -102,6 +105,22 @@ def analyze(root,stage,out):
             wr=csv.DictWriter(stream,fieldnames=list(r[0]));wr.writeheader();wr.writerows(r)
     save(out/"silent_intervals_and_releases.json",intervals)
     save(out/"all_unmet_or_censored_final_receipts.json",bad)
+    grouped=defaultdict(list)
+    for row in rows:
+        match=re.fullmatch(r"c616(b|f1|f2)(clutter|empty)[1-3]",row["tag"])
+        if match:
+            grouped[match.groups()].append(row)
+    summary=[]
+    for (phase,scene),group in sorted(grouped.items()):
+        spans=[r["L1_wall_s"] for r in group]
+        numer=sum(r["L2_pass"] for r in group);denom=sum(r["L2_total"] for r in group)
+        censored=sum(r["L2_right_censored_before_2s"] for r in group)
+        summary.append(dict(stage=phase,scene=scene,tags=[r["tag"] for r in group],
+             l1_s_median=median(spans),l1_s_range=[min(spans),max(spans)],l1_zero_windows=spans.count(0),
+             l2_timely=numer,l2_all=denom,l2_censored_before_two_seconds=censored,
+             l2_confirmed_missed=denom-numer-censored,
+             l2_fraction_bounds=[numer/denom,(numer+censored)/denom] if denom else None))
+    save(out/"stage_comparison.json",summary)
 
 
 if __name__=="__main__":
