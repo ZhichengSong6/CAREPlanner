@@ -25,10 +25,22 @@ from report_round7_online import (
 )
 from score_start_motion import applied_samples, command_owners
 from audit_round7_contacts import classify_boxes, vertical_extent, world_contact_scope
+from verify_round7_delivery import select_windows
 from types import SimpleNamespace
 
 
 class ReportTests(unittest.TestCase):
+    def test_archival_replay_requires_all_independent_startup_receipts(self):
+        rows = [dict(stage=stage, scene=scene, repeat=i, tag=stage + scene + str(i))
+                for stage in ('baseline', 'g2') for scene in ('clutter', 'empty') for i in (1, 2, 3)]
+        tags = [r['tag'] for r in rows]
+        report = dict(complete=True, windows=rows)
+        self.assertEqual(set(select_windows(report, tags)), set(tags))
+        with self.assertRaises(ValueError):
+            select_windows(report, tags[:-1] + ['unarmed_retry'])
+        with self.assertRaises(ValueError):
+            select_windows(dict(complete=True, windows=[dict(rows[0], tag=tags[1])] + rows[1:]), tags)
+
     def test_armed_empty_contact_monitor_cannot_certify_zero_for_all_bodies(self):
         latch = dict(nonempty_messages=0, contact_messages=0, armed=True, connected=True, tripped=False)
         scene = dict(contact_messages=0, nonempty_contact_messages=0)
