@@ -1,0 +1,53 @@
+"""Publish coverage, stationary endpoint and independent scores for the offline two-axis table."""
+import argparse
+import csv
+from pathlib import Path
+
+from brake_start_trials import EDGES,STUDY,read
+from calibrate_tracking_envelope import save_json,sha
+
+
+def report(root):
+    base=root/STUDY;d=base/'612_round9/i5';model=read(d/'measured_reference_envelope.json');modelsha=sha(d/'measured_reference_envelope.json')
+    if modelsha!=read(d/'freeze.json')['inputs']['model_sha256']:raise ValueError('Different reported and frozen table')
+    goal_file=base/'612_round8/h2/capabilities.json';clearance=read(goal_file)['original_goal_best_side_plate_distance_m']
+    flat=[]
+    for link,row in model['links'].items():
+        for m,cm in enumerate(row['cells']):
+            for f,c in enumerate(cm):
+                flat.append(dict(link=link,measured_bin=m,reference_bin=f,measured_upper_mps=float(EDGES[m]),
+                                 reference_upper_mps=float(EDGES[f]),common_domain_cap_mps=row['max_calibrated_speed_mps'],
+                                 empirical_both_axes=c is not None,**{k:(None if c is None else c[k]) for k in
+                                         ('e_m','s_m','r_m','tau_s','tracking_samples','stopping_samples','tracking_trials','stopping_trials')}))
+    with (d/'measured_reference_cells.csv').open('w',newline='') as fp:
+        w=csv.DictWriter(fp,fieldnames=list(flat[0]));w.writeheader();w.writerows(flat)
+    stages={};status=[]
+    for stage in ('validate','prospective'):
+        src=d/(stage+'_material.json')
+        if not src.exists():stages[stage]=None;continue
+        result=read(src);cmp=read(d/(stage+'_components.json'))
+        if result['model_sha256']!=modelsha or cmp['model_sha256']!=modelsha:raise ValueError('Mismatched independent data')
+        cr={(r['cohort'],r['index']):r for r in cmp['rows']}
+        for r in result['rows']:
+            c=cr[r['cohort'],r['index']];status.append(dict(stage=stage,cohort=r['cohort'],trial=r['index'],
+                material_sources=r['queries'],material_witness_count=len(r['exceedances']),material_unresolved=len(r['unresolved']),
+                component_bounds_exceeded=len(c['component_exceedances']),unsupported_observed_cells=len(c['missing_cells']),
+                cap_vetoes=len(c['outside_common_cap']),true_planned_hold=r['completed_planned_hold'],
+                raw_control_sha256=r['raw_control_sha256']))
+        stages[stage]={k:v for k,v in result.items() if k!='rows'}
+    if status:
+        with (d/'physical_validation.csv').open('w',newline='') as fp:
+            w=csv.DictWriter(fp,fieldnames=list(status[0]));w.writeheader();w.writerows(status)
+    wrist=model['links']['wrist_link3']['cells'][0][0];summary=dict(model_sha256=modelsha,offline_only=True,
+        supported_pairs=sum(r['empirical_both_axes'] for r in flat),cartesian_cells=len(flat),
+        measured_reference_zero={l:r['cells'][0][0] for l,r in model['links'].items()},
+        goal_wrist_link='wrist_link3',goal_maximum_side_plate_clearance_m=clearance,clearance_source=str(goal_file),
+        endpoint_zero_pair_radius_m=wrist['r_m'],endpoint_static_surplus_m=clearance-wrist['r_m'],
+        endpoint_scope='Scalar wrist/side-plate condition at the best position/orientation within original tolerance. The complete route and the measured-speed uncertainty during motion are separate I4 checks.',
+        phases=stages,D2_pass=all(stages[s] and stages[s]['all_independent_trials_pass'] for s in stages),
+        split_note='The 183 earlier trials were not used for this fit; their original phase failures were already known. Only the new registered planned-stop cohort has not been observed previously.')
+    save_json(d/'paired_results.json',summary);print({k:v for k,v in summary.items() if k not in ('measured_reference_zero','phases','endpoint_scope','split_note')},flush=True)
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--workspace',type=Path,required=True);report(p.parse_args().workspace.resolve())

@@ -16,6 +16,7 @@ def freeze(d):
                 training_witnesses_sha256=sha(d/'training_witnesses.json'),
                 fitter_sha256=sha(Path(__file__).with_name('fit_measured_reference_envelope.py')),
                 source_measurer_sha256=sha(Path(__file__).with_name('round9_physical_sources.py')),
+                material_geometry_sha256=sha(Path(__file__).with_name('audit_g2_material.py')),
                 material_checker_sha256=sha(Path(__file__).with_name('check_paired_material.py')))
     target=d/'freeze.json'
     if target.exists():
