@@ -11,8 +11,9 @@ import numpy as np
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from oracle_path import Certificates, connect, lattice, profile
+from oracle_path import Certificates, connect, lattice, motion_samples, profile
 from oracle_optical_blockers import category, native
+from oracle_source_clock import ExposureClock
 from audit_mount_envelope import replay
 
 
@@ -32,6 +33,28 @@ class PathTests(unittest.TestCase):
         small, t = profile(a, q)
         self.assertLess(max(abs(small)), 0.1)
         self.assertAlmostEqual(t, 2 * np.sqrt(0.001 / 0.5))
+
+    def test_exposure_clock_independent_of_geometric_checks(self):
+        a, b = np.zeros(7), np.full(7, 0.12)
+        period = ExposureClock(1.0, [np.arange(1, 15) / 15.0 for _ in range(8)])
+        _, duration = profile(a, b)
+        timing = period.events(0.012, 0.012 + duration)
+        q, t, acquire = motion_samples(a, b, 0.012, sorted(timing))
+        self.assertTrue(
+            np.max(np.linalg.norm(np.diff(q, axis=0), axis=1)) <= 0.010000000001
+        )
+        np.testing.assert_allclose(
+            (t[acquire] + 0.012) * 15, np.round((t[acquire] + 0.012) * 15)
+        )
+        self.assertLess(acquire.sum(), len(q) - 2)
+        np.testing.assert_allclose(q[-1], b)
+
+    def test_physical_head_schedules_can_wrap_without_inventing_full_packets(self):
+        clock = ExposureClock(1.0, [[0.1 + j / 100, 0.65 + j / 100] for j in range(8)])
+        np.testing.assert_allclose(clock.settle_until(0.13), 0.68)
+        emitted = clock.events(0.99, 1.15)
+        self.assertEqual(sum(len(ids) for ids in emitted.values()), 6)
+        self.assertEqual(emitted[min(emitted)], [0])
 
     def test_rrt_path_checks_around_a_middle_obstacle(self):
         a = np.array([0.0, 0.0])

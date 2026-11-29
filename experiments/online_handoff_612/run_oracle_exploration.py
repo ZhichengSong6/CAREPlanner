@@ -14,7 +14,16 @@ from scipy.spatial import cKDTree
 from audit_mount_envelope import replay
 from oracle_exploration import STUDY, read, write
 from oracle_goal import Goal
-from oracle_path import ACCEL, SPEED, STEP, Certificates, connect, lattice, profile
+from oracle_source_clock import ExposureClock
+from oracle_path import (
+    ACCEL,
+    SPEED,
+    STEP,
+    Certificates,
+    connect,
+    motion_samples,
+    profile,
+)
 from oracle_ray_model import DepthOracle, digest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -215,6 +224,22 @@ class Window:
         )
         self.path_length = 0.0
         self.motion_time = 0.0
+        clock_file = out / tag / "exposure_clock.json"
+        t = read(clock_file)
+        if t["bag_sha256"] != source["bag_sha256"]:
+            raise ValueError("Physical exposures refer to another validated window")
+        self.clock = ExposureClock(t["cycle_seconds"], t["head_exposure_seconds"])
+        self.sensor_wait_time = self.clock.settle_until(0.0)
+        self.sensor_epochs = np.zeros(8, dtype=int)
+        for ids in self.clock.events(0.0, self.sensor_wait_time).values():
+            self.sensor_epochs[ids] += 1
+        self.metadata.update(
+            exposure_clock_file=str(clock_file),
+            exposure_clock_sha256=digest(clock_file.read_bytes()),
+            source_cycle_s=t["cycle_seconds"],
+            initial_stationary_observation_s=self.sensor_wait_time,
+            exposure_semantics=t["hypothesis"],
+        )
         self.qtrace = [self.cur.copy()]
         self.curve = []
         self.selections = []
@@ -226,10 +251,10 @@ class Window:
         self.rrt_counts = Counter()
         self.gpu_rejected = 0
 
-    def observation(self, body, heads):
+    def observation(self, body, heads, ids=range(8)):
         out = np.zeros_like(self.state)
-        for h in heads:
-            incoming = self.optics.render(body, h)[0]
+        for sid in ids:
+            incoming = self.optics.render(body, heads[sid])[0]
             np.maximum(out, incoming, out=out)
         return out
 
@@ -255,14 +280,18 @@ class Window:
         return path, note
 
     def execute(self, path):
-        # Per-edge profiles are rest-to-rest. Sensor updates use every modelled
-        # path sample, with the same exact measured-window depth and map rules.
+        # Physical exposure frequency is independent of geometric path sampling.
+        # Each head uses its own physical exposure clock from the validated scene.
         before = self.state.copy()
         events = []
         for a, b in zip(path, path[1:]):
-            samples = lattice(a, b)
-            bodies, heads = self.optics.frames(samples)
             peak, seconds = profile(a, b)
+            start_t = self.motion_time + self.sensor_wait_time
+            timeline = self.clock.events(start_t, start_t + seconds)
+            times_of_heads = sorted(timeline)
+            draws = iter([timeline[when] for when in times_of_heads])
+            samples, times, acquire = motion_samples(a, b, start_t, times_of_heads)
+            bodies, heads = self.optics.frames(samples)
             margin = self.cert.margins(tuple(peak))
             for i, (q, body, optical) in enumerate(zip(samples, bodies, heads)):
                 issue = self.cert.check(q, body, self.state, margin)
@@ -297,9 +326,13 @@ class Window:
                 if i:
                     self.path_length += float(np.linalg.norm(q - samples[i - 1]))
                     self.qtrace.append(q.copy())
-                    self.motion_time += seconds / (len(samples) - 1)
-                incoming = self.observation(body, optical)
-                np.maximum(self.state, incoming, out=self.state)
+                    self.motion_time += float(times[i] - times[i - 1])
+                if acquire[i]:
+                    ids = next(draws)
+                    np.maximum(
+                        self.state, self.observation(body, optical, ids), out=self.state
+                    )
+                    self.sensor_epochs[ids] += 1
                 post = self.cert.check(q, body, self.state, margin)
                 if post:
                     events.append(
@@ -324,6 +357,24 @@ class Window:
                     path_rad=float(np.linalg.norm(b - a)),
                 )
             )
+        # Wait at the reached rest pose for its next optical exposure if the
+        # endpoint time is between exposures. This is part of the duration.
+        clock = self.motion_time + self.sensor_wait_time
+        next_sample = self.clock.settle_until(clock)
+        if next_sample - clock > 1e-10:
+            self.sensor_wait_time += float(next_sample - clock)
+            # The arm stays still; repeats of the same head at q have the same geometry.
+            for ids in self.clock.events(clock, next_sample).values():
+                self.sensor_epochs[ids] += 1
+            np.maximum(
+                self.state, self.observation(bodies[-1], heads[-1]), out=self.state
+            )
+            post = self.cert.check(self.cur, bodies[-1], self.state, self.static_floor)
+            if post:
+                events.append(
+                    dict(reason="newly_seen_occupied_at_current_pose", certificate=post)
+                )
+                return False, events, np.flatnonzero((before == 0) & (self.state != 0))
         return True, events, np.flatnonzero((before == 0) & (self.state != 0))
 
     def closest_cell(self, ids):
@@ -497,6 +548,9 @@ class Window:
             unknown_corridor=int(np.sum(self.state[self.roi] == 0)),
             joint_path_length_rad=self.path_length,
             estimated_motion_s=self.motion_time,
+            endpoint_exposure_wait_s=self.sensor_wait_time,
+            estimated_motion_and_exposure_s=self.motion_time + self.sensor_wait_time,
+            simulated_exposures_per_head=self.sensor_epochs.tolist(),
             q=self.cur.tolist(),
         )
 

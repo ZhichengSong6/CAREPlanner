@@ -53,6 +53,47 @@ def lattice(a, b):
     return np.asarray(a)[None, :] + np.linspace(0.0, 1.0, n + 1)[:, None] * delta
 
 
+def motion_samples(a, b, start_time, exposure_times):
+    """Merge the spatial safety grid and independent, rate-limited optical epochs."""
+    spatial = lattice(a, b)
+    delta = np.asarray(b) - a
+    length = float(np.max(np.abs(delta)))
+    peak, total = profile(a, b)
+    vmax = float(np.max(np.abs(peak)))
+    if not length:
+        return spatial[:1], np.zeros(1), np.full(1, False)
+    ramp = vmax / ACCEL
+    dacc = 0.5 * ACCEL * ramp**2
+    fraction = np.linspace(0.0, 1.0, len(spatial))
+    distance = fraction * length
+    spatial_t = np.where(
+        distance < dacc,
+        np.sqrt(2.0 * distance / ACCEL),
+        np.where(
+            distance > length - dacc,
+            total - np.sqrt(2.0 * (length - distance) / ACCEL),
+            ramp + (distance - dacc) / vmax,
+        ),
+    )
+    epochs = np.clip(np.asarray(exposure_times, dtype=float) - start_time, 0.0, total)
+    times = np.unique(np.r_[spatial_t, epochs, 0.0, total])
+    times[0] = 0.0
+    times[-1] = total
+    traveled = np.where(
+        times < ramp,
+        0.5 * ACCEL * times**2,
+        np.where(
+            times > total - ramp,
+            length - 0.5 * ACCEL * (total - times) ** 2,
+            dacc + vmax * (times - ramp),
+        ),
+    )
+    sensors = np.isin(times, epochs)
+    poses = np.asarray(a)[None, :] + (traveled / length)[:, None] * delta
+    poses[0], poses[-1] = a, b
+    return poses, times, sensors
+
+
 def load_distance():
     path = Path(__file__).with_name("oracle_clearance.cpp")
     soname = digest(path.read_bytes())[:20] + ".so"
