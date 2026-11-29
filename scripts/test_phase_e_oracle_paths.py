@@ -56,6 +56,12 @@ class PathTests(unittest.TestCase):
         self.assertEqual(sum(len(ids) for ids in emitted.values()), 6)
         self.assertEqual(emitted[min(emitted)], [0])
 
+    def test_goal_hold_runs_concurrently_with_real_sensor_exposures(self):
+        clock = ExposureClock(1.0, [[0.10, 0.16, 0.22] for _ in range(8)])
+        self.assertAlmostEqual(clock.settle_until(0.11, 0.10), 0.21)
+        self.assertAlmostEqual(clock.settle_until(0.11, 0.01), 0.16)
+        self.assertEqual(len(clock.events(0.11, 0.21)[0.16]), 8)
+
     def test_rrt_path_checks_around_a_middle_obstacle(self):
         a = np.array([0.0, 0.0])
         b = np.array([0.2, 0.0])

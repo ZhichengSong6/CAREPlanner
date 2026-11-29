@@ -163,8 +163,7 @@ def exploration(out):
                 joint_path_rad=r["final"]["joint_path_length_rad"],
                 motion_s=r["final"]["estimated_motion_s"],
                 observations_wait_s=r["final"]["endpoint_exposure_wait_s"],
-                estimated_s=r["final"]["estimated_motion_and_exposure_s"]
-                + r["certified_static_hold_s"],
+                estimated_s=r["final"]["estimated_motion_and_exposure_s"],
                 last_position_error_m=r["final_position_error_m"],
                 last_orientation_error_rad=r["final_orientation_error_rad"],
                 unknown_roi=r["final"]["unknown_corridor"],

@@ -35,9 +35,11 @@ class ExposureClock:
                     result.setdefault(actual, []).append(sid)
         return result
 
-    def settle_until(self, start):
-        # Obtain one real exposure opportunity per head at the same stopped pose.
-        latest = start
+    def settle_until(self, start, minimum_hold_s=0.0):
+        # Acquisition and the original task hold overlap at the stopped pose.
+        if minimum_hold_s < 0:
+            raise ValueError("Negative endpoint hold")
+        latest = start + minimum_hold_s
         for head in self.heads:
             cycle = int(start // self.duration)
             i = np.searchsorted(

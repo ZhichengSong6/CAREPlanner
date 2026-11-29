@@ -300,7 +300,7 @@ class Window:
         self.rrt_counts[note["result"]] += 1
         return path, note
 
-    def execute(self, path):
+    def execute(self, path, minimum_endpoint_hold_s=0.0):
         # Physical exposure frequency is independent of geometric path sampling.
         # Each head uses its own physical exposure clock from the validated scene.
         before = self.state.copy()
@@ -381,7 +381,7 @@ class Window:
         # Wait at the reached rest pose for its next optical exposure if the
         # endpoint time is between exposures. This is part of the duration.
         clock = self.motion_time + self.sensor_wait_time
-        next_sample = self.clock.settle_until(clock)
+        next_sample = self.clock.settle_until(clock, minimum_endpoint_hold_s)
         if next_sample - clock > 1e-10:
             self.sensor_wait_time += float(next_sample - clock)
             # The arm stays still; repeats of the same head at q have the same geometry.
@@ -396,6 +396,15 @@ class Window:
                     dict(reason="newly_seen_occupied_at_current_pose", certificate=post)
                 )
                 return False, events, np.flatnonzero((before == 0) & (self.state != 0))
+            events.append(
+                dict(
+                    action="certified_endpoint_hold",
+                    start_s=clock,
+                    end_s=next_sample,
+                    required_task_hold_s=minimum_endpoint_hold_s,
+                    q=self.cur.tolist(),
+                )
+            )
         return True, events, np.flatnonzero((before == 0) & (self.state != 0))
 
     def closest_cell(self, ids):
@@ -481,7 +490,7 @@ class Window:
             proposed = np.flatnonzero(
                 (self.state == 0) & (self.observation(body[0], heads[0]) > 0)
             )
-            okay, events, new = self.execute(path)
+            okay, events, new = self.execute(path, self.task.hold)
             if okay and len(proposed):
                 self.latch_target(q, proposed)
             self.selections.append(
