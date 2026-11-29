@@ -14,6 +14,15 @@ from compute_fixed_mount_mask import RobotGeometry
 
 
 class Model(unittest.TestCase):
+    def test_velocity_and_reaction_domain_retained_independently(self):
+        from measure_f3_stop_contract import domain
+
+        art = {"max_abs_joint_speed_rad_s": 0.1, "max_reaction_s": 0.04}
+        self.assertEqual(domain(0.1, 0.04, art), "inside")
+        self.assertEqual(domain(0.11, 0.04, art), "speed_only")
+        self.assertEqual(domain(0.1, 0.05, art), "reaction_only")
+        self.assertEqual(domain(0.11, 0.05, art), "speed_and_reaction")
+
     def test_perfect_braking_model_and_distal_response(self):
         g = RobotGeometry(
             Path(__file__).resolve().parents[1]
