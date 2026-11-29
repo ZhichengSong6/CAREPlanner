@@ -61,6 +61,7 @@ class FrozenRankingTests(unittest.TestCase):
             "arm":np.repeat(np.eye(4)[None],len(q),axis=0)})
         observer.center_audit=dict(visible=0,proven_unknown_inside_exact_solid=0,
                                    closest_escape=None,by_witness_link=Counter())
+        observer.point_proofs=[]
         q=np.zeros((3,7));visual=np.ones((3,8));centers=np.zeros((3,1,1,3),int)
         centers[2,0,0,0]=2
         observer.verify_penetration(q,visual,np.ones(3,bool),-np.ones((3,1,1)),
@@ -71,6 +72,9 @@ class FrozenRankingTests(unittest.TestCase):
         witness=observer.center_audit["closest_escape"]
         self.assertEqual((witness["pose_id"],witness["center_index"]),(40,[0,0,0]))
         self.assertAlmostEqual(witness["signed_distance_m"],-.04)
+        rows=np.concatenate(observer.point_proofs)
+        self.assertEqual(rows["pose_id"].tolist(),[40])
+        self.assertEqual(rows["center_index"].tolist(),[[0,0,0]])
 
 
 if __name__=="__main__":unittest.main()

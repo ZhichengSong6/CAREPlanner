@@ -22,6 +22,8 @@ for install in ["/opt/ros/noetic/lib/python3/dist-packages","/usr/lib/python3/di
 COUNTERS=("poses","whole_fov_pairs","proxy_clear_poses","proxy_clear_pairs","tested_clear_poses",
           "full_clearance_rejects","optical_background_rejects")
 EXTREMA=("best_whole_fov_on_proxy_clear_m","best_proxy_clearance_reserve_on_whole_fov_m")
+WITNESS_TYPE=np.dtype([("pose_id","<i4"),("primitive_id","<i2"),("center_index","<i2",(3,)),
+                       ("signed_surface_distance_m","<f8")])
 
 
 def compare(original,candidate):
@@ -60,6 +62,7 @@ class Captured:
                        for k,row in old.items()}
         self.data=[]
         self.unknown_proven=None
+        self.point_proofs=[]
         from compute_fixed_mount_mask import RobotGeometry
         self.double_robot=RobotGeometry(Path(meta["collision_model"]))
         self.center_audit=dict(visible=0,proven_unknown_inside_exact_solid=0,closest_escape=None,by_witness_link=Counter())
@@ -153,6 +156,12 @@ class Captured:
             self.center_audit["proven_unknown_inside_exact_solid"]+=int(inside.sum())
             self.center_audit["by_witness_link"][link]+=int(inside.sum())
             if not inside.any():continue
+            records=np.empty(int(inside.sum()),dtype=WITNESS_TYPE)
+            records["pose_id"]=start+original[inside]
+            records["primitive_id"]=int(i)
+            records["center_index"]=cells[at[inside]]
+            records["signed_surface_distance_m"]=signed[inside]
+            self.point_proofs.append(records)
             j=int(np.where(inside,signed,-np.inf).argmax());row=int(original[j])
             previous=self.center_audit["closest_escape"]
             if previous is None or signed[j]>previous["signed_distance_m"]:
@@ -223,11 +232,16 @@ def run(root,folder,path,device,limit,only_matching=None,label=None):
         if reproduced!=a["counts"]:raise ValueError("Pinned generator not deterministic")
         q=np.vstack([x[0] for x in observer.data]);F=np.vstack([x[1] for x in observer.data])
         dest=folder/label/(m["token"]+f"_{i}.npz");dest.parent.mkdir(parents=True,exist_ok=True)
-        np.savez_compressed(dest,q_rad=q,whole_cell_fov_margin_m=F)
+        witnesses=np.concatenate(observer.point_proofs) if observer.point_proofs else np.empty(0,dtype=WITNESS_TYPE)
+        np.savez_compressed(dest,q_rad=q,whole_cell_fov_margin_m=F,
+                            independently_verified_unknown_center_witness=witnesses)
         rescored.append(dict(grid=a["grid"],q_index=a["q_index"],float32_q_sha256=hashlib.sha256(q.tobytes()).hexdigest(),
                              solver_numbers_match=a["comparison"]["matches_2um"],poses=q.shape[0],
                              visible_distinct_poses=int((F.max(1)>=2e-6).sum()),full_precision_center_audit=observer.center_audit,counts=observer.results,arrays_sha256=sha(dest)))
     receipt=dict(tag=m["tag"],token=m["token"],device=device,torch=str(torch.__version__),
+                 cuda_device_name=torch.cuda.get_device_name(0) if device=="cuda" else None,
+                 collision_primitive_links=[p["link"] for p in solver.robot.solids],
+                 collision_urdf_sha256=sha(Path(m["collision_model"])),optical_urdf_sha256=sha(Path(m["optical_model"])),
                  source_archive_sha256=m["source_archive_sha256"],original_program_sha256=sha(src),
                  input_receipt_sha256=sha(path),e1_envelope_sha256=sha(Path(m["e1_envelope_path"])),
                  f2_envelope_sha256=sha(Path(m["f2_envelope_path"])),original=m["original"],
