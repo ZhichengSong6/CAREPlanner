@@ -110,6 +110,43 @@ def replay_window(root, rnd, table, binary, env, tag, owners):
                       "The deployed verifier additionally encloses every interval; passing the knots alone does not prove issuance.")
 
 
+def incident_subset(root, table, binary, env):
+    from audit_mount_envelope import replay
+    from calibrate_tracking_envelope import resolve
+    orig = root / STUDY / "612_round5/e1/incident_replay.json"
+    history = read(orig)
+    _, archive, _, model = resolve(root, "c614d2empty3")
+    audit = history["audited_candidate_stamp_ns"]
+    owner = history["executed_stamp_ns"]
+    if (history["archive_sha256"] != sha(archive)
+            or not all(history["reconstructed_unknown_at_stamps"].get(str(n)) for n in (audit, owner))
+            or history["urdf_sha256"] != sha(model)):
+        raise ValueError("Missing original candidate UNKNOWN evidence")
+    with ZipFile(archive) as z:
+        path = trajectories(z, "committed_trajectory")[owner]
+        submitted = trajectories(z, "audited_candidate_trajectory")[audit]
+    if not np.allclose(submitted, path, rtol=0, atol=1e-10):
+        raise ValueError("Different signed and reviewed path")
+    state=np.ones(replay.SHAPE, np.uint8)
+    state.ravel()[history["target_cell_id"]]=0
+    lines=[" ".join(map(str,[*state.shape, *replay.LO, replay.RES]))]
+    lines.extend(" ".join(map(str,["sign",k[-1]*1e-9,*k[:14]])) for k in path)
+    with tempfile.TemporaryDirectory() as tmp:
+        f=Path(tmp)/"witness.grid";f.write_bytes(state.tobytes())
+        proc=subprocess.run([binary,"replay",model,table,f],input="\n".join(lines)+"\n",
+                            env=env,capture_output=True,text=True,check=True)
+    veto=[line.split() for line in proc.stdout.splitlines() if line.startswith("decision sign")
+          and line.split()[3] in ("tracking_clearance","monitor_infeasible") and line.split()[4]=="unknown"]
+    if not veto:
+        raise ValueError("Native contract failed to reject the historical UNKNOWN witness")
+    return dict(original_audit_ns=audit,owner=owner,source_archive_sha256=sha(archive),
+                original_map_proof_sha256=sha(orig),source_record=history["raw_evidence"],
+                witness_cell=history["target_cell_id"],first_veto_phase_s=float(veto[0][2]),
+                table_sha256=sha(table),native_knots_vetoed=veto,
+                scope="The original UNKNOWN witness alone vetoes the reviewed trajectory. Other interior cells "
+                      "are given the most permissive state for this necessary test; grid exterior stays UNKNOWN.")
+
+
 def verify(root, out, table, binary=None):
     rnd = root / STUDY / "612_round7"
     case,_,_ = archive_case(root,"c616f3empty1")
@@ -123,6 +160,7 @@ def verify(root, out, table, binary=None):
         prop=property_test(binary,[urdf,table],env)
         save_json(out/"unified_property.json",dict(metadata,**prop))
         print(prop,flush=True)
+        save_json(out/"c614d2empty3_unified_native.json",incident_subset(root,table,binary,env))
         source=read(rnd.parent/"612_round6/f3/c616f3empty1_stationary_releases.json")
         old = [v["execution_stamp_ns"] for v in source["rows"]]
         for tag,owners in [("c616f3empty1",set(old)),("c616f2rempty2",{26276000000})]:
