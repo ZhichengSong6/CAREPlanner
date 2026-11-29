@@ -26,9 +26,53 @@ from calibrate_tracking_envelope import primitive_samples, save_json, sha
 from brake_start_surface import export
 from brake_start_source_age import check as check_delayed_sources
 from brake_start_source_prefix import prefix_bounds
+from brake_start_role_support import caps, physical_verdict
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_role_diagnostic_preserves_frozen_values_and_original_common_verdict(self):
+        support = {
+            "e": {
+                "synchronous_physics": 0.009,
+                "latest_joint_header": 0.008,
+                "issued_reference": 0.006,
+                "signed_reference": 0.006,
+            },
+            "s": {
+                "synchronous_physics": 0.008,
+                "latest_joint_header": 0.007,
+                "issued_reference": 0.006,
+                "signed_reference": 0.006,
+            },
+        }
+        row = {
+            "s_m": [0.003, 0.010],
+            "e_m": [0.002, 0.006],
+            "max_calibrated_speed_mps": 0.006,
+            "max_supported_mps_by_role": support,
+        }
+        self.assertEqual(caps(row, "measured")["r"], 0.007)
+        measured = physical_verdict(row, "s", "measured", [0.0065], [0.009])
+        planned = physical_verdict(row, "s", "reference", [0.0065], [0.009])
+        self.assertEqual(
+            (
+                measured["common_outside"],
+                measured["role_r_outside"],
+                measured["newly_supported"],
+                measured["any_numeric_excess"],
+            ),
+            (1, 0, 1, 0),
+        )
+        self.assertEqual(
+            (
+                planned["common_outside"],
+                planned["role_r_outside"],
+                planned["newly_supported"],
+                planned["any_numeric_excess"],
+            ),
+            (1, 1, 0, 0),
+        )
+
     def test_returned_to_trigger_pose_still_counts_pretrigger_excursion(self):
         poses = np.repeat(np.eye(4)[None, :, :], 6, axis=0)
         poses[:, 0, 3] = [0.0, 0.003, 0.003, 0.012, 0.012, 0.0]
