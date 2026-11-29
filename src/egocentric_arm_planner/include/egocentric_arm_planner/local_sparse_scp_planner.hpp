@@ -32,6 +32,7 @@
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
 #include "egocentric_arm_planner/final_failure_recovery.hpp"
+#include "egocentric_arm_planner/monitor_start_refusal.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
@@ -675,6 +676,11 @@ private:
   bool slow_motion_diagnostics_ = false;
   bool liveness_diagnostics_enabled_ = false;
   bool final_failure_recovery_enabled_ = false;
+  bool unified_monitor_enabled_ = false;
+  MonitorStartRefusal monitor_start_refusal_;
+  ros::Subscriber monitor_start_refusal_sub_;
+  void monitorRefusalReceipt(const std_msgs::StringConstPtr& msg,bool execution_feedback);
+  void executionStartRefusedCallback(const std_msgs::StringConstPtr& msg) {monitorRefusalReceipt(msg,true);}
   FinalFailureRecovery final_failure_recovery_;
   unsigned long long finalFailureGoalLocked() const;
   void recoverFinalFailure(const std_msgs::StringConstPtr& msg);

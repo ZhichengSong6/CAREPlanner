@@ -277,6 +277,18 @@ bool parseUnsignedToken(
   }
 }
 
+template<std::size_t N>
+bool monitorCoordinates(const std::string& csv,std::array<double,N>& out) {
+  const char* start=csv.c_str();
+  for(std::size_t i=0;i<N;++i) {
+    char* end=nullptr;
+    out[i]=std::strtod(start,&end);
+    if(start==end || !std::isfinite(out[i]) || (i+1<N ? *end!=',' : *end!='\0'))return false;
+    if(i+1<N)start=end+1;
+  }
+  return true;
+}
+
 bool parseVbcEvidencePoints(
     const std::string& evidence, std::vector<Eigen::Vector3d>* points) {
   if (points == nullptr) return false;
@@ -642,6 +654,9 @@ bool LocalSparseSCPPlanner::initialize(
                          "/care_planner/verification_outcome");
   final_verification_sub_ = nh_.subscribe(final_outcome_topic, 100,
       &LocalSparseSCPPlanner::finalVerificationCallback, this);
+  if(unified_monitor_enabled_)
+    monitor_start_refusal_sub_=nh_.subscribe("/care_planner/execution/start_refused",40,
+        &LocalSparseSCPPlanner::executionStartRefusedCallback,this);
   admission_terminal_sub_ = nh_.subscribe(candidate_trajectory_topic_ + "/admission_terminal", 8,
       &LocalSparseSCPPlanner::admissionTerminalCallback, this);
   gcdf_rejection_feedback_sub_ = nh_.subscribe(
@@ -823,6 +838,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
   liveness_diagnostics_enabled_ = liveness && std::string(liveness) == "true";
   const char* final_failure=std::getenv("CARE_FINAL_FAILURE_RECOVERY");
   final_failure_recovery_enabled_=final_failure && std::string(final_failure)=="true";
+  const char* unified=std::getenv("CARE_UNIFIED_MARGIN");
+  unified_monitor_enabled_=unified && std::string(unified)=="true";
   if (liveness_diagnostics_enabled_) {
     safe_frontier_recovery_.budget_observer = [this](const char* result, int before,
                                                      int old_segments, bool previous_final) {
@@ -1119,6 +1136,11 @@ void LocalSparseSCPPlanner::jointStateCallback(
       requestPlanLocked("fixed_start_changed_state_requery");
     const std::string evidence_key=std::to_string(mode_epoch_)+":"+safe_frontier_recovery_.key;
     const double age=(ros::Time::now()-msg->header.stamp).toSec();
+    if(unified_monitor_enabled_ && age>=0. && age<=.15 && measured.size()==7) {
+      MonitorStartRefusal::Q state;
+      std::copy_n(measured.data(),7,state.begin());
+      if(monitor_start_refusal_.measuredChanged(state))requestPlanLocked("start_refused_measured_state_changed");
+    }
     if(!state_evidence_retry_pending_.empty()) {
       if(state_evidence_retry_pending_!=evidence_key || !repair_mode_ || probe_mode_ ||
           state_residual_retry_epoch_!=mode_epoch_ || state_residual_retry_token_!=latest_observation_token_) {
@@ -1555,6 +1577,7 @@ void LocalSparseSCPPlanner::singleWaypointQCallback(
 
   if ((changed || previous_token != latest_observation_token_) &&
       repair_mode_ && visibility_waypoint_weight_ > 0.0) {
+    if(unified_monitor_enabled_)monitor_start_refusal_.newDirection();
     requestPlanLocked("single_visibility_waypoint_q_changed");
   }
   if (changed || previous_token != latest_observation_token_)
@@ -2110,6 +2133,9 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
   {
     std::lock_guard<std::mutex> lock(mutex_);
 
+    if(unified_monitor_enabled_ && has_execution_stamp && complete &&
+        tracker_fields["source"]=="trajectory_complete_hold" && tracker_fields["execution_aborted"]=="0")
+      monitor_start_refusal_.moved(execution_stamp_ns);
     if (liveness_diagnostics_enabled_ || replacement_budget_v3_ || final_failure_recovery_enabled_) {
       liveness_.tracker_received = ros::SteadyTime::now().toSec();
       liveness_.tracker_state = tracker_fields["execution_state"];
@@ -2928,7 +2954,7 @@ void LocalSparseSCPPlanner::livenessTimer(const ros::WallTimerEvent&) {
 }
 
 void LocalSparseSCPPlanner::recordPlanBlockLocked(const char* reason) {
-  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_) return;
+  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_ && !unified_monitor_enabled_) return;
   plan_block_timing_.transition(reason, plan_requested_, mode_epoch_, ros::WallTime::now().toSec(),
       ros::SteadyTime::now().toSec(), [](const PlanBlockInterval& previous, double end, double duration) {
         ROS_INFO_STREAM("[PLAN_BLOCKED] reason=" << previous.reason << std::fixed << std::setprecision(6)
@@ -2939,11 +2965,12 @@ void LocalSparseSCPPlanner::recordPlanBlockLocked(const char* reason) {
 }
 
 void LocalSparseSCPPlanner::refreshPlanBlockLocked() {
-  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_) return;
+  if (!handoff_timing_enabled_ && !liveness_diagnostics_enabled_ && !unified_monitor_enabled_) return;
   const auto& previous = plan_block_timing_.current();
   if (!plan_requested_ && previous.reason.empty()) return;
   const char* reason = "";
-  if (candidate_replacement_pending_) reason = "replacement_pending";
+  if (unified_monitor_enabled_ && monitor_start_refusal_.paused) reason=monitor_start_refusal_.pending_reason.c_str();
+  else if (candidate_replacement_pending_) reason = "replacement_pending";
   else if (candidate_replacement_trigger_pending_) reason = "replacement_trigger_pending";
   else if (!state_evidence_retry_pending_.empty()) reason = "state_evidence_retry_pending";
   else if (execution_response_monitor_.blocked) reason = "execution_response_blocked";
@@ -2958,6 +2985,8 @@ void LocalSparseSCPPlanner::refreshPlanBlockLocked() {
   else if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_ &&
            !prefixSelectionCompatible(latest_prefix_selection_)) reason = "prefix_selection_incompatible";
   else if (!has_joint_state_ || !has_reference_) reason = "missing_joint_state_or_reference";
+  else if(unified_monitor_enabled_ && plan_requested_ && !monitor_start_refusal_.pending_reason.empty())
+    reason=monitor_start_refusal_.pending_reason.c_str();
   // A refused request can outlive the request latch while its actual gate remains active.
   // Never transfer that interval to an unrelated gate or a new mode epoch without new demand.
   if (!plan_requested_ && (previous.reason != reason || previous.epoch != mode_epoch_)) reason = "";
@@ -3539,6 +3568,13 @@ void LocalSparseSCPPlanner::observationProgressCallback(const std_msgs::StringCo
   if (safe_frontier_recovery_.noteObservationFeedback(fields["active_feedback_token"],query_time,
       ros::Time::now().toSec(),metrics)) {
     latest_observation_feedback_unseen_ = fields["active_seen"]=="0";
+    if(unified_monitor_enabled_ && fields["active_seen"]=="1" && metrics[0]>=1. &&
+        static_cast<std::size_t>(count)==latest_vbc_obligation_points_.size()) {
+      bool released=false;
+      for(const auto& p:latest_vbc_obligation_points_)
+        released=monitor_start_refusal_.observed({{p.x(),p.y(),p.z()}},std::llround(query_time*1e9)) || released;
+      if(released)requestPlanLocked("start_refused_new_spatial_evidence");
+    }
     if (final_vbc_owner_return_enabled_ && !final_vbc_owner_return_.restored_token.empty() &&
         static_cast<std::size_t>(count)==latest_vbc_obligation_points_.size())
       evaluateReturnedVbcOwnerLocked(query_time,latest_observation_feedback_unseen_ && metrics[0]==0.);
@@ -4274,6 +4310,7 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
   // Record every ordinary witness, retry and resource disposition before
   // changing the local objective and its progress ticket.
   handleFinalVerification(msg);
+  if(unified_monitor_enabled_)monitorRefusalReceipt(msg,false);
   if(final_failure_recovery_enabled_)recoverFinalFailure(msg);
   if(!observation_chain_enabled_ || !msg)return;
   std::map<std::string,std::string> fields;
@@ -4291,6 +4328,50 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
     observation_chain_.audit=audited;
     finishChainLocked(fields["safety_gate"]+"_"+fields["result"],true);
   }
+}
+
+void LocalSparseSCPPlanner::monitorRefusalReceipt(const std_msgs::StringConstPtr& msg,bool execution_feedback) {
+  if(!msg || !unified_monitor_enabled_)return;
+  FinalFailureRecovery::Fields f;
+  std::istringstream stream(msg->data);std::string word;
+  while(stream>>word) {
+    const auto sep=word.find('=');
+    if(sep!=std::string::npos && !f.emplace(word.substr(0,sep),word.substr(sep+1)).second)return;
+  }
+  using Id=MonitorStartRefusal::Id;
+  const bool signed_candidate=!execution_feedback && f["committed"]=="1" && f["result"]=="safe" && f["safety_gate"]=="vbc";
+  const bool denied=!execution_feedback && f["committed"]=="0" && f["result"]=="unsafe" && f["safety_gate"]=="monitor_infeasible";
+  if(!execution_feedback && !signed_candidate && !denied)return;
+  MonitorStartRefusal::Receipt r;Id raw=0,audit=0;
+  if(!FinalFailureRecovery::number(f["execution_stamp_ns"],&r.execution))return;
+  if(!execution_feedback && (!FinalFailureRecovery::number(f["raw_candidate_stamp_ns"],&raw) || !raw ||
+      !FinalFailureRecovery::number(f["audited_trajectory_stamp_ns"],&audit) || !audit || f["path_signature"].empty()))return;
+  if((denied && r.execution) || ((signed_candidate || execution_feedback) && !r.execution))return;
+  if(!signed_candidate) {
+    if(!monitorCoordinates(f["start_q"],r.start) || !monitorCoordinates(f["path_hint_q"],r.hint))return;
+    if(execution_feedback && (!FinalFailureRecovery::number(f["measured_stamp_ns"],&r.measured) || !r.measured))return;
+    FinalFailureRecovery::number(f["map_stamp_ns"],&r.map);
+    r.blocker=f["blocker"];r.cell=f["blocker_cell"];
+    r.has_point=r.map && monitorCoordinates(f["blocker_point_m"],r.point);
+  }
+  MonitorStartRefusal::Action a;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);const auto goal=finalFailureGoalLocked();
+    if(signed_candidate)a=monitor_start_refusal_.signedCandidate(goal,raw,audit,r.execution,f["path_signature"]);
+    else if(denied)a=monitor_start_refusal_.candidateDenied(goal,raw,audit,f["path_signature"],r);
+    else a=monitor_start_refusal_.executionDenied(goal,r);
+    if(!a.raw)return;
+    requestPlanLocked(a.state);
+    recordPlanBlockLocked(a.state);
+    ROS_INFO_STREAM("[MONITOR_REFUSAL] action="<<a.state<<" raw_candidate_stamp_ns="<<a.raw
+        <<" audited_trajectory_stamp_ns="<<a.audit<<" execution_stamp_ns="<<a.execution
+        <<" consecutive="<<a.failures<<" goal="<<goal<<" epoch="<<mode_epoch_<<" requested="<<plan_requested_
+        <<" running="<<plan_running_<<" held="<<monitor_start_refusal_.paused
+        <<" wall_ns="<<ros::WallTime::now().toNSec());
+  }
+  // A reversible hold remains visible to the real liveness clock; it does not
+  // terminate the task or grant permission to execute a different trajectory.
+  publishSummary(a.state);
 }
 
 unsigned long long LocalSparseSCPPlanner::finalFailureGoalLocked() const {
@@ -5156,6 +5237,13 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  if(unified_monitor_enabled_) {
+    monitor_start_refusal_.bind(finalFailureGoalLocked());
+    if(monitor_start_refusal_.paused) {
+      plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
+      recordPlanBlockLocked(plan_request_reason_.c_str());return;
+    }
+  }
   if(observation_chain_.active() && !chainContextLocked(observation_chain_.key))
     finishChainLocked("token_or_target_invalid");
   if(observation_chain_.active() &&
@@ -9452,6 +9540,7 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
       std::lock_guard<std::mutex> lock(mutex_);
       if(published_goal==finalFailureGoalLocked() && published_plan>final_failure_recovery_.last_started_plan) {
         final_failure_recovery_.started(published_plan,dispatched_at);
+        if(unified_monitor_enabled_)monitor_start_refusal_.started();
         if (final_vbc_owner_return_enabled_) final_vbc_owner_return_={};
         ROS_INFO_STREAM("[F1_PLAN_STARTED] wall_ns="<<ros::WallTime::now().toNSec()<<" ros_ns="<<ros::Time::now().toNSec()
             <<" plan="<<published_plan<<" query="<<stamp.toNSec()<<" epoch="<<published_epoch<<" goal="<<published_goal
@@ -9488,6 +9577,28 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   const auto* normal_initial_velocity =
       repair_executable_view_enabled_ && !plan_probe_mode_ && (geometric_restore_points.empty() || margin_recovery) ? &plan_previous_command_ : nullptr;
   const auto msg = makeTrajectoryMessage(q, u, frame_id, ros::Time::now(), normal_initial_velocity);
+  if(unified_monitor_enabled_ && q.rows()==7 && !msg.points.empty()) {
+    MonitorStartRefusal::Q measured;
+    Eigen::VectorXd current;
+    if(has_joint_state_ && extractMeasuredQ(latest_joint_state_,current))std::copy_n(current.data(),7,measured.begin());
+    else std::copy_n(q.col(0).data(),7,measured.begin());
+    std::vector<double> shape{repair_prefix_binding_enabled_ && plan_repair_mode_ ? plan_prefix_selection_.prefix_s : 0.};
+    for(const auto& p:msg.points) {
+      shape.push_back(p.time_from_start.toSec());
+      for(unsigned j=0;j<p.positions.size();++j)shape.push_back(p.positions[j]-msg.points.front().positions[j]);
+      shape.insert(shape.end(),p.velocities.begin(),p.velocities.end());
+      shape.insert(shape.end(),p.accelerations.begin(),p.accelerations.end());
+    }
+    if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape)) {
+      if(monitor_start_refusal_.paused) {
+        plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
+        recordPlanBlockLocked(plan_request_reason_.c_str());
+      }
+      ROS_INFO_STREAM("[MONITOR_REFUSAL] action=raw_not_resubmitted raw_candidate_stamp_ns="<<msg.header.stamp.toNSec()
+        <<" plan="<<plan_sequence_<<" reason="<<monitor_start_refusal_.pending_reason);
+      return;
+    }
+  }
   if((!plan_repair_mode_ || repair_goal_stopping_enabled_) && !plan_probe_mode_ &&
       plan_terminal_context_==terminalContextLocked())
     terminal_retention_.candidate(msg.header.stamp.toNSec(),plan_terminal_context_);
