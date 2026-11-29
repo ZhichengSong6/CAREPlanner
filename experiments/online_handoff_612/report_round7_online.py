@@ -195,13 +195,17 @@ def candidates(root, d, dest):
         for case in (d / phase / "window_inputs").glob("c617*"):
             if parse_tag(case.name):
                 active.add((parse_tag(case.name), case.name))
+    for case in (dest / 'exclusion_inputs').glob('c617*'):
+        if case.is_dir() and parse_tag(case.name):
+            active.add((parse_tag(case.name), case.name))
     for (phase, scene, repeat), tag in sorted(active):
         original = root / ".runtime_tmp" / tag
         kept = d / phase / "window_inputs" / tag
+        excluded = dest / 'exclusion_inputs' / tag
         case = next(
             (
                 x
-                for x in (kept, original)
+                for x in (kept, original, excluded)
                 if (x / "baseline/runs" / (tag + ".json")).exists()
             ),
             original,
@@ -259,15 +263,26 @@ def candidates(root, d, dest):
             ),
         )
         if st == "excluded" and not r.get("result", {}).get("benchmark_window"):
-            attempt = (
-                original
-                / "baseline/fixed/runtime/outputs/cdf_model_ab"
-                / (tag + "_attempt.json")
-            )
-            if attempt.is_file():
+            suffix = Path('baseline/fixed/runtime/outputs/cdf_model_ab') / (tag + '_attempt.json')
+            attempt = next((p / suffix for p in (original, kept, excluded) if (p / suffix).exists()), None)
+            if attempt is not None:
                 failed = read(attempt)
                 guard = failed.get("contact_guard", {})
                 row["note"] = f"No benchmark window. Runner exit={failed.get('runner_rc')}, contact-guard connected={guard.get('connected')}, ready={guard.get('ready')}, armed={guard.get('armed')}, tripped={guard.get('tripped')}."
+            copied = {}
+            for name in (Path('baseline/runs') / (tag + '.json'), suffix, Path('supervisor.cleanup.json')):
+                src = next((p / name for p in (original, kept, excluded) if (p / name).is_file()), None)
+                if src is None:
+                    continue
+                target = excluded / name
+                if target != src:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not target.exists():
+                        target.write_bytes(src.read_bytes())
+                    if sha(target) != sha(src):
+                        raise ValueError('Changed original excluded launch evidence: ' + tag)
+                copied[str(name)] = sha(target)
+            row['excluded_evidence_sha256'] = copied
         if st == "excluded" and ar and w.get("valid"):
             exclusion = dest / "excluded" / (tag + ".json")
             if (
@@ -849,6 +864,23 @@ def summarize(root, d, dest, rows, stage_status):
     flat = [flatten(x) for x in rows]
     idfields = ["stage", "scene", "repeat", "tag", "archive_sha256"]
     table(dest / "windows.csv", flat, idfields)
+    raw_index = []
+    for row in rows:
+        phase, tag = row['stage'], row['tag']
+        base = Path(phase) / 'window_inputs' / tag
+        manifest = d / base / 'round2_evidence.json'
+        proof = read(manifest)
+        if proof['archive_sha256'] != row['archive_sha256'] or not (d/base/proof['archive']).is_file():
+            raise ValueError('Incomplete retained native evidence for ' + tag)
+        raw_index.append(dict(
+            stage=phase, scene=row['scene'], repeat=row['repeat'], tag=tag,
+            archive=str(base / proof['archive']), archive_sha256=proof['archive_sha256'],
+            geometry_rosbag_member='run/geometry_observations.bag', geometry_rosbag_sha256=proof['raw_bag_sha256'],
+            run_receipt=str(base/proof['run_receipt']), native_tracker=str(base/proof['native_tracker']),
+            deployment_signature=str(base/proof['runtime_signature']), retained_manifest=str(manifest.relative_to(d)),
+            retained_manifest_sha256=sha(manifest), map_receipts=proof['map_receipts'],
+        ))
+    table(dest / 'raw_evidence.csv', raw_index, idfields)
     schedule = d / 'startup/paired_schedule.jsonl'
     launches = {}
     if schedule.is_file():
@@ -1150,6 +1182,7 @@ def markdown(out, result):
     text += [
         "",
         "连续数值以同场景逐窗中位数 [最小，最大] 表示。交接比例的分子分母为实际事件数。原始 M0 到 M11 的各窗数值、分布样本数、缺分母与相对护栏并列保留。[各窗指标](windows.csv) · [中位数与范围](scenario_metric_ranges.csv) · [护栏判定分母](guardrail_decisions.csv)",
+        "归档索引以 `612_round7` 为路径起点，逐窗列出原压缩包、袋内物理关节和地图、执行跟踪器、部署签名与校验值。[原始证据及 SHA256](raw_evidence.csv)",
         "",
         "|窗口|S2 实测硬底线|S3 接触/限位/审核|S4 进入预留区 帧/段/最大深度（mm）|S5 误停 下–上界 / UNKNOWN 停机|S6 法兰净距（mm）|Z1 拒起数 / 签发|Z2 运动段指令全零时长（ROS s）|L1 下–上界（s）|L2 2 s内 / 失败|R1 发出|",
         "|---|---|---|---:|---|---:|---|---|---|---|---:|",
