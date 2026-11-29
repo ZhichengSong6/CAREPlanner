@@ -2,7 +2,6 @@
 """Report case014 G4 spatial agreement, revision-bound timing uncertainty, and finite search outcomes."""
 
 import argparse
-import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -129,9 +128,114 @@ def validation(root, out):
     (out / "validation_report.md").write_text("\n".join(lines) + "\n")
 
 
+def exploration(out):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = []
+    combined = []
+    fig, axes = plt.subplots(2, 2, figsize=(10, 6.6), constrained_layout=True)
+    colors = ["#09726e", "#b65b30", "#564499"]
+    lines = [
+        "# case014 离线视点探索",
+        "",
+        "地图输入由 291 个 q0 先验格开始，每头按原始物理曝光时钟获取模拟深度。每条路径按统一速度裕量及 0.01 rad 欧氏关节步距审核。真实仿真在线执行和离线估时分别记录。",
+        "",
+        "|场景|种子|到达|轮数|关节路长 rad|运动及观测 s|最后位置误差 cm|最后姿态误差 rad|最后未知任务格|终止原因|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for col, scene in enumerate(("baseline", "height_clutter")):
+        for j, seed in enumerate((6171401, 6171402, 6171403)):
+            d = out / "exploration" / (scene + "_" + str(seed))
+            r = read(d / "result.json")
+            curve = read(d / "growth.json")
+            blocked = read(d / "remaining_summary.json")
+            if blocked["unknown_roi_cells"] != r["final"]["unknown_corridor"]:
+                raise ValueError("Unattributed corridor cells")
+            row = dict(
+                scene=scene,
+                seed=seed,
+                success=r["success"],
+                rounds=r["rounds"],
+                stop=r["reason"],
+                joint_path_rad=r["final"]["joint_path_length_rad"],
+                motion_s=r["final"]["estimated_motion_s"],
+                observations_wait_s=r["final"]["endpoint_exposure_wait_s"],
+                estimated_s=r["final"]["estimated_motion_and_exposure_s"]
+                + r["certified_static_hold_s"],
+                last_position_error_m=r["final_position_error_m"],
+                last_orientation_error_rad=r["final_orientation_error_rad"],
+                unknown_roi=r["final"]["unknown_corridor"],
+                certified_ik_candidates=r["qualifying_distinct_ik"],
+                first_target_cell=(r["q1_star"] or {})
+                .get("suggested_cell", {})
+                .get("flat"),
+                q1_star=(r["q1_star"] or {}).get("q1_star"),
+                g1_sha256=r["g1_sha256"],
+            )
+            rows.append(row)
+            lines.append(
+                f"|{scene}|{seed}|{int(r['success'])}|{r['rounds']}|{row['joint_path_rad']:.2f}|{row['estimated_s']:.2f}|{100 * row['last_position_error_m']:.2f}|{row['last_orientation_error_rad']:.3f}|{row['unknown_roi']}|{r['reason']}|"
+            )
+            for metric, ax in (("known", axes[0, col]), ("roi_known", axes[1, col])):
+                ax.step(
+                    [q["round"] for q in curve],
+                    [q[metric] for q in curve],
+                    where="post",
+                    color=colors[j],
+                    label=str(seed),
+                    linewidth=1.7,
+                )
+                ax.plot(
+                    curve[-1]["round"],
+                    curve[-1][metric],
+                    "o",
+                    color=colors[j],
+                    markersize=3,
+                )
+            combined.append(
+                dict(
+                    scene=scene,
+                    seed=seed,
+                    stop=r["reason"],
+                    goal_final_witness=r["goal_rest_witness"],
+                    remaining_corridor=blocked,
+                    q1_star=r["q1_star"],
+                )
+            )
+        axes[0, col].set_title("Empty" if scene == "baseline" else "Height clutter")
+        axes[1, col].set_xlabel("Exploration round")
+        for ax in axes[:, col]:
+            ax.grid(axis="y", alpha=0.18)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        axes[0, col].legend(title="Random seed", frameon=False, fontsize=8)
+    axes[0, 0].set_ylabel("Known map cells")
+    axes[1, 0].set_ylabel("Known task-region cells")
+    report = out / "exploration"
+    fig.savefig(report / "growth_curves.png", dpi=180)
+    fig.savefig(report / "growth_curves.pdf")
+    plt.close(fig)
+    csv_file(report / "six_runs.csv", rows)
+    write(report / "six_runs.json", dict(runs=rows, details=combined))
+    lines += [
+        "",
+        "目标使用原场景末端位置、四元数及 2 cm / 0.2 rad 容差，静止保持计 0.1 s。每种子包括原设计关节构型及 128 个起点产生的满足容差关节解。RRT-Connect 次数和 GPU 采样规模均有限。未找到的窗口只限该种子和搜索预算。",
+        "",
+        "每份 remaining_corridor_cells.csv 覆盖该试验最终仍未知的全部任务格；对应的逐姿态、连杆、格索引和光学见证在同目录。估时包括以每轴 0.1 rad/s、0.5 rad/s² 对每条边设计的运动以及终点等待各头获得新曝光的时间。传感器按历史物理时间，在该离线模型中立即更新地图。具体块状场景的时间戳、发布排队和真实跟踪误差需由在线实验给出。",
+    ]
+    (report / "readout.md").write_text("\n".join(lines) + "\n")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--exploration", action="store_true")
     args = p.parse_args()
     root = args.workspace.resolve()
-    validation(root, root / STUDY / "612_round7/g4")
+    output = root / STUDY / "612_round7/g4"
+    validation(root, output)
+    if args.exploration:
+        exploration(output)

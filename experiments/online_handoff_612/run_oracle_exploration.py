@@ -51,6 +51,22 @@ def gpu_candidates(q, goal, cert, rng, n=160):
     proposal[groups == 7] = low + (high - low) * uniform[groups == 7]
     task = groups == 6
     proposal[task] = qg + uniform[task, :1] * (gg - qg) + 0.15 * pose[task]
+    # Single-/two-joint samples explore motions whose actual per-link speed
+    # bounds differ substantially from a synchronized seven-joint sweep.
+    sizes = make([0.005, -0.005, 0.035, -0.035, 0.12, -0.12, 0.40, -0.40])
+    m = min(n // 2, 7 * len(sizes))
+    j = torch.arange(m, device=device)
+    proposal[:m] = qg
+    proposal[j, j % 7] += sizes[j // 7]
+    count = min(n - m, n // 8)
+    if count:
+        pair = torch.argsort(uniform[m : m + count], dim=1)[:, :2]
+        shift = torch.zeros((count, 7), device=device, dtype=torch.float64)
+        magnitude = make([0.01, 0.06, 0.24, 0.5])[
+            torch.arange(count, device=device) % 4
+        ]
+        shift.scatter_(1, pair, pose[m : m + count, :2] * magnitude[:, None])
+        proposal[m : m + count] = qg + shift
     proposal = torch.minimum(high, torch.maximum(low, proposal))
     return proposal.cpu().numpy()
 
@@ -192,6 +208,8 @@ class Window:
             occupied_margin="max(0.005,E1 original tracking_inflation(link)) + G2 e(link,v)+s(link,v)",
             fixed_mask_sha256=source["fixed_mask_sha256"],
             roi_sha256=source["task_roi_sha256"],
+            proposal_distribution="160 per round: single-/two-joint, coupled local, goal-biased and full-range GPU samples; score descending, shorter endpoint distance then proposal index break ties.",
+            per_candidate_rrt_iterations=32,
             speed_rad_s=SPEED,
             accel_rad_s2=ACCEL,
             maximum_euclidean_joint_step_rad=STEP,
@@ -265,7 +283,10 @@ class Window:
             if i % 5 == 0:
                 return self.np_rng.uniform(self.cert.lower, self.cert.upper)
             if i % 5 == 1:
-                return start + self.np_rng.normal(0, 0.015, size=7)
+                q = start.copy()
+                a = self.np_rng.integers(7)
+                q[a] += self.np_rng.normal(0.0, 0.035)
+                return np.clip(q, self.cert.lower, self.cert.upper)
             q = (
                 start
                 + self.np_rng.uniform() * (goal - start)
@@ -456,7 +477,13 @@ class Window:
             row["search"] = res
             if path is None:
                 continue
+            body, heads = self.optics.frames(q)
+            proposed = np.flatnonzero(
+                (self.state == 0) & (self.observation(body[0], heads[0]) > 0)
+            )
             okay, events, new = self.execute(path)
+            if okay and len(proposed):
+                self.latch_target(q, proposed)
             self.selections.append(
                 dict(
                     round=it,
