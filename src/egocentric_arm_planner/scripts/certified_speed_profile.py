@@ -122,19 +122,49 @@ def edge_profile(a, b, table, distance_at, joint_limit, acceleration, dt, budget
     length = float(np.max(np.abs(delta)))
     tangent = delta / length
     n = max(2, int(math.ceil(np.linalg.norm(delta) / 0.01)))
-    while True:
-        budget()
-        x = np.linspace(0.0, length, n + 1)
-        q = np.asarray(a) + x[:, None] * tangent
-        distances = distance_at(q)
-        lim = speed_limits(table, distances, tangent, joint_limit, length / n, dt)
-        if np.all(lim > 0.0):
-            break
-        # Distinguish missing clearance from a coarse spatial enclosure.
-        # At native numerical resolution a nonmoving cell boundary stays closed.
-        if length / n < 1.0e-9:
+    budget()
+    x = np.linspace(0.0, length, n + 1)
+    distances = distance_at(np.asarray(a) + x[:, None] * tangent)
+    lim = speed_limits(table, distances, tangent, joint_limit, length / n, dt)
+    while np.any(lim <= 0.0):
+        blocked = lim <= 0.0
+        # The original sample remains on every finer lattice. If the native
+        # time enclosure alone leaves zero speed, spatial refinement cannot help.
+        local_dist = distances[blocked]
+        optimistic = speed_limits(table, local_dist, tangent, joint_limit, 0.0, dt)
+        if np.any(optimistic <= 0.0):
+            i = int(np.flatnonzero(blocked)[np.flatnonzero(optimistic <= 0.0)[0]])
+            raise ValueError(
+                canonical(
+                    dict(
+                        reason="no_supported_motion_speed",
+                        configuration=(np.asarray(a) + x[i] * tangent).tolist(),
+                        clearance_by_link_m=dict(zip(LINKS, distances[i].tolist())),
+                    )
+                )
+            )
+        widths = np.diff(x)
+        edges = np.flatnonzero(blocked[:-1] | blocked[1:])
+        if np.max(widths[edges]) < 1.0e-9:
             raise ValueError("no_supported_motion_speed")
-        n *= 2
+        # Leave this unresolved edge available to a higher-budget investigation.
+        # The service can still search other candidate paths.
+        if len(x) + len(edges) > 8192:
+            raise ValueError("edge_refinement_budget")
+        middle = (x[edges] + x[edges + 1]) / 2.0
+        batches = []
+        for i in range(0, len(middle), 192):
+            budget()
+            q = np.asarray(a) + middle[i:i + 192, None] * tangent
+            batches.append(distance_at(q))
+        order = np.argsort(np.r_[x, middle])
+        x = np.r_[x, middle][order]
+        distances = np.vstack([distances, *batches])[order]
+        widths = np.diff(x)
+        span = np.maximum(np.r_[widths[0], widths], np.r_[widths, widths[-1]])
+        lim = speed_limits(table, distances, tangent, joint_limit, span, dt)
+        budget()
+    n = len(x) - 1
     # Constant-limit intervals use the tighter of their sampled ends. Adjacent
     # squared speeds are reachable under |d²s/dt²| <= acceleration.
     local = np.minimum(lim[:-1], lim[1:])
@@ -202,12 +232,16 @@ def parameterize(
             )
 
         count = max(1, int(math.ceil(total / horizon)))
-        intervals = [
-            (total * i / count, total * (i + 1) / count) for i in reversed(range(count))
-        ]
-        while intervals:
+        next_interval = 0
+        intervals = []
+        while next_interval < count or intervals:
             budget()
-            start, end = intervals.pop()
+            if intervals:
+                start, end = intervals.pop()
+            else:
+                start = total * next_interval / count
+                next_interval += 1
+                end = total * next_interval / count
             prefix = end - start
             end_x, end_v, _ = sample(end)
             brake = end_v / acceleration

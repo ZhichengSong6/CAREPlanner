@@ -13,7 +13,7 @@ from certified_path_contract import path_record, verify_segment
 from certified_path_runtime import message, PackedPairs
 from care_collision_cdf.srv import QueryCollisionCDFPairsRequest
 from geometry_msgs.msg import Point
-from certified_speed_profile import speed_limits, parameterize, execution_points
+from certified_speed_profile import edge_profile, speed_limits, parameterize, execution_points
 from unified_margin import H, LINKS, UnifiedMargin, Margin
 
 
@@ -28,6 +28,37 @@ def table():
 
 
 class ProfileTests(unittest.TestCase):
+    def test_zero_local_speed_refuses_before_subdividing(self):
+        sizes = []
+        floor = table().at_speed(LINKS[0], 0).r_m
+
+        def clearance(q):
+            sizes.append(len(q))
+            return np.full((len(q), 7), floor)
+
+        with self.assertRaisesRegex(ValueError, "no_supported_motion_speed"):
+            edge_profile(np.zeros(7), np.eye(7)[0] * 0.20, table(), clearance,
+                         0.3, 0.5, 0.02, lambda: None)
+        self.assertEqual(sizes, [21])
+
+    def test_only_tight_region_needs_additional_spatial_samples(self):
+        samples = []
+        floor = table().at_speed(LINKS[0], 0).r_m
+
+        def clearance(q):
+            samples.extend(q[:, 0])
+            gap = floor + 0.0003 + abs(q[:, 0] - 0.10)
+            return np.repeat(gap[:, None], 7, axis=1)
+
+        x, v, t, _ = edge_profile(np.zeros(7), np.eye(7)[0] * 0.20, table(),
+                                  clearance, 0.3, 0.5, 0.02, lambda: None)
+        self.assertGreater(len(samples), 21)
+        self.assertLess(len(samples), 48)
+        self.assertTrue(all(0.09 < q < 0.11 for q in samples[21:]))
+        self.assertTrue(np.all(np.diff(x) > 0))
+        self.assertTrue(np.all(np.diff(t) > 0))
+        self.assertLess(v[np.argmin(abs(x - 0.10))], 0.015)
+
     def test_inverse_includes_calibration_and_tightest_link(self):
         d = np.full((3, 7), 0.025)
         d[1, 2] = 0.010
