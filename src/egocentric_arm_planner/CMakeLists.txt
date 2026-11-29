@@ -20,6 +20,7 @@ find_package(catkin REQUIRED COMPONENTS
   arm_model
   arm_trajectory
   care_collision_cdf
+  care_velocity_controller
   care_confidence_map
 )
 

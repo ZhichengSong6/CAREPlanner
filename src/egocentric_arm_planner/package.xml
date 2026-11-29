@@ -24,6 +24,7 @@
   <depend>arm_model</depend>
   <depend>arm_trajectory</depend>
   <depend>care_collision_cdf</depend>
+  <depend>care_velocity_controller</depend>
   <build_depend>care_confidence_map</build_depend>
   <build_export_depend>care_confidence_map</build_export_depend>
 

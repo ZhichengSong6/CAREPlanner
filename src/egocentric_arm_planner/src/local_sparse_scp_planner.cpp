@@ -34,6 +34,8 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <care_velocity_controller/CommandStatus.h>
+#include "egocentric_arm_planner/replan_input_digest.hpp"
 
 namespace egocentric_arm_planner {
 
@@ -129,10 +131,18 @@ static piqp::Status runSparseQpEntry(
     const Eigen::SparseMatrix<double>& A, const Eigen::VectorXd& b,
     const Eigen::SparseMatrix<double>& G, const Eigen::VectorXd& hl,
     const Eigen::VectorXd& hu, const Eigen::VectorXd& xl, const Eigen::VectorXd& xu,
-    unsigned long long stamp) {
+    unsigned long long stamp,bool ladder_diagnostics=false) {
   const char* folder=std::getenv("CARE_QP_CAPTURE_DIR");
   const bool capture=folder && *folder;
   const auto before=capture ? sparseQpInputJson(solver,P,c,A,b,G,hl,hu,xl,xu) : std::string{};
+  if (ladder_diagnostics) {
+    const Eigen::SparseMatrix<double> empty_matrix;const Eigen::VectorXd empty;
+    ReplanInputDigest input;
+    input.string(sparseQpInputJson(solver,empty_matrix,empty,empty_matrix,empty,empty_matrix,empty,empty,empty,empty));
+    input.sparse(P);input.matrix(c);input.sparse(A);input.matrix(b);input.sparse(G);
+    input.matrix(hl);input.matrix(hu);input.matrix(xl);input.matrix(xu);
+    ROS_INFO_STREAM("[REPLAN_QP_INPUT] query_ns="<<stamp<<" input_sha256="<<input.digest());
+  }
   solver.setup(P,c,A,b,G,hl,hu,xl,xu);
   const auto status=solver.solve();
   if(capture) {
@@ -541,8 +551,23 @@ bool LocalSparseSCPPlanner::initialize(
     viewpoint_event_pub_=nh_.advertise<std_msgs::String>("/care_planner/viewpoint/event",16,false);
     viewpoint_sub_=nh_.subscribe("/care_planner/viewpoint/request",8,&LocalSparseSCPPlanner::viewpointCallback,this);
   }
-  if (replacement_budget_v3_)
+  if (replacement_budget_v3_ || replan_ladder_enabled_ || liveness_watchdog_enabled_)
     replacement_task_disposition_pub_=nh_.advertise<std_msgs::String>("/care_planner/task_disposition",8,true);
+  if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+    using Status=care_velocity_controller::CommandStatus;
+    ladder_controller_sub_=nh_.subscribe<Status>("/care_arm/arm_group_velocity_controller/state",1,
+        [this](const Status::ConstPtr& status) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (status->mode!=Status::TRACKING || status->clock_fault || !status->command_sequence) {
+            ladder_tracker_ready_=false;return;
+          }
+          const double age=(ros::Time::now()-status->header.stamp).toSec();
+          if (status->header.stamp.isZero() || age<0. || age>.15)return;
+          ladder_arm_ack_ns_=status->header.stamp.toNSec();
+          ladder_tracker_ready_=true;
+        });
+    ladder_timer_=nh_.createWallTimer(ros::WallDuration(.05),&LocalSparseSCPPlanner::replanLadderTimer,this);
+  }
   if (terminal_retention_enabled_ || replacement_budget_v3_) {
     terminal_commit_sub_=nh_.subscribe("/care_planner/committed_trajectory",16,&LocalSparseSCPPlanner::terminalCommitCallback,this);
   }
@@ -860,6 +885,10 @@ bool LocalSparseSCPPlanner::loadConfig() {
   unified_monitor_enabled_=unified && std::string(unified)=="true";
   const auto duplicate_retry=std::getenv("CARE_MONITOR_DUPLICATE_REPLAN");
   monitor_duplicate_replan_=unified_monitor_enabled_ && duplicate_retry && std::string(duplicate_retry)=="true";
+  const auto ladder=std::getenv("CARE_REPLAN_LADDER"),watchdog=std::getenv("CARE_LIVENESS_WATCHDOG");
+  replan_ladder_enabled_=ladder && std::string(ladder)=="true";
+  liveness_watchdog_enabled_=watchdog && std::string(watchdog)=="true";
+  if (replan_ladder_enabled_ || liveness_watchdog_enabled_) final_failure_recovery_enabled_=true;
   if (liveness_diagnostics_enabled_) {
     safe_frontier_recovery_.budget_observer = [this](const char* result, int before,
                                                      int old_segments, bool previous_final) {
@@ -2181,6 +2210,9 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
     if(unified_monitor_enabled_ && has_execution_stamp && complete &&
         tracker_fields["source"]=="trajectory_complete_hold" && tracker_fields["execution_aborted"]=="0")
       monitor_start_refusal_.moved(execution_stamp_ns);
+    if (replan_ladder_enabled_ || liveness_watchdog_enabled_)
+      ladder_tracker_executing_=has_execution_stamp && (tracker_fields["execution_state"]=="EXECUTING" ||
+          tracker_fields["execution_state"]=="STOPPING") && !complete;
     if (liveness_diagnostics_enabled_ || replacement_budget_v3_ || final_failure_recovery_enabled_) {
       liveness_.tracker_received = ros::SteadyTime::now().toSec();
       liveness_.tracker_state = tracker_fields["execution_state"];
@@ -3129,11 +3161,15 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
     }
 
     if (candidate_replacement_trigger_pending_) {
-      if (repair_mode_ && !probe_mode_ &&
+      const bool live=repair_mode_ && !probe_mode_ &&
           mode_epoch_ == candidate_replacement_epoch_ &&
           latest_observation_token_ == candidate_replacement_trigger_observation_token_ &&
           ros::Time::now() < candidate_replacement_trigger_deadline_ &&
-          ros::WallTime::now() < candidate_replacement_trigger_wall_deadline_) return;
+          ros::WallTime::now() < candidate_replacement_trigger_wall_deadline_;
+      // An outstanding request for a reservation is not an accepted lease.
+      // Leave it active while a genuinely changed-input proposal is calculated.
+      if (live && !ladderSolverLocked()) return;
+      if (!live) {
       candidate_replacement_trigger_pending_ = false;
       requestPlanLocked("candidate_replacement_trigger_invalid_or_expired");
       ROS_WARN_STREAM("[candidate_replacement_trigger_retired] mode_epoch="<<mode_epoch_
@@ -3146,6 +3182,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           <<" pending="<<candidate_replacement_pending_
           <<" wall_s="<<ros::WallTime::now().toSec());
       if(replacement_event.empty())replacement_event="candidate_replacement_trigger_retired";
+      }
     }
 
     if (plan_running_ && waiting_for_cdf_ &&
@@ -4506,6 +4543,16 @@ void LocalSparseSCPPlanner::recoverFinalFailure(const std_msgs::StringConstPtr& 
   const double steady=ros::SteadyTime::now().toSec();FinalFailureRecovery::Failure e;
   const auto identity=final_failure_recovery_.consume(f,finalFailureGoalLocked(),steady,&e);
   if(identity!="accepted") {
+    if ((replan_ladder_enabled_ || liveness_watchdog_enabled_) && identity=="committed") {
+      FinalFailureRecovery::Id raw=0,execution=0;
+      FinalFailureRecovery::number(f["raw_candidate_stamp_ns"],&raw);
+      FinalFailureRecovery::number(f["execution_stamp_ns"],&execution);
+      const auto owner=final_failure_recovery_.candidates.find(raw);
+      if (owner!=final_failure_recovery_.candidates.end() && owner->second.goal==finalFailureGoalLocked() &&
+          execution>ladder_last_signed_ns_) {
+        ladder_last_signed_ns_=execution;ladder_signed_wall_=steady;replan_ladder_.served();
+      }
+    }
     if(f["committed"]=="0")
       ROS_INFO_STREAM("[F1_FINAL_IGNORED] identity="<<identity<<" wall_ns="<<ros::WallTime::now().toNSec()
           <<" raw="<<f["raw_candidate_stamp_ns"]<<" audit="<<f["audited_trajectory_stamp_ns"]<<" seq="<<f["seq"]
@@ -4513,13 +4560,23 @@ void LocalSparseSCPPlanner::recoverFinalFailure(const std_msgs::StringConstPtr& 
     return;
   }
   final_failure_recovery_.waiting.push_back(e);
+  if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+    std::uint64_t stamp=0;
+    if (FinalFailureRecovery::number(f["map_stamp_ns"],&stamp) && stamp)ladder_recent_map_ns_=stamp;
+    ROS_INFO_STREAM("[REPLAN_REJECTION] raw="<<e.raw<<" audit="<<e.audit<<" seq="<<e.seq
+        <<" owner_plan="<<e.owner.plan<<" branch="<<e.gate<<" result="<<e.result<<" kind="<<e.kind
+        <<" subcondition="<<FinalFailureRecovery::field(f,"failure_subcondition")
+        <<" wrist_subreason="<<FinalFailureRecovery::field(f,"state_evidence_subreason")
+        <<" native_check_ns="<<f["native_state_check_ns"]<<" native_joint_ns="<<f["native_joint_stamp_ns"]
+        <<" native_grid_ns="<<f["native_grid_stamp_ns"]<<" current_epoch="<<mode_epoch_);
+  }
   const std::string reason="final_failure_"+e.gate+(e.kind.empty()||e.kind=="none"?"":"_"+e.kind);
   std::string action;
   if(replacementTerminalLocked() || liveness_.terminal_reason!="none")action="named_terminal";
   else if(!state_evidence_retry_pending_.empty())action="existing_state_retry";
   else {
     offerObservationWaitTaskLocked(e,f);
-    requestPlanLocked(reason);
+    if (!advanceReplanLadderLocked(reason,e.owner.plan,e.raw,e.audit))requestPlanLocked(reason);
     action="request_plan";final_failure_recovery_.last_demand=steady;
   }
   ROS_INFO_STREAM("[F1_FINAL_FAILURE] wall_ns="<<ros::WallTime::now().toNSec()<<" ros_ns="<<ros::Time::now().toNSec()
@@ -5340,6 +5397,103 @@ bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason
   return true;
 }
 
+bool LocalSparseSCPPlanner::ladderSolverLocked() const {
+  return (replan_ladder_enabled_ || liveness_watchdog_enabled_) && replan_ladder_.solver() &&
+      replan_ladder_.goal==finalFailureGoalLocked() && !probe_mode_ && !observation_chain_.active();
+}
+
+void LocalSparseSCPPlanner::publishLadderStateLocked(const std::string& reason) {
+  const auto& r=replan_ladder_;
+  std::ostringstream line;
+  const bool idle_report=r.stage==ReplanLadder::Idle && reason=="actuator_ready_without_signed_trajectory_1s";
+  line<<"version=1 source=local_sparse_scp_planner state="<<(idle_report?"waiting_for_signed_trajectory":ReplanLadder::name(r.stage))
+      <<" reason="<<reason<<" reversible=1 authenticated_path_requested="<<(r.stage==ReplanLadder::Exhausted)
+      <<" goal="<<r.goal<<" epoch="<<mode_epoch_<<" observation_token="<<latest_observation_token_
+      <<" reference_stamp_ns="<<latest_reference_.header.stamp.toNSec()
+      <<" raw_candidate_stamp_ns="<<r.origin_raw<<" audited_trajectory_stamp_ns="<<r.origin_audit
+      <<" cycle="<<r.cycle<<" step="<<int(r.stage)<<" revision="<<r.revision<<" plan="<<r.plan
+      <<" wall_ns="<<ros::WallTime::now().toNSec()<<" ros_ns="<<ros::Time::now().toNSec();
+  ROS_INFO_STREAM("[REPLAN_LADDER] "<<line.str());
+  if (replacement_task_disposition_pub_) {
+    std_msgs::String message;message.data=line.str();replacement_task_disposition_pub_.publish(message);
+  }
+}
+
+void LocalSparseSCPPlanner::scheduleLadderStageLocked(const std::string& reason) {
+  if (plan_running_ && !plan_candidate_replacement_refresh_only_) {
+    // Only the uncommitted numerical solve is superseded. The worker checks
+    // this sequence before consuming its result. Signed motion, its braking
+    // tail, audited witnesses and outstanding observation leases retain ownership.
+    ROS_INFO_STREAM("[REPLAN_SUPERSEDED] plan="<<plan_sequence_<<" revision="<<replan_ladder_.revision);
+    ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+  }
+  publishLadderStateLocked(reason);
+  if (replan_ladder_.stage==ReplanLadder::Exhausted) {
+    plan_requested_=false;plan_request_reason_="replan_exhausted";
+    recordPlanBlockLocked("replan_exhausted");
+    // Exhaustion is a reversible handoff to a certified global path or
+    // a one-second retry. Ordinary task liveness is not falsely terminated.
+    return;
+  }
+  if (replan_ladder_.stage==ReplanLadder::Observation) {
+    // Request actual frontier discovery. The regime owner alone can change
+    // mode; a planner-side timeout never fabricates an R1 target or token.
+    if (force_vbc_bootstrap_pub_) {
+      std_msgs::Bool bootstrap;bootstrap.data=true;force_vbc_bootstrap_pub_.publish(bootstrap);
+    }
+    if (repair_mode_)publishLocalR1HandoffLocked(true);
+  }
+  requestPlanLocked(ReplanLadder::name(replan_ladder_.stage));
+}
+
+bool LocalSparseSCPPlanner::advanceReplanLadderLocked(const std::string& reason,std::uint64_t plan,
+    std::uint64_t raw,std::uint64_t audit) {
+  if ((!replan_ladder_enabled_ && !(liveness_watchdog_enabled_ && replan_ladder_.solver())) ||
+      probe_mode_ || observation_chain_.active() || replacementTerminalLocked()) return false;
+  replan_ladder_.bind(finalFailureGoalLocked());
+  const auto peak=ladder_raw_peaks_.find(raw);
+  if (!replan_ladder_.refusal(plan,ros::SteadyTime::now().toSec(),raw,audit,
+                              peak==ladder_raw_peaks_.end()?0.:peak->second)) return false;
+  scheduleLadderStageLocked(reason);
+  return true;
+}
+
+void LocalSparseSCPPlanner::replanLadderTimer(const ros::WallTimerEvent&) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto goal=finalFailureGoalLocked();
+  replan_ladder_.bind(goal);
+  const double steady=ros::SteadyTime::now().toSec();
+  const auto now=ros::Time::now().toNSec();
+  bool at_goal=false;
+  if ((terminal_goal_valid_ || liveness_goal_valid_) && has_joint_state_ && !ladder_tracker_executing_) {
+    Eigen::VectorXd q;Eigen::Isometry3d pose;
+    const auto& target=terminal_goal_valid_?terminal_goal_:liveness_goal_;
+    const double age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
+    if (age>=0. && age<=.2 && extractMeasuredQ(latest_joint_state_,q) &&
+        primitive_observation_guard_.framePose(q,terminal_ee_frame_,&pose))
+      at_goal=(pose.translation()-target.translation()).norm()<=.02 &&
+          Eigen::AngleAxisd(target.linear().transpose()*pose.linear()).angle()<=.2;
+  }
+  const bool ready=goal && has_reference_ && !probe_mode_ && !observation_chain_.active() &&
+      !at_goal && !replacementTerminalLocked() && liveness_.terminal_reason=="none" &&
+      ladder_tracker_ready_ && ladder_arm_ack_ns_ && now>=ladder_arm_ack_ns_ && now-ladder_arm_ack_ns_<=150000000 &&
+      steady-liveness_.tracker_received<=.5 && !ladder_tracker_executing_ &&
+      (ladder_signed_wall_<0. || steady-ladder_signed_wall_>.1);
+  if (ready && replan_ladder_.stage==ReplanLadder::Observation && !replan_ladder_.plan &&
+      steady-replan_ladder_.since>=.5 && (!repair_mode_ || !latest_single_waypoint_active_ || !has_single_waypoint_q_)) {
+    replan_ladder_.set(ReplanLadder::Exhausted,steady);
+    scheduleLadderStageLocked("real_observation_candidate_unavailable");
+  }
+  const auto status=replan_ladder_.tick(steady,ready,liveness_watchdog_enabled_);
+  if (status==ReplanLadder::Name) publishLadderStateLocked("actuator_ready_without_signed_trajectory_1s");
+  if (status==ReplanLadder::Restart || status==ReplanLadder::Escalate)
+    scheduleLadderStageLocked(status==ReplanLadder::Restart?"retry_full_ladder_after_1s":"watchdog_escalate_3s");
+  // Requests can be suppressed by a genuine outstanding lease/state retry.
+  // Revisit after it resolves, without dropping its ownership or result.
+  if (ready && ladderSolverLocked() && !replan_ladder_.plan && !plan_running_ && !plan_requested_)
+    requestPlanLocked(ReplanLadder::name(replan_ladder_.stage));
+}
+
 bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
   return candidate_replacement_enabled_ && safe_frontier_recovery_enabled_ &&
       repair_mode_ && !probe_mode_ && repair_observation_phase_ &&
@@ -5354,10 +5508,15 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  const bool ladder=ladderSolverLocked();
+  if ((replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
+      replan_ladder_.goal==finalFailureGoalLocked() && replan_ladder_.stage==ReplanLadder::Exhausted) {
+    plan_requested_=false;plan_request_reason_="replan_exhausted";return;
+  }
   if(unified_monitor_enabled_) {
     monitor_start_refusal_.bind(finalFailureGoalLocked());
     if(monitor_duplicate_replan_)monitor_start_refusal_.changedOwner(mode_epoch_,latest_observation_token_);
-    if(monitor_start_refusal_.paused) {
+    if(monitor_start_refusal_.paused && (!ladder || monitor_start_refusal_.pending_reason=="start_refused_hold")) {
       plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
       recordPlanBlockLocked(plan_request_reason_.c_str());return;
     }
@@ -5428,12 +5587,21 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   }
   if (candidate_replacement_retry_pending_ && !qpReplacementRetryCurrentLocked())
     candidate_replacement_retry_pending_ = false;
-  if (candidate_replacement_pending_ || candidate_replacement_trigger_pending_) {
+  if (candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !ladder)) {
     plan_requested_=false;
     plan_request_reason_=candidate_replacement_trigger_pending_
         ? "repair_candidate_replacement_trigger_wait" : "repair_candidate_replacement_wait";
     recordPlanBlockLocked(candidate_replacement_trigger_pending_ ? "replacement_trigger_pending" : "replacement_pending");
     return;
+  }
+  if (ladder) {
+    if (replan_ladder_.stage==ReplanLadder::Observation &&
+        (!repair_mode_ || (!(latest_single_waypoint_active_ && has_single_waypoint_q_) && latest_schedule_.empty()))) {
+      plan_requested_=false;plan_request_reason_="replan_waiting_observation_candidate";return;
+    }
+    // These are bounded, changed-input proposals. The old no-progress and
+    // denied-shape ledgers remain populated, and every new raw is still audited.
+    plan_requested_=true;plan_request_reason_=ReplanLadder::name(replan_ladder_.stage);return;
   }
   if (safe_frontier_recovery_enabled_ && repair_mode_ && !probe_mode_ &&
       safe_frontier_recovery_.blocked()) {
@@ -5505,7 +5673,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   bool observation_phase = true;
   bool probe = false;
   std::string reason;
-  unsigned long long start_mode_epoch = 0, start_viewpoint_id=0, overlap_plan=0;
+  unsigned long long start_mode_epoch = 0, start_viewpoint_id=0, overlap_plan=0,ladder_claim=0;
   RepairNoProgress::Ticket overlap_ticket;
   bool overlap_without_visibility=false;
   RepairPrefixSelection start_prefix_selection;
@@ -5514,11 +5682,12 @@ bool LocalSparseSCPPlanner::startPlan() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (replacementTerminalLocked() ||
         execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
-        candidate_replacement_pending_ || candidate_replacement_trigger_pending_ ||
+        candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !ladderSolverLocked()) ||
         plan_running_ || !plan_requested_) {
       refreshPlanBlockLocked();
       return false;
     }
+    const bool ladder=ladderSolverLocked();
     if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
       if (!prefixSelectionCompatible(latest_prefix_selection_)) {
         recordPlanBlockLocked("prefix_selection_incompatible");
@@ -5540,7 +5709,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       }
     }
     const bool overlap=observationWaitCurrentLocked(waiting_task_) && observationStillWaitingLocked();
-    if (repair_mode_ && (repair_no_progress_.blocked() || (final_vbc_no_progress_.progress.blocked() && !overlap) ||
+    if (!ladder && repair_mode_ && (repair_no_progress_.blocked() || (final_vbc_no_progress_.progress.blocked() && !overlap) ||
         (safe_frontier_recovery_enabled_ && !probe_mode_ && safe_frontier_recovery_.blocked()))) {
       refreshPlanBlockLocked();
       plan_requested_ = false;
@@ -5571,7 +5740,17 @@ bool LocalSparseSCPPlanner::startPlan() {
     if (previous_command.size() != dof_)
       previous_command = Eigen::VectorXd::Zero(dof_);
     frontier = latest_frontier_;
-    if(monitor_duplicate_replan_ && !probe_mode_ && !observation_chain_.active()) {
+    if (ladder) {
+      frontier.ladder_stage=replan_ladder_.stage;frontier.ladder_revision=replan_ladder_.revision;
+      frontier.ladder_speed_limit=replan_ladder_.speedCap(velocity_limits_.minCoeff());
+      if (frontier.ladder_stage==ReplanLadder::ShortHorizon)
+        frontier.ladder_stop_k=std::max(1,num_intervals_/2);
+      if (frontier.ladder_stage==ReplanLadder::Observation && (!repair_mode_ ||
+          (!(single_waypoint_active && has_single_waypoint_q) && schedule.empty()))) {
+        plan_requested_=false;plan_request_reason_="replan_waiting_observation_candidate";return false;
+      }
+    }
+    if(!ladder && monitor_duplicate_replan_ && !probe_mode_ && !observation_chain_.active()) {
       Eigen::VectorXd actual;MonitorStartRefusal::Q state{};
       if(extractMeasuredQ(joint_state,actual) && actual.size()==7) {
         std::copy_n(actual.data(),7,state.begin());
@@ -5653,7 +5832,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       frontier.active=true;frontier.frontier_weight_scale=1.;frontier.qvis_weight_scale=1.;
       frontier.q=target;frontier.joint_mask=mask;
     }
-    if (overlap) {
+    if (overlap && !ladder) {
       const double age=(ros::Time::now()-joint_state.header.stamp).toSec();
       if (joint_state.header.stamp.isZero() || age<0. || age>.2) {
         recordStartFailure("observation_wait_stale_measurement");return false;
@@ -5678,8 +5857,12 @@ bool LocalSparseSCPPlanner::startPlan() {
     waiting_for_cdf_ = false;
     pending_batch_.reset();
     ++plan_sequence_;
-    observation_wait_plan_=overlap ? plan_sequence_ : 0;
-    if (overlap) { overlap_plan=plan_sequence_;overlap_ticket=plan_repair_ticket_; }
+    if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+      ladder_claim=plan_sequence_;overlap_ticket=plan_repair_ticket_;
+    }
+    if (ladder) replan_ladder_.plan=plan_sequence_;
+    observation_wait_plan_=overlap && !ladder ? plan_sequence_ : 0;
+    if (overlap && !ladder) { overlap_plan=plan_sequence_;overlap_ticket=plan_repair_ticket_; }
     if(observation_chain_.phase==LocalObservationChain::Phase::Planning)
       observation_chain_.plan=plan_sequence_;
   }
@@ -5713,7 +5896,8 @@ bool LocalSparseSCPPlanner::startPlan() {
   // selector from falling back to the task trajectory to discover the next
   // blocker. Treat this as a normal waiting state instead: request an immediate
   // task-trajectory bootstrap and publish no candidate until q_vis arrives.
-  if (repair && observation_phase && schedule.empty() && !frontier.observation_wait.raw) {
+  if (repair && observation_phase && schedule.empty() && !frontier.observation_wait.raw &&
+      !frontier.ladder_revision) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       plan_running_ = false;
@@ -6047,6 +6231,29 @@ bool LocalSparseSCPPlanner::startPlan() {
     }
   }
 
+  if (frontier.ladder_revision) {
+    const auto cap=frontier.ladder_speed_limit;
+    if (frontier.ladder_stop_k>0) {
+      const int stop=frontier.ladder_stop_k;
+      const Eigen::VectorXd end=q_ref.col(stop);
+      for (int k=stop;k<q_ref.cols();++k) q_ref.col(k)=end;
+      for (int k=stop-1;k<u_ref.cols();++k) u_ref.col(k).setZero();
+      if (observed_task_target.size())observed_task_target=end;
+    }
+    const Eigen::MatrixXd targets=frontier.ladder_stop_k>0?q_ref:q_init;
+    if (!(cap>0.) || !buildNormalMotionSeed(q_current,previous_command,targets,q_init,u_init,cap)) {
+      abortPlan("ladder_seed_dynamics_incompatible");return false;
+    }
+    if (frontier.ladder_stop_k>0) {
+      // A hard zero-velocity tail is added to the QP as well. The candidate
+      // still carries the entire horizon, certified braking and holding tail.
+      for (int k=frontier.ladder_stop_k-1;k<u_init.cols();++k) {
+        const Eigen::VectorXd previous=k?u_init.col(k-1).eval():previous_command;
+        u_init.col(k).setZero();q_init.col(k+1)=q_init.col(k)+.5*dt_*previous;
+      }
+    }
+    initialization_mode=ReplanLadder::name(frontier.ladder_stage);
+  }
   if(frontier.monitor_retry.raw) {
     // Alter the real CDF linearization and velocity inequalities. The task and R1 goal stay fixed.
     const double cap=frontier.monitor_retry.cap;
@@ -6069,6 +6276,11 @@ bool LocalSparseSCPPlanner::startPlan() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (start_viewpoint_id && start_viewpoint_id!=viewpoint_.id) return false;
+    if (ladder_claim && ladder_claim!=plan_sequence_)return false;
+    if (frontier.ladder_revision && frontier.ladder_revision!=replan_ladder_.revision) {
+      if (replan_ladder_.plan==0) { plan_running_=false;requestPlanLocked("ladder_owner_changed_before_query"); }
+      return false;
+    }
     if ((frontier.observation_wait.raw && !observationWaitCurrentLocked(frontier.observation_wait)) ||
         start_mode_epoch != mode_epoch_ ||
         (repair_prefix_binding_enabled_ && repair && !probe &&
@@ -6079,12 +6291,28 @@ bool LocalSparseSCPPlanner::startPlan() {
       return false;
     }
     int warm_iterations = 0;
-    if (!frontier.observation_wait.raw && !frontier.monitor_retry.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
+    if (!frontier.ladder_revision && !frontier.observation_wait.raw && !frontier.monitor_retry.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
         takeRepairWarmStartLocked(q_current, previous_command, q_init, u_init, warm_iterations)) {
       initialization_mode = "repair_progress_shape_rebuilt";
       ROS_INFO_STREAM("[REPAIR_WARM_START] plan_seq=" << plan_sequence_
           << " charged_iterations=" << warm_iterations << " max_iterations=" << max_scp_iterations_
           << " fresh_query_required=1");
+    }
+    if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+      ReplanInputDigest warm,objective,base;
+      warm.matrix(q_init);warm.matrix(u_init);objective.matrix(q_ref);objective.matrix(u_ref);
+      objective.matrix(observed_task_target);objective.matrix(frontier.q);
+      for (const auto& wp:schedule) {objective.matrix(wp.q);objective.matrix(wp.joint_mask);}
+      base.matrix(q_current);base.matrix(previous_command);base.string(objective.digest());base.string(warm.digest());
+      base.number(frontier.ladder_speed_limit);base.size(frontier.ladder_stop_k);base.size(repair);base.size(probe);
+      ROS_INFO_STREAM("[REPLAN_INPUT] plan="<<plan_sequence_<<" goal="<<finalFailureGoalLocked()<<" mode_epoch="<<mode_epoch_
+          <<" token="<<latest_observation_token_<<" step="<<int(frontier.ladder_stage)<<" revision="<<frontier.ladder_revision
+          <<" start_q="<<q_current.transpose().format(Eigen::IOFormat(17,0,",",","))
+          <<" start_dq="<<previous_command.transpose().format(Eigen::IOFormat(17,0,",",","))
+          <<" measured_ns="<<joint_state.header.stamp.toNSec()<<" reference_ns="<<latest_reference_.header.stamp.toNSec()
+          <<" last_rejection_map_ns="<<ladder_recent_map_ns_<<" target_q="<<q_ref.col(q_ref.cols()-1).transpose().format(Eigen::IOFormat(17,0,",",","))
+          <<" init="<<initialization_mode<<" warm_sha256="<<warm.digest()<<" objective_sha256="<<objective.digest()
+          <<" strategy_input_sha256="<<base.digest()<<" cap_rad_s="<<frontier.ladder_speed_limit<<" final_moving_k="<<frontier.ladder_stop_k);
     }
     plan_q_current_ = q_current;
     plan_previous_command_ = previous_command;
@@ -6128,6 +6356,8 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   if (overlap_plan)
     publishQueryTrajectory(q_init,u_init,current_frame_id_,overlap_plan,start_mode_epoch,&overlap_ticket);
+  else if (ladder_claim)
+    publishQueryTrajectory(q_init,u_init,current_frame_id_,ladder_claim,start_mode_epoch,repair?&overlap_ticket:nullptr);
   else
     publishQueryTrajectory(q_init,u_init,current_frame_id_);
 
@@ -6188,7 +6418,9 @@ void LocalSparseSCPPlanner::abortPlan(const std::string& reason) {
     const bool refresh_only = plan_candidate_replacement_refresh_only_;
     plan_candidate_replacement_refresh_only_ = false;
     if (!refresh_only) ++solve_failure_count_;
-    if(monitor_duplicate_replan_ && plan_frontier_.monitor_retry.raw &&
+    if (ladderSolverLocked() && replan_ladder_.plan==plan_sequence_) {
+      advanceReplanLadderLocked(reason,plan_sequence_);
+    } else if(monitor_duplicate_replan_ && plan_frontier_.monitor_retry.raw &&
        monitor_start_refusal_.retry().raw==plan_frontier_.monitor_retry.raw &&
        monitor_start_refusal_.retry().level==plan_frontier_.monitor_retry.level) {
       waitMonitorEvidenceLocked(reason);
@@ -6669,6 +6901,13 @@ void LocalSparseSCPPlanner::workerLoop() {
             <<plan_observation_token_<<" rejoining="<<result.recovery_rejoining
             <<" clearance_q_proxy="<<result.recovery_start_clearance
             <<" failed_directions="<<frontier.failed_directions.size());
+      }
+      if (!result.solved && frontier.ladder_revision && frontier.ladder_revision==replan_ladder_.revision &&
+          solve_plan_sequence==replan_ladder_.plan) {
+        ++solve_failure_count_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+        last_plan_finish_time_=ros::Time::now();
+        advanceReplanLadderLocked("solver_"+result.status,solve_plan_sequence);
+        continue;
       }
       if (!result.solved && frontier.monitor_retry.raw && monitor_start_refusal_.retry().raw==frontier.monitor_retry.raw &&
           monitor_start_refusal_.retry().level==frontier.monitor_retry.level &&
@@ -7327,7 +7566,7 @@ void LocalSparseSCPPlanner::workerLoop() {
         continue;
       }
 
-      if (monitor_duplicate_replan_ && !candidate_sent) {
+      if ((monitor_duplicate_replan_ || replan_ladder_enabled_ || liveness_watchdog_enabled_) && !candidate_sent) {
         publishSummary("candidate_withheld", &result, total_ms);
         continue;
       }
@@ -8585,8 +8824,12 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       addQuadraticTarget(
           ui, u_tracking_weight_,
           u_reference_tracking_enabled_ ? u_ref(j, k) : 0.0);
-      const double speed_limit = std::min(velocity_limits_[j],probe_mode ? probe_velocity_cap_ :
+      double speed_limit = std::min(velocity_limits_[j],probe_mode ? probe_velocity_cap_ :
           frontier.monitor_retry.cap>0. ? frontier.monitor_retry.cap : velocity_limits_[j]);
+      if (frontier.ladder_revision) {
+        speed_limit=std::min(speed_limit,frontier.ladder_speed_limit);
+        if (frontier.ladder_stop_k>0 && k>=frontier.ladder_stop_k-1)speed_limit=0.;
+      }
       x_l[ui] = -speed_limit;
       x_u[ui] = speed_limit;
       // u_k is the END velocity of the kth constant-acceleration interval
@@ -8946,7 +9189,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
 
   const ros::WallTime tic = ros::WallTime::now();
   const piqp::Status status = runSparseQpEntry(
-      solver,P,c,A,b,G,h_l,h_u,x_l,x_u,batch.header.stamp.toNSec());
+      solver,P,c,A,b,G,h_l,h_u,x_l,x_u,batch.header.stamp.toNSec(),replan_ladder_enabled_ || liveness_watchdog_enabled_);
   out.setup_and_solve_ms =
       (ros::WallTime::now() - tic).toSec() * 1000.0;
   ROS_WARN_STREAM(
@@ -9595,7 +9838,12 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
     std::lock_guard<std::mutex> lock(mutex_);
     // A callback may supersede a failed solve after the worker decision but
     // before this query is armed. Never bind the old seed to the new plan.
-    if (expected_plan_sequence != 0 &&
+    if (expected_plan_sequence && !expected_repair_ticket && (replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
+        (expected_plan_sequence!=plan_sequence_ || expected_mode_epoch!=mode_epoch_ || !plan_running_))
+      return ros::Time();
+    const bool task_query=expected_repair_ticket==nullptr && (replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
+        !repair_mode_ && !plan_repair_mode_;
+    if (expected_plan_sequence != 0 && !task_query &&
         (expected_plan_sequence != plan_sequence_ ||
          expected_mode_epoch != mode_epoch_ || expected_mode_epoch != plan_mode_epoch_ ||
          !plan_running_ || !repair_mode_ || !plan_repair_mode_ || probe_mode_ ||
@@ -9826,6 +10074,25 @@ bool LocalSparseSCPPlanner::publishCandidateTrajectory(
   const auto* normal_initial_velocity =
       repair_executable_view_enabled_ && !plan_probe_mode_ && (geometric_restore_points.empty() || margin_recovery) ? &plan_previous_command_ : nullptr;
   const auto msg = makeTrajectoryMessage(q, u, frame_id, ros::Time::now(), normal_initial_velocity);
+  if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+    ReplanInputDigest output;
+    for (const auto& name:msg.joint_names)output.string(name);
+    double peak=0.;
+    for (const auto& pt:msg.points) {
+      output.size(pt.time_from_start.toNSec());
+      for (double x:pt.positions)output.number(x);
+      for (double x:pt.velocities) {output.number(x);if(pt.time_from_start.toSec()<=.25)peak=std::max(peak,std::abs(x));}
+      for (double x:pt.accelerations)output.number(x);
+    }
+    const auto raw=msg.header.stamp.toNSec();ladder_raw_peaks_[raw]=peak;
+    while(ladder_raw_peaks_.size()>512)ladder_raw_peaks_.erase(ladder_raw_peaks_.begin());
+    ROS_INFO_STREAM("[REPLAN_OUTPUT] plan="<<plan_sequence_<<" query_ns="<<batch.header.stamp.toNSec()
+        <<" raw_ns="<<raw<<" trajectory_sha256="<<output.digest()<<" step="<<int(plan_frontier_.ladder_stage)
+        <<" revision="<<plan_frontier_.ladder_revision);
+    if (plan_frontier_.ladder_revision && plan_frontier_.ladder_revision!=replan_ladder_.revision) {
+      requestPlanLocked("ladder_solver_owner_retired");return false;
+    }
+  }
   if(unified_monitor_enabled_ && q.rows()==7 && !msg.points.empty()) {
     MonitorStartRefusal::Q measured;
     Eigen::VectorXd current;
@@ -9856,7 +10123,8 @@ bool LocalSparseSCPPlanner::publishCandidateTrajectory(
       waitMonitorEvidenceLocked(span<=1e-3?"capped_prefix_has_no_motion":"capped_prefix_speed");return false;
     }
     if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape,trial.level)) {
-      if(monitor_duplicate_replan_ && !plan_probe_mode_ && !observation_chain_.active() &&
+      const bool ladder_retry=advanceReplanLadderLocked("raw_rejected_candidate_duplicate",plan_sequence_);
+      if(!ladder_retry && !ladderSolverLocked() && monitor_duplicate_replan_ && !plan_probe_mode_ && !observation_chain_.active() &&
          monitor_start_refusal_.beginSlower(finalFailureGoalLocked(),mode_epoch_,latest_observation_token_,measured,peak,prefix)) {
         const auto& next=monitor_start_refusal_.retry();
         requestPlanLocked("monitor_refused_lower_speed");
@@ -9864,7 +10132,7 @@ bool LocalSparseSCPPlanner::publishCandidateTrajectory(
           <<" source_audit="<<next.audit<<" goal="<<next.goal<<" epoch="<<next.epoch<<" target_token="<<next.token
           <<" cell="<<next.cell<<" prefix_s="<<prefix<<" prior_peak_rad_s="<<peak<<" next_cap_rad_s="<<next.cap);
       }
-      if(monitor_start_refusal_.paused) {
+      if(!ladder_retry && !ladderSolverLocked() && monitor_start_refusal_.paused) {
         plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
         recordPlanBlockLocked(plan_request_reason_.c_str());
       }

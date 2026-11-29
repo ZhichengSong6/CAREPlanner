@@ -34,6 +34,7 @@
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
 #include "egocentric_arm_planner/final_failure_recovery.hpp"
 #include "egocentric_arm_planner/monitor_start_refusal.hpp"
+#include "egocentric_arm_planner/replan_ladder.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
@@ -93,6 +94,10 @@ private:
   struct FrontierObjective {
     ObservationWaitTask observation_wait;
     MonitorStartRefusal::Retry monitor_retry;
+    ReplanLadder::Stage ladder_stage=ReplanLadder::Idle;
+    std::uint64_t ladder_revision=0;
+    double ladder_speed_limit=0.;
+    int ladder_stop_k=-1;
     bool active = false;
     double frontier_weight_scale = 0.0;
     double qvis_weight_scale = 1.0;
@@ -699,6 +704,20 @@ private:
                                       const FinalFailureRecovery::Fields& fields);
   bool unified_monitor_enabled_ = false;
   bool monitor_duplicate_replan_=false;
+  bool replan_ladder_enabled_=false, liveness_watchdog_enabled_=false;
+  ReplanLadder replan_ladder_;
+  std::map<std::uint64_t,double> ladder_raw_peaks_;
+  ros::WallTimer ladder_timer_;
+  ros::Subscriber ladder_controller_sub_;
+  std::uint64_t ladder_recent_map_ns_=0,ladder_last_signed_ns_=0,ladder_arm_ack_ns_=0;
+  double ladder_signed_wall_=-1.;
+  bool ladder_tracker_ready_=false,ladder_tracker_executing_=false;
+  void replanLadderTimer(const ros::WallTimerEvent&);
+  bool advanceReplanLadderLocked(const std::string& reason,std::uint64_t plan,
+      std::uint64_t raw=0,std::uint64_t audit=0);
+  bool ladderSolverLocked() const;
+  void publishLadderStateLocked(const std::string& reason);
+  void scheduleLadderStageLocked(const std::string& reason);
   void waitMonitorEvidenceLocked(const std::string& reason);
   MonitorStartRefusal monitor_start_refusal_;
   ros::Subscriber monitor_start_refusal_sub_;
