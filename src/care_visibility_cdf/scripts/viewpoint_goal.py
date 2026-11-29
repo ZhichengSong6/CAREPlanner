@@ -144,6 +144,9 @@ class ViewpointRuntime:
         self.oracle = None
         self.oracle_finished = False
         self.oracle_wait_start = None
+        self.oracle_ready_start = os.getenv("CARE_ORACLE_READY_START") == "true"
+        self.oracle_reference_epoch = None
+        self.oracle_first_exposure_ns = None
         if os.getenv("CARE_ORACLE_STEP") == "true":
             if os.getenv("CARE_UNIFIED_MARGIN") != "true":
                 raise ValueError("The directed G4 step requires G2 auditing")
@@ -161,7 +164,7 @@ class ViewpointRuntime:
             rospy.Subscriber("/care_planner/viewpoint/map_update",String,self.update_cb,queue_size=16),
             rospy.Subscriber("/care_planner/perception/task_tof_ray_observations",PointCloud2,self.raw_cb,queue_size=8,buff_size=2**23),
             rospy.Subscriber("/care_planner/perception/valid_interval_tof_rays",PointCloud2,self.filtered_cb,queue_size=8,buff_size=2**23),
-            rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.raw.provenance,queue_size=32)]
+            rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.provenance_cb,queue_size=32)]
         self.timer=rospy.Timer(rospy.Duration(.04),self.tick)
         self.log("configured",oracle_step=self.oracle,directed_cell=self.oracle["cell"] if self.oracle else self.requested,history_plans=8,
                  gpu=getattr(self.searcher,"receipt",{"device":str(self.node.device)}))
@@ -188,6 +191,32 @@ class ViewpointRuntime:
                 epoch=int(f["mode_epoch"])
                 if epoch!=self.epoch:self.tried.clear()
                 self.epoch=epoch
+                if self.oracle and self.oracle_ready_start:
+                    if f.get("normal_reference_refresh_pending") == "1":
+                        self.oracle_reference_epoch = None
+                    elif (f.get("event") in ("cdf_query_armed", "plan_started")
+                          and f.get("normal_reference_refresh_pending") == "0"
+                          and int(f.get("normal_reference_refresh_count", "0")) > 0
+                          and int(f.get("plan_seq", "0")) > 0):
+                        self.oracle_reference_epoch = epoch
+
+    def provenance_cb(self, msg):
+        self.raw.provenance(msg)
+        if not self.oracle or not self.oracle_ready_start or self.oracle_first_exposure_ns is not None:
+            return
+        try:
+            packet = json.loads(msg.data)
+            heads = {int(s["sensor_id"]) for s in packet["sources"]
+                     if int(s["ray_count"]) > 0 and
+                     (s["source_stamp_sec"], s["source_stamp_nsec"]) ==
+                     (s["tf_request_stamp_sec"], s["tf_request_stamp_nsec"])}
+            stamp = int(packet["fused_stamp_sec"])*10**9 + int(packet["fused_stamp_nsec"])
+        except (KeyError, TypeError, ValueError):
+            return
+        if heads == set(range(8)) and stamp > 0 and packet.get("base_frame") == "base_link":
+            with self.lock:
+                if self.oracle_first_exposure_ns is None:
+                    self.oracle_first_exposure_ns = stamp
 
     def frontiers_cb(self,msg):
         history=OrderedDict();sources={}
@@ -238,6 +267,13 @@ class ViewpointRuntime:
             self.log("directed_step_unavailable", reason="start_not_admitted_within_8s", cell=cell)
             self.oracle_finished = True
             return
+        if self.oracle_ready_start:
+            # The paired G4 experiment starts after the eight-head exposure at q0.
+            # Bootstrap alone marks only free cells. In this scene a mapped
+            # occupied return proves that a real exposure reached the map writer.
+            if (self.oracle_reference_epoch != self.epoch or self.oracle_first_exposure_ns is None
+                    or source < self.oracle_first_exposure_ns or not np.any(self.grid["state"] == 2)):
+                return
         actual = getattr(self.node, "_activation_measured_state", None)
         if not stationary_oracle_start(actual, now_ns):
             return
@@ -251,7 +287,8 @@ class ViewpointRuntime:
                        oracle_sha=spec["sha"], oracle_map_state="unknown")
         self.request.publish(json.dumps(request))
         self.log("offered", **request, measured_q=actual[0], measured_dq=actual[1],
-                 measured_stamp_ns=round(actual[2]*1e9), source_known_count=int((self.grid["state"]!=0).sum()))
+                 measured_stamp_ns=round(actual[2]*1e9), source_known_count=int((self.grid["state"]!=0).sum()),
+                 reference_ready_epoch=self.oracle_reference_epoch, first_exposure_ns=self.oracle_first_exposure_ns)
 
     def tick(self,_):
         import rospy

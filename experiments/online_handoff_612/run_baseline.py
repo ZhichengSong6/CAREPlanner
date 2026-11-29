@@ -235,6 +235,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             raise ValueError("Directed test input differs from the selected G4 step")
         changes.update(CARE_ORACLE_STEP_FILE=str(folder/"baseline/fixed/runtime/oracle_step.json"),
                        CARE_ORACLE_STEP_SHA256=spec_sha)
+        if os.getenv("CARE_ORACLE_READY_START") == "true":
+            changes["CARE_ORACLE_READY_START"] = "true"
     if tracking:
         if not safety_native or not tracking_envelope:
             raise ValueError("E1 requires compiled safety nodes and a calibration record")

@@ -30,6 +30,8 @@ class ViewpointEvidenceTest(unittest.TestCase):
         v=ViewpointRuntime.__new__(ViewpointRuntime)
         q=np.zeros(7)
         v.oracle=step;v.oracle_finished=False;v.oracle_wait_start=None
+        v.oracle_ready_start=True;v.oracle_reference_epoch=None;v.oracle_first_exposure_ns=None
+        v.lock=threading.RLock();v.tried=set()
         v.goal=np.ones(3);v.epoch=2;v.last_id=0;v.active=None
         v.grid=dict(state=np.zeros((40,40,30),dtype=np.uint8),stamp_ns=1000000000)
         v.node=SimpleNamespace(_activation_measured_state=(q,q.copy(),1.0))
@@ -41,6 +43,16 @@ class ViewpointEvidenceTest(unittest.TestCase):
         self.assertEqual(packets,[])
         v.node._activation_measured_state[1][0]=0
         self.assertFalse(stationary_oracle_start(v.node._activation_measured_state,1100000000))
+        v.offer_oracle_locked(1010000000,1.01)
+        self.assertEqual(packets,[])
+        v.plan_cb(SimpleNamespace(data="mode_epoch=2 normal_reference_refresh_pending=0 normal_reference_refresh_count=1 event=plan_started plan_seq=1"))
+        v.raw=SimpleNamespace(provenance=lambda msg: None)
+        source=dict(base_frame="base_link", fused_stamp_sec="1", fused_stamp_nsec="0", sources=[
+            dict(sensor_id=i, ray_count=1, source_stamp_sec="1", source_stamp_nsec="0", tf_request_stamp_sec="1", tf_request_stamp_nsec="0") for i in range(8)])
+        v.provenance_cb(SimpleNamespace(data=json.dumps(source)))
+        v.offer_oracle_locked(1010000000,1.01)
+        self.assertEqual(packets,[])  # prior-only map predates the actual map update
+        v.grid["state"][0,0,0]=2
         v.offer_oracle_locked(1010000000,1.01)
         self.assertEqual(packets[0]["oracle_sha"],digest)
         self.assertEqual(packets[0]["frontier_stamp_ns"],v.grid["stamp_ns"])
