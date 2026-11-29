@@ -38,6 +38,26 @@ class OpticalTests(unittest.TestCase):
                     found+=int(want)
         self.assertGreater(found,0)
 
+    def test_known_occupied_corridor_blocks_a_world_ray_before_the_target(self):
+        from oracle_ray_model import DepthOracle
+        robot=W/'src/arm_description/urdf'
+        world=W/'experiments/phase_e_static_baseline_20261030/template/fixed/scenes/nonblocking_box.world'
+        optic=DepthOracle(robot/'Arm.urdf',robot/'Arm_with_self_filter_collision.urdf',world,8)
+        body,heads=optic.frames(np.zeros((1,7)));blocked=np.full(replay.N,2,np.uint8)
+        observed=False
+        for sid,head in enumerate(heads[0]):
+            mask=optic.map_rays(head,optic.rays(body[0],head))[0]
+            far=np.linalg.norm(replay.COORDS-head[:3,3],axis=1)>.35
+            for k in np.flatnonzero((mask==1)&far)[::20]:
+                initial=inspect(optic,body[0],heads[0],k)[0]
+                if initial[sid,0]:continue
+                blocked[k]=0
+                actual=inspect(optic,body[0],heads[0],k,blocked)[0];blocked[k]=2
+                self.assertEqual(actual[sid,0],4)
+                observed=True;break
+            if observed:break
+        self.assertTrue(observed)
+
 
 if __name__=='__main__':
     unittest.main()

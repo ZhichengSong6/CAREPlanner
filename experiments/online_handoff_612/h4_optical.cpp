@@ -12,6 +12,27 @@ Vector into(const double* tf, Vector p, bool position) {
 bool slab(Vector a,Vector v,Vector c,double half,double& lo,double& hi) {
   return clipAxis(a.x-c.x,v.x,half,lo,hi)&&clipAxis(a.y-c.y,v.y,half,lo,hi)&&clipAxis(a.z-c.z,v.z,half,lo,hi);
 }
+bool prior_occupied(Vector a, Vector direction, double end,const unsigned char* grid,
+                    const double* origin,const int* extent,double res) {
+  double start[3]={a.x,a.y,a.z},v[3]={direction.x,direction.y,direction.z},next[3],step[3];
+  int cell[3],sg[3];
+  for(int j=0;j<3;++j){
+    cell[j]=int(std::floor((start[j]-origin[j])/res+.5));
+    sg[j]=(v[j]>0)-(v[j]<0);
+    next[j]=sg[j]?(origin[j]+(cell[j]+.5*sg[j])*res-start[j])/v[j]:INFINITY;
+    step[j]=sg[j]?res/std::abs(v[j]):INFINITY;
+  }
+  double now=0.;
+  while(now<end-1e-12){
+    const double leave=std::min(end,std::min(next[0],std::min(next[1],next[2])));
+    if(leave>now+1e-12 && cell[0]>=0&&cell[0]<extent[0]&&cell[1]>=0&&cell[1]<extent[1]&&
+       cell[2]>=0&&cell[2]<extent[2]&&grid[(cell[0]*extent[1]+cell[1])*extent[2]+cell[2]]==2)return true;
+    if(leave>=end)break;
+    for(int j=0;j<3;++j)if(next[j]<=leave+1e-13){cell[j]+=sg[j];next[j]+=step[j];}
+    now=std::max(now,leave);
+  }
+  return false;
+}
 }
 
 // Per head, per mapper: first failing stage or an external finite free writer.
@@ -19,7 +40,8 @@ bool slab(Vector a,Vector v,Vector c,double half,double& lo,double& hi) {
 // 5 endpoint/guard; 6 fixed-lattice miss; 7 self occlusion. Mixed rays remain counted.
 extern "C" void target_views(const double* poses,const int* kinds,const double* dims,int nb,int np,
      const double* heads,const double* pixels,int nr,const double* target,double rs,double near,double far,
-     int* why,int* ray_count,int* first_px,int* first_obj,double* hits,int* self_free) {
+     int* why,int* ray_count,int* first_px,int* first_obj,double* hits,int* self_free,
+     const unsigned char* map,const double* map_origin,const int* shape,int check_grid) {
   const Vector centre{target[0],target[1],target[2]};
   const double half=.5*rs;
   for(int h=0;h<8;++h) {
@@ -65,6 +87,10 @@ extern "C" void target_views(const double* poses,const int* kinds,const double* 
       double lo=0.,hi=limit;
       if(!slab(origin,unit,centre,half,lo,hi)||hi<=lo+1e-13){
         for(int m=0;m<3;++m)fail(m,self?7:5);continue;
+      }
+      if(check_grid && prior_occupied(origin,unit,lo,map,map_origin,shape,rs)) {
+        for(int m=0;m<3;++m)fail(m,4);
+        continue;
       }
       for(int m=0;m<3;++m) {
         const double step=m==0?.025:m==2?.010:0.;

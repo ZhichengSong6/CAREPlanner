@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Source, map precedence and finite action timing in the offline H4 search."""
+
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import unittest
+
+import numpy as np
+
+W = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(W / "experiments/online_handoff_612"))
+from h4_route_replay import measure
+from h4_scene import TARGET, replay
+
+
+class SourceClockTest(unittest.TestCase):
+    def test_wait_for_authenticated_fusion_and_keep_later_start_independent(self):
+        p = replay.COORDS[TARGET]
+        grid = np.zeros(replay.N, np.uint8)
+
+        def render(q, mode, heads):
+            image = np.zeros_like(grid)
+            image[TARGET] = 1
+            return image, [
+                dict(
+                    mapped=1,
+                    physical_hit=1,
+                    origin_m=(p - [0.1, 0.0, 0.0]).tolist(),
+                    endpoint_m=(p + [0.12, 0.0, 0.0]).tolist(),
+                    free_sample_m=0.1,
+                    head=heads[0],
+                )
+            ]
+
+        scene = SimpleNamespace(
+            clock=SimpleNamespace(
+                duration=1.0,
+                settle_until=lambda x, y: 0.8,
+                events=lambda x, y: {0.7: [1], 0.2: [0]},
+            ),
+            full_image=render,
+            clock_identity={
+                (0, 200000000): dict(
+                    physical_stamp_ns=200000000, fused_stamp_ns=250000000
+                ),
+                (1, 700000000): dict(
+                    physical_stamp_ns=700000000, fused_stamp_ns=850000000
+                ),
+            },
+        )
+        c = SimpleNamespace(settle=0.0, table=SimpleNamespace(sha256="0" * 64))
+        state, receipt = measure(
+            scene, c, "native25", grid, np.zeros(7), np.zeros(7), 0.1, 0.0
+        )
+        self.assertEqual(state[TARGET], 1)
+        self.assertEqual(grid[TARGET], 0)
+        self.assertAlmostEqual(receipt["first_target_external_free_write"]["t_s"], 0.2)
+        self.assertAlmostEqual(
+            receipt["first_target_external_free_write"]["earliest_fused_s"], 0.25
+        )
+        self.assertAlmostEqual(receipt["all_heads_observed_at_end_s"], 0.8)
+        self.assertAlmostEqual(receipt["all_exposures_fused_s"], 0.85)
+        grid[TARGET] = 2
+        state, receipt = measure(
+            scene, c, "native25", grid, np.zeros(7), np.zeros(7), 0.1, 0.0
+        )
+        self.assertIsNone(receipt["first_target_external_free_write"])
+        self.assertEqual(state[TARGET], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
