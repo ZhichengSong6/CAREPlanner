@@ -383,21 +383,22 @@ def run(root, stage, tag, dst, s5_only=False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
-    p.add_argument("--stage", choices=["base", "f1", "f2", "f3", "f5"], required=True)
+    p.add_argument(
+        "--stage", choices=["base", "f1", "f1r", "f2", "f3", "f5"], required=True
+    )
     p.add_argument("--tag", required=True)
     p.add_argument("--s5-only", action="store_true")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
     root = a.workspace.resolve()
+    study = root / STUDY / "612_round6"
+    default_dir = study / "f2" / ("prospective_s5" if a.s5_only else "new_windows")
+    if a.stage == "f1r":
+        default_dir = study / "f1r" / ("prospective_s5" if a.s5_only else "speed_guard")
     run(
         root,
         a.stage,
         a.tag,
-        a.output
-        or root
-        / STUDY
-        / "612_round6/f2"
-        / ("prospective_s5" if a.s5_only else "new_windows")
-        / (a.tag + ".json"),
+        a.output or default_dir / (a.tag + ".json"),
         a.s5_only,
     )
