@@ -48,14 +48,18 @@ def report(root,d,tags=()):
             Z5_in_1s=state["within_one_s"],Z5_total=state["denominator"],
             Z5_motion_in_1s=state["within_one_s_owned_nonzero"],Z5_name_only=state["within_one_s_only_named"],
             Z5=("no_opportunity" if not state["denominator"] else "pass" if state["within_one_s"]==state["denominator"] else "fail"),
-            S2_penetration_bound_mm=25.-1000*r["S2_minimum_clearance_m"]/(3**.5))
-        flat.append(r);z5.append({k:v for k,v in state.items() if k not in ("rows","counts")})
+            S2_penetration_bound_mm=(25.-1000*r["S2_minimum_clearance_m"]/(3**.5)
+                if r.get("S2_minimum_clearance_m") is not None else None))
+        flat.append(r);z5.append({k:v for k,v in state.items() if k not in ("rows","counts","excluded_retired_or_unowned_final")})
     if z5:table(d/"z5/by_window.csv",z5)
     if flat:
         table(d/"windows.csv",flat);table(d/"median_range.csv",group_table(flat))
         cohort(root,d,[dict(cases[r["tag"]],stage=r["stage"]) for r in flat],d)
     gate={}
     text=["# I3-a 在线回归","",f"案例 014，固定种子 2026112620。已武装且全世界接触记录完整的窗口 {len(cases)}/12，已完成逐窗计分 {len(flat)}/12。"]
+    if (d/"deployment.json").is_file():
+        meta=load(d/"deployment.json")
+        text+=["",f"I1 合格后冻结的统一裕量表 SHA256 为 `{meta['approved_unified_sha256']}`。F2 使用原始速度表。每窗记录共享表的实际文件哈希和各审核通道发出的哈希。[部署与校准收据](deployment.json)"]
     if not flat:
         text+=["","第七轮 12 个对照窗口已离线核对，可追溯的实际控制器反馈使用原有 1×10⁻⁶ rad/s 阈值。[历史 Z5 回执](historical/z5/by_window.csv) · [历史保持差归因](historical/paired_hold_delta_s.csv)"]
     else:

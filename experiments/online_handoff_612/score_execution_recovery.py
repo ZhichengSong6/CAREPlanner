@@ -51,6 +51,24 @@ def physical_nonzero(z,owners):
     return result
 
 
+def context_at(clock,times,speeds,brackets,start):
+    """Diagnostic only. An unrelated actuator application cannot satisfy Z5."""
+    left,right=brackets
+    a,b=start
+    # Include every frame that could fall between a refusal and its deadline.
+    maybe=(right>=a) & (left<=b+1.)
+    sure=(left>=b) & (right<=a+1.)
+    observed=times[maybe]
+    fresh=(len(observed)>1 and np.diff(observed).max()<=50000000
+           and left[0]<=a and right[-1]>=b+1. and b+1.<=clock.duration)
+    nonzero=(speeds>COMMAND_EPS)
+    first_inside=np.flatnonzero(sure & nonzero)
+    return dict(frames=int(np.sum(maybe)),full_bracketed_1s=bool(fresh),
+        all_observed_physically_zero=bool(fresh and not np.any(maybe & nonzero)),
+        native_nonzero_in_inner_interval=bool(len(first_inside)),
+        first_nonzero_any_owner_ns=int(times[first_inside[0]]) if len(first_inside) else None)
+
+
 def descendants(initial,edges):
     """Only producer-reported ownership edges lead to successor plans and raws."""
     found=set(initial);stack=list(initial)
@@ -75,6 +93,12 @@ def score(root,stage,tag,dest,gates_path=None):
     with ZipFile(archive) as z:
         clk=Clock(z,map(json.loads,trace.open()),bounds,[])
         physical=physical_nonzero(z,load(stage/(tag+"_start_motion.json"))["owners"])
+        status=sorted({int(r["field.header.stamp"]):max_abs(r,"field.applied_velocity")
+                       for r in rows(z,"actuator_watchdog_state")}.items())
+        phys_times=np.asarray([r[0] for r in status],dtype=np.int64)
+        speeds=np.asarray([r[1] for r in status])
+        if not len(phys_times):raise ValueError("Missing native actuator feedback")
+        phys_brackets=clk.bracket(phys_times*1e-9)
         safe={numeric(r,"raw_candidate_stamp_ns"):numeric(r,"execution_stamp_ns") for _,r in messages(z,"verification_outcome")
               if r.get("result")=="safe" and r.get("committed")=="1"}
         denials={(numeric(r,"raw_candidate_stamp_ns"),numeric(r,"audited_trajectory_stamp_ns")):(at,r)
@@ -150,9 +174,19 @@ def score(root,stage,tag,dest,gates_path=None):
     # A nonzero associated only with an already executing segment cannot deliver a
     # new solution. The physical command's sequence/stamp must have been accepted
     # after its own tracker reception, from an exclusively associated later plan.
-    result=[];gates=load(gates_path or dest.parent/"gates"/(tag+".json"))
+    accepted_final={(numeric(r,"raw"),numeric(r,"audit"),numeric(r,"seq")) for r in ev.get("F1_FINAL_FAILURE",[])}
+    ignored_final={(numeric(r,"raw"),numeric(r,"audit"),numeric(r,"seq")):r.get("identity")
+                   for r in ev.get("F1_FINAL_IGNORED",[])}
+    result=[];retired=[];gates=load(gates_path or dest.parent/"gates"/(tag+".json"))
     for reason in gates["Z4"]["rows"]:
         raw=reason["raw"];audit=reason["audit"];a,b=map(float,reason["at"])
+        if reason["scope"]=="final_verification" and (raw,audit) in denials:
+            _,f=denials[raw,audit]
+            identity=(raw,audit,numeric(f,"seq"))
+            exclusion=ignored_final.get(identity)
+            if identity not in accepted_final and (exclusion in ("retired_committed_raw","retired_goal","not_final_failure","unowned_raw") or numeric(f,"execution_stamp_ns")):
+                retired.append(dict(raw=raw,audit=audit,seq=identity[2],reason=exclusion or "existing_execution"))
+                continue
         initial=[("raw",raw)] if raw else []
         denial=("denial",(raw,audit))
         if reason["scope"]=="final_verification" and (raw,audit) in denials:
@@ -191,15 +225,18 @@ def score(root,stage,tag,dest,gates_path=None):
         if status=="no_owned_response":
             status=("no_traceable_successor" if not successor_plans else "no_committed_successor"
                     if not signed_successors else "signed_without_owned_nonzero")
-        result.append(dict(scope=reason["scope"],block=reason["source"],raw=raw,audit=audit,source_plan=reason.get("plan"),at_wall_s=[a,b],
+        context=context_at(clk,phys_times,speeds,phys_brackets,(a,b))
+        result.append(dict(physical_context_only=context,scope=reason["scope"],block=reason["source"],raw=raw,audit=audit,source_plan=reason.get("plan"),at_wall_s=[a,b],
                            held_name=name,applied=motion,status=status,qualified=m or n,
                            descendant_plans=successor_plans,signed_successor_stamps=signed_successors))
     slots=Counter(r["status"] for r in result);delays=[r["applied"] for r in result if r["applied"]]
     quantiles={q:{"lower_s":float(np.percentile([v["delay_lower_s"] for v in delays],n)),"upper_s":float(np.percentile([v["delay_upper_s"] for v in delays],n))}
                for q,n in (("p50",50),("p90",90),("maximum",100))} if delays else {}
     report=dict(tag=tag,archive_sha256=digest(archive),threshold_rad_s=COMMAND_EPS,within_one_s=sum(r["qualified"] for r in result),
-        denominator=len(result),actual_CDF_plan_receipts=len(actual),identity_bound_raws=len(explicit_raw),
-        native_physically_nonzero_owners=len(physical),within_one_s_owned_nonzero=sum(slots[k] for k in ("owned_nonzero","owned_nonzero_and_name")),
+        denominator=len(result),confirmed_all_observed_applications_zero_next_s=sum(r["physical_context_only"]["all_observed_physically_zero"] for r in result),
+        other_motion_observed_but_unowned_within_s=sum(r["physical_context_only"]["native_nonzero_in_inner_interval"] and not (r["applied"] and r["applied"]["delay_upper_s"]<=1.) for r in result),
+        actual_CDF_plan_receipts=len(actual),identity_bound_raws=len(explicit_raw),
+        native_physically_nonzero_owners=len(physical),excluded_retired_or_unowned_final=retired,within_one_s_owned_nonzero=sum(slots[k] for k in ("owned_nonzero","owned_nonzero_and_name")),
         within_one_s_only_named=slots["name_only_within_1s"],ever_associated_nonzero=len(delays),
         latency_distributions=quantiles,counts=dict(slots),rows=result)
     save(dest/"windows"/(tag+".json"),report)
@@ -221,5 +258,5 @@ if __name__=="__main__":
         tag=rr["tag"];src=source/rr["stage"]
         if not (base_gate/(tag+".json")).is_file():continue
         val=score(root,src,tag,dest/"z5",base_gate/(tag+".json"))
-        collected.append(dict(stage=rr["stage"],scene=rr["scene"],repeat=rr["repeat"],**{k:v for k,v in val.items() if k not in ("rows","counts")}))
+        collected.append(dict(stage=rr["stage"],scene=rr["scene"],repeat=rr["repeat"],**{k:v for k,v in val.items() if k not in ("rows","counts","excluded_retired_or_unowned_final")}))
     table(dest/"z5/by_window.csv",collected)

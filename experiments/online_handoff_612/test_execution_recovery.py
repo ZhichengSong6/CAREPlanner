@@ -1,6 +1,7 @@
 import unittest
+import numpy as np
 from unittest.mock import patch
-from score_execution_recovery import descendants,physical_nonzero
+from score_execution_recovery import context_at,descendants,physical_nonzero
 
 
 class PhysicalRecoveryTest(unittest.TestCase):
@@ -25,6 +26,17 @@ class PhysicalRecoveryTest(unittest.TestCase):
         self.assertEqual(out[200]["command_sequence"],3)
         self.assertEqual(out[200]["t_ns"],42)
         self.assertNotIn(300,out)
+
+    def test_anonymous_nonzero_is_context_and_a_recorder_gap_is_not_a_zero(self):
+        t=np.arange(121,dtype=np.int64)*10000000
+        stamps=(t*1.e-9,t*1.e-9)
+        clock=type("Clock",(),{"duration":1.2})()
+        speed=np.zeros(len(t))
+        self.assertTrue(context_at(clock,t,speed,stamps,(.1,.1))["all_observed_physically_zero"])
+        speed[15]=.1
+        self.assertTrue(context_at(clock,t,speed,stamps,(.1,.1))["native_nonzero_in_inner_interval"])
+        reduced=np.array([0,120])
+        self.assertFalse(context_at(clock,t[reduced],speed[reduced],(stamps[0][reduced],stamps[1][reduced]),(.1,.1))["full_bracketed_1s"])
 
     def test_block_never_borrows_an_unrelated_plan_with_later_actions(self):
         graph={("denial",(1,2)):{("plan",8)},("plan",8):{("raw",10)},("plan",9):{("raw",11)}}
