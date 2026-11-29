@@ -24,7 +24,7 @@ from oracle_path import (
     motion_samples,
     profile,
 )
-from oracle_ray_model import DepthOracle, digest
+from oracle_ray_model import DepthOracle, digest, raw_world_endpoint
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/egocentric_arm_planner/scripts"))
@@ -437,7 +437,7 @@ class Window:
                 suggested_cell=self.closest_cell(expected),
             )
             cell = self.first["suggested_cell"]
-            cell["state_at_q1_prediction"] = int(self.state[cell["flat"]])
+            cell["accumulated_state_after_arrival"] = int(self.state[cell["flat"]])
             bodies, heads = self.optics.frames(q)
             cell["predicted_source_rays"] = []
             for sid, head in enumerate(heads[0]):
@@ -448,20 +448,26 @@ class Window:
                     continue
                 pix = int(pixel[flat])
                 depth = float(ray_data[0][pix])
-                ray = np.r_[self.optics.pixels[pix], 1.0]
-                end = head[:3, 3] + head[:3, :3] @ ray * depth
+                end, endpoint_id = raw_world_endpoint(head, self.optics.pixels[pix], depth)
                 cell["predicted_source_rays"].append(
                     dict(
                         head=sid,
                         pixel_uv=self.optics.uv[pix].tolist(),
                         source_surface=self.optics.names[obj[flat]],
                         raw_endpoint_m=end.tolist(),
+                        raw_endpoint_flat=endpoint_id,
+                        raw_endpoint_in_selected_cell=endpoint_id == flat,
+                        return_kind="environment_hit" if ray_data[2][pix] == 1 else "self_clipped_hit",
                         finite_depth_m=depth,
                         evidence="occupied_endpoint"
                         if snapshot[flat] == 2
                         else "observed_free_segment",
                     )
                 )
+            cell["end_view_predicted_state"] = max(
+                2 if r["evidence"] == "occupied_endpoint" else 1
+                for r in cell["predicted_source_rays"]
+            )
             self.first["offline_endpoint_reached"] = True
             write(self.output / "q1_star.json", self.first)
 
@@ -635,6 +641,8 @@ class Window:
         write(self.output / "selections.json", self.selections)
         write(self.output / "growth.json", self.curve)
         final_position, final_angle = self.task.errors(self.cur)
+        xyz = self.optics.robot.poses(["EE_link"], np.asarray(self.qtrace))["EE_link"][:, :3, 3]
+        ee_path_m = float(np.linalg.norm(np.diff(xyz, axis=0), axis=1).sum())
         if self.stop_reason == "goal_certified_and_reached" and not self.task.contains(
             self.cur
         ):
@@ -644,6 +652,7 @@ class Window:
         result = dict(
             final_position_error_m=float(final_position[0]),
             final_orientation_error_rad=float(final_angle[0]),
+            end_effector_path_m=ee_path_m,
             certified_static_hold_s=self.task.hold
             if self.stop_reason == "goal_certified_and_reached"
             else 0.0,

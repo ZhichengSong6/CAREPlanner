@@ -25,6 +25,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def raw_world_endpoint(head, pixel, depth):
+    # Raw PointCloud2 publishes optical coordinates and a transformed world
+    # point as binary32, matching oracle_map's two wire conversions.
+    optical = np.asarray(np.r_[pixel, 1.0] * depth, dtype=np.float32).astype(float)
+    world = (head[:3, 3] + head[:3, :3] @ optical).astype(np.float32).astype(float)
+    ids = replay.indices(world[None, :])
+    return world, int(ids[0]) if len(ids) else None
+
+
 def pose(xyz, rpy):
     result = np.eye(4)
     result[:3, :3] = Rotation.from_euler("xyz", rpy).as_matrix()

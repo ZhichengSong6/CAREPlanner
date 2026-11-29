@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "experiments/online_handoff_612"))
 from audit_mount_envelope import replay
 from oracle_exploration import metrics, receipt_bounds, INF
-from oracle_ray_model import load_native
+from oracle_ray_model import load_native, raw_world_endpoint
 from oracle_native_sync import aggregate_by_revision
 
 
@@ -99,6 +99,9 @@ class OracleRasterTests(unittest.TestCase):
             np.array([[0, 0, x] for x in (0.05, 0.15, 0.30, 0.45, 0.50)])
         )
         self.assertEqual(values[ids].tolist(), [0, 1, 1, 2, 0])
+        xyz, flat = raw_world_endpoint(self.camera, (0.0, 0.0), 0.45)
+        self.assertEqual(values[flat], 2)
+        self.assertEqual(xyz[2], float(np.float32(0.45)))
 
     def test_duplicate_support_and_independent_native_receipts(self):
         prior = np.array([True, False, False, False])

@@ -161,6 +161,7 @@ def exploration(out):
                 rounds=r["rounds"],
                 stop=r["reason"],
                 joint_path_rad=r["final"]["joint_path_length_rad"],
+                end_effector_path_m=r["end_effector_path_m"],
                 motion_s=r["final"]["estimated_motion_s"],
                 observations_wait_s=r["final"]["endpoint_exposure_wait_s"],
                 estimated_s=r["final"]["estimated_motion_and_exposure_s"],
