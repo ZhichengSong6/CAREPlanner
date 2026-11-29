@@ -2,6 +2,7 @@
 
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
+#include <care_confidence_map/speed_tracking_margin.hpp>
 #include <map>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
 #include <ros/ros.h>
@@ -45,6 +46,13 @@ public:
 private:
   care_confidence_map::VbcPrimitiveModel tracking_geometry_;
   std::map<std::string,double> stop_margins_;
+  care_confidence_map::SpeedTrackingSchedule stop_speed_schedule_;
+  double tracking_min_applied_=std::numeric_limits<double>::infinity();
+  double tracking_resolution_=0.;
+  bool trace_tracking_inputs_=false;
+  uint64_t tracking_grid_received_mono_ns_=0,tracking_joint_received_mono_ns_=0;
+  ros::Time stop_decision_stamp_;
+  std::string stop_input_record_;
   care_confidence_map::VbcPrimitiveModel stop_geometry_;
   care_confidence_map::TrajectoryRiskEvaluator stop_fk_;
   Eigen::VectorXd stop_acceleration_;

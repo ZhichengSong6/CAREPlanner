@@ -1,4 +1,5 @@
 #include <care_confidence_map/tracking_safety.hpp>
+#include <care_confidence_map/speed_tracking_margin.hpp>
 #include <fstream>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
@@ -137,6 +138,11 @@ public:
       try {
         if (geometry_backend_ != "primitive") throw std::runtime_error("E1 requires primitive geometry");
         tracking_margins_ = care_confidence_map::loadTrackingMargins(primitive_urdf_file_);
+        if (care_confidence_map::speedMarginEnabled()) {
+          speed_schedule_.load(primitive_urdf_file_,evaluator_.activeJointNames(),tracking_margins_);
+          if (!speed_geometry_.load(primitive_urdf_file_,{"base_link"},&error_msg))
+            throw std::runtime_error(error_msg);
+        }
       } catch (const std::exception& e) {
         ROS_ERROR_STREAM("[tracking_safety] " << e.what()); return false;
       }
@@ -1632,11 +1638,64 @@ private:
     }
   }
 
+  // The ordinary VBC keeps its deployed geometry. The scheduled tube includes
+  // every moving solid, including link1, and preserves E1's occupied clearance.
+  void appendScheduledPath(const std::vector<Eigen::VectorXd>& q,const std::vector<int>& indices,
+      const std::vector<double>& times,const std::vector<Eigen::VectorXd>& curves,
+      std::vector<SweepVoxel>& swept,std::set<CandidateKey>& strict,
+      std::map<CandidateKey,SweepVoxel>& occupied_extra,
+      const Eigen::VectorXd* first_velocity=nullptr,const Eigen::VectorXd* last_velocity=nullptr) {
+    using namespace care_confidence_map;
+    std::vector<VbcPrimitiveFrame> frames;
+    std::vector<int> steps;
+    std::vector<double> starts;
+    std::string error;
+    if (!speed_geometry_.computeContinuousTrajectory(evaluator_,q,indices,times,&frames,&steps,&starts,&error,true,curves))
+      throw std::runtime_error(error);
+    auto margins=speed_schedule_.swept(q,times,curves,frames,starts);
+    const auto endpoint=[&](size_t f,const Eigen::VectorXd& pose,const Eigen::VectorXd* v) {
+      const double speed=v && v->allFinite()?speed_schedule_.kinematics.at(pose,*v):-1.;
+      const auto selected=speed>=0.?speed_schedule_.range(speed,speed):speed_schedule_.fallback;
+      if (q.size()==1) margins[f]=selected;
+      else for (auto& item:margins[f]) item.second=std::max(item.second,selected.at(item.first));
+    };
+    if (first_velocity || q.size()==1) endpoint(0,q.front(),first_velocity);
+    if (last_velocity) endpoint(frames.size()-1,q.back(),last_velocity);
+    const VbcGrid grid{{map_x_min_,map_y_min_,map_z_min_},{map_x_max_,map_y_max_,map_z_max_},map_resolution_};
+    std::set<CandidateKey> present;
+    for (const auto& v:swept) present.insert(candidateKey(v.point_base));
+    for (size_t f=0;f<frames.size();++f) {
+      auto query=margins[f];
+      for (auto& item:query) {
+        speed_min_applied_=std::min(speed_min_applied_,std::max(swept_volume_margin_m_,item.second));
+        item.second=std::max(item.second,tracking_margins_.at(item.first));
+      }
+      visitTrackingTube(frames[f],grid,query,swept_volume_margin_m_,
+          [&](int,int,int,const Eigen::Vector3d& point,const VbcPrimitive& solid,double distance,double) {
+        const auto key=candidateKey(point);
+        const bool unknown=distance<=std::max(swept_volume_margin_m_,margins[f].at(solid.link_name))+1e-12;
+        if (unknown) strict.insert(key);
+        const bool add=unknown ? present.insert(key).second : !occupied_extra.count(key);
+        if (add) {
+          SweepVoxel v;
+          v.point_base=point; v.link_name=solid.link_name; v.source_type=solid.sourceType();
+          v.source_collision_index=solid.collision_index; v.source_collision_name=solid.collision_name;
+          v.sample_center_base=solid.center; v.primitive_signed_distance_m=distance;
+          v.sweep_original_timestep=steps[f]; v.sweep_time_s=starts[f];
+          v.sweep_eval_timestep=std::max(0,frames[f].original_eval_timestep);
+          if (unknown) swept.push_back(std::move(v)); else occupied_extra.emplace(key,std::move(v));
+        }
+        return true;
+      });
+    }
+  }
+
   bool appendBrakeResponse(
       const trajectory_msgs::JointTrajectory& trajectory, const std::vector<int>& mapping,
       const std::vector<int>& indices, const std::vector<double>& times,
       std::vector<SweepVoxel>& swept, std::set<CandidateKey>& response_points,
-      std::set<CandidateKey>* tracking_points=nullptr)
+      std::set<CandidateKey>* tracking_points=nullptr,
+      std::map<CandidateKey,SweepVoxel>* occupied_extra=nullptr)
   {
     sensor_msgs::JointStateConstPtr measured, command;
     {
@@ -1687,7 +1746,15 @@ private:
               &frames, &frame_indices, &frame_times, &error, true)) return false;
       auto extra = care_confidence_map::buildPrimitiveSweptVoxels<SweepVoxel>(
           frames, frame_indices, frame_times, grid, swept_volume_margin_m_, voxelSupportRadius());
-      if (tracking_points) appendTrackingTube(frames, frame_indices, frame_times, extra, *tracking_points);
+      if (tracking_points && speed_schedule_.enabled() && occupied_extra) {
+        try {
+          appendScheduledPath(path,response_indices,response_times,{},extra,*tracking_points,*occupied_extra,&v);
+        } catch(const std::exception& e) {
+          ROS_ERROR_STREAM_THROTTLE(1.,"Brake-response speed sweep failed: "<<e.what());
+          return false;
+        }
+      }
+      else if (tracking_points) appendTrackingTube(frames, frame_indices, frame_times, extra, *tracking_points);
       for (auto& voxel : extra) {
         const auto key = candidateKey(voxel.point_base);
         // Retain response points also found in the nominal broad phase. Its
@@ -2024,6 +2091,7 @@ private:
              continuous_motion_bound_enabled_,voxelSupportRadius())
         << timingFields();
     std_msgs::String msg;
+    appendSpeedSummary(oss);
     msg.data = oss.str();
     summary_pub_.publish(msg);
   }
@@ -2195,6 +2263,7 @@ private:
              map_resolution_, candidates, layers, geometry_backend_, continuous_motion_bound_enabled_,voxelSupportRadius());
 
     std_msgs::String summary_msg;
+    appendSpeedSummary(oss);
     summary_msg.data = oss.str();
     summary_pub_.publish(summary_msg);
 
@@ -2317,6 +2386,7 @@ private:
       return;
     }
 
+    Eigen::VectorXd actual_q,actual_dq;
     if (geometry_backend_ == "primitive" && include_measured_body_) {
       sensor_msgs::JointStateConstPtr measured;
       {std::lock_guard<std::mutex> lock(mutex_); measured=latest_measured_;}
@@ -2335,6 +2405,16 @@ private:
         }
         actual[j]=measured->position[std::distance(measured->name.begin(),it)];
       }
+      if (speed_schedule_.enabled()) {
+        actual_q=actual;
+        if (measured->velocity.size()==measured->name.size()) {
+          actual_dq.resize(actual.size());
+          for (int j=0;j<actual.size();++j) {
+            auto it=std::find(measured->name.begin(),measured->name.end(),evaluator_.activeJointNames()[j]);
+            actual_dq[j]=measured->velocity[std::distance(measured->name.begin(),it)];
+          }
+        }
+      }
       std::vector<care_confidence_map::VbcPrimitiveFrame> actual_frames;
       if (!actual.allFinite() || !primitive_model_.computeTrajectory(evaluator_,{actual},&actual_frames,&error_msg)) return;
       actual_frames[0].original_eval_timestep=0;
@@ -2345,6 +2425,8 @@ private:
     const ros::WallTime swept_begin = ros::WallTime::now();
     std::vector<SweepVoxel> swept_voxels;
     std::set<CandidateKey> tracking_points;
+    std::map<CandidateKey,SweepVoxel> occupied_extra;
+    std::set<CandidateKey> occupied_only;
     try
     {
       if (geometry_backend_ == "primitive")
@@ -2354,7 +2436,23 @@ private:
              map_resolution_}, swept_volume_margin_m_,voxelSupportRadius());
       else
         swept_voxels = buildSweptVolumeVoxels(sample_result, original_indices, eval_times_s);
-      appendTrackingTube(primitive_frames, sweep_indices, sweep_times, swept_voxels, tracking_points);
+      if (speed_schedule_.enabled()) {
+        const auto knotVelocity=[&](const trajectory_msgs::JointTrajectoryPoint& p) {
+          Eigen::VectorXd v;
+          if (p.velocities.size()==traj.joint_names.size()) {
+            v.resize(curve_mapping.size());
+            for (int j=0;j<v.size();++j) v[j]=p.velocities[curve_mapping[j]];
+          }
+          return v;
+        };
+        const auto first=knotVelocity(traj.points.front()), last=knotVelocity(traj.points.back());
+        // Missing endpoint commands carry the fallback rather than a stationary label.
+        const auto missing=Eigen::VectorXd::Constant(curve_mapping.size(),std::numeric_limits<double>::quiet_NaN()).eval();
+        appendScheduledPath(q_traj,original_indices,eval_times_s,q_curves,swept_voxels,tracking_points,occupied_extra,
+                            first.size()?&first:&missing,last.size()?&last:&missing);
+        if (actual_q.size()) appendScheduledPath({actual_q},{0},{0.},{},swept_voxels,tracking_points,occupied_extra,
+                                                 actual_dq.size()?&actual_dq:nullptr);
+      } else appendTrackingTube(primitive_frames, sweep_indices, sweep_times, swept_voxels, tracking_points);
     }
     catch (const std::exception& e)
     {
@@ -2365,9 +2463,16 @@ private:
     std::set<CandidateKey> response_points;
     if (brake_response_ && trajectory_source == "predicted" &&
         !appendBrakeResponse(traj, curve_mapping, original_indices, eval_times_s,
-                             swept_voxels, response_points, &tracking_points)) {
+                             swept_voxels, response_points, &tracking_points,&occupied_extra)) {
       ROS_WARN_THROTTLE(1., "Candidate VBC waiting for a fresh brake-response state");
       return;
+    }
+    if (!occupied_extra.empty()) {
+      std::set<CandidateKey> present;
+      for (const auto& v:swept_voxels) present.insert(candidateKey(v.point_base));
+      for (const auto& pair:occupied_extra) if (!present.count(pair.first)) {
+        occupied_only.insert(pair.first); swept_voxels.push_back(pair.second);
+      }
     }
     current_eval_timing_.swept_voxel_build_ms = wallMs(swept_begin);
     last_swept_voxel_query_count_ = swept_voxels.size();
@@ -2450,7 +2555,10 @@ private:
           confidence_srv.response.current_visibility[i]);
       const SweepVoxel& voxel = swept_voxels[i];
       const CandidateKey key = candidateKey(voxel.point_base);
-      const bool tracking_point = tracking_points.count(key) != 0;
+      if (occupied_extra.count(key) && confidence_srv.response.evidence_occupancy.size()!=swept_voxels.size()) return;
+      const bool occupied_strict=occupied_extra.count(key) && confidence_srv.response.evidence_occupancy[i]>.5;
+      if (occupied_only.count(key) && !occupied_strict) continue;
+      const bool tracking_point = tracking_points.count(key) != 0 || occupied_strict;
       if (!inside && !tracking_point) continue;
       const bool response = tracking_point || response_points.count(key) != 0;
       if (response && confidence_srv.response.evidence_occupancy.size() != swept_voxels.size()) {
@@ -2996,7 +3104,15 @@ private:
   bool whole_voxel_support_=false;
   care_confidence_map::AnalyticGroundSupport analytic_support_;
   bool clip_analytic_support_=false;
+  void appendSpeedSummary(std::ostringstream& out) const {
+    if (speed_schedule_.enabled() && std::isfinite(speed_min_applied_))
+      out<<std::setprecision(12)<<" speed_margin_min_m="<<speed_min_applied_
+         <<" min_clearance_cube_depth_bound_m="<<care_confidence_map::cubePenetrationBound(map_resolution_,speed_min_applied_);
+  }
   care_confidence_map::TrackingMargins tracking_margins_;
+  care_confidence_map::SpeedTrackingSchedule speed_schedule_;
+  care_confidence_map::VbcPrimitiveModel speed_geometry_;
+  double speed_min_applied_=std::numeric_limits<double>::infinity();
   double swept_volume_margin_m_ = 0.025;
   bool continuous_motion_bound_enabled_ = true;
   double map_resolution_ = 0.05;

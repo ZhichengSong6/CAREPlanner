@@ -4,10 +4,15 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <cstdlib>
 
 namespace care_confidence_map {
 constexpr double tracking_grid_max_age_s=.10;
 constexpr char tracking_grid_topic[]="/care_planner/confidence_map/tracking_evidence";
+inline bool trackingInputTraceEnabled() {
+  const char* flag=std::getenv("CARE_TRACKING_INPUT_TRACE");
+  return flag && std::string(flag)=="true";
+}
 // Organized columns in native map order. Each point carries its base-frame
 // x/y, first z, resolution and the complete column's time-qualified cell states.
 struct TrackingEvidenceGrid {

@@ -21,6 +21,15 @@ from trace_round3_window import (
 
 
 class RoundThreeWindowTest(unittest.TestCase):
+    def test_speed_margin_and_failure_recovery_are_staged(self):
+        static=round3_switches("tracking_margin")
+        recovered=round3_switches("final_recovery")
+        self.assertEqual(recovered,dict(static,CARE_FINAL_FAILURE_RECOVERY="true"))
+        moving=round3_switches("speed_margin")
+        self.assertEqual(moving,dict(recovered,CARE_SPEED_SCHEDULED_MARGIN="true",CARE_TRACKING_INPUT_TRACE="true"))
+        self.assertEqual(round3_switches("stop_recovery"),dict(moving,CARE_TRACKING_GRID_FAST_PUBLISH="true"))
+        self.assertNotIn("CARE_LOCAL_OBSERVATION_CHAIN",moving)
+
     def test_chain_directed_run_preserves_frozen_configuration(self):
         base = round3_switches("slow_measure")
         chain = round3_switches("chain")

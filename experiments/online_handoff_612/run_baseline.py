@@ -9,8 +9,12 @@ import sys
 from pathlib import Path
 
 
+ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target")
+SPEED_STAGES = ("speed_margin","stop_recovery","speed_viewpoint_target")
+VIEW_STAGES = ("viewpoint_target","viewpoint","speed_viewpoint_target")
+TRACKING_STAGES = ("tracking_margin","viewpoint_target","viewpoint",*ROUND6_STAGES)
 ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure",
-                 "chain_target", "chain", "tracking_margin", "viewpoint_target", "viewpoint")
+                 "chain_target", "chain",*TRACKING_STAGES)
 
 
 def round3_switches(stage):
@@ -18,8 +22,9 @@ def round3_switches(stage):
         raise ValueError("Unknown round-three stage: " + stage)
     chain = stage in ("chain_target", "chain")
     directed = stage == "chain_target"
-    tracking = stage in ("tracking_margin","viewpoint_target","viewpoint")
-    viewpoint = stage in ("viewpoint_target","viewpoint")
+    round6, speed, fix = stage in ROUND6_STAGES, stage in SPEED_STAGES, stage=="stop_recovery"
+    tracking = stage in TRACKING_STAGES
+    viewpoint = stage in VIEW_STAGES
     slow_measure = stage == "slow_measure" or chain or tracking
     if slow_measure:
         stage = "snapshot"
@@ -39,6 +44,13 @@ def round3_switches(stage):
         switches["CARE_SLOW_MOTION_DIAGNOSTICS"] = True
     if tracking:
         switches["CARE_TRACKING_SAFETY_MARGIN"] = True
+    if round6:
+        switches["CARE_FINAL_FAILURE_RECOVERY"] = True
+    if speed:
+        switches["CARE_SPEED_SCHEDULED_MARGIN"] = True
+        switches["CARE_TRACKING_INPUT_TRACE"] = True
+    if fix:
+        switches["CARE_TRACKING_GRID_FAST_PUBLISH"] = True
     if viewpoint:
         switches["CARE_VIEWPOINT_GOAL"] = True
     if chain:
@@ -49,7 +61,7 @@ def round3_switches(stage):
     return environment
 
 
-def record_chain_packets(script, viewpoint=False):
+def record_chain_packets(script, viewpoint=False, tracking_input=False):
     """Include the gate's original payload alongside its source/TF provenance in the same bag."""
     anchor = " /care_planner/perception/tof_ray_observations/source_provenance "
     topic = " /care_planner/perception/task_tof_ray_observations "
@@ -64,6 +76,8 @@ def record_chain_packets(script, viewpoint=False):
     if viewpoint:
         events=" /care_planner/viewpoint/frontiers /care_planner/viewpoint/request /care_planner/viewpoint/event /care_planner/viewpoint/map_update"
         lines[i]=lines[i].replace(topic,topic.rstrip()+events+" ",1)
+    if tracking_input:
+        lines[i]=lines[i].replace(topic,topic.rstrip()+" /care_planner/confidence_map/tracking_evidence ",1)
     return "".join(lines)
 
 
@@ -83,15 +97,17 @@ def checked_snapshot(source_tree, native, digest):
     return manifest
 
 
-def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None):
+def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
+        speed_envelope=None):
     lock_dir = workspace / ".runtime_tmp"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / (tag + ".run.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return run_window(workspace, tag, scene, stage, native, source_tree, safety_native, tracking_envelope)
+        return run_window(workspace, tag, scene, stage, native, source_tree, safety_native, tracking_envelope,speed_envelope)
 
 
-def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None):
+def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
+               speed_envelope=None):
     study = workspace / "experiments/unknown_task_lookahead_20261117"
     sys.path[:0] = [str(study / "revisions/terminal_brake_followup"), str(study)]
     from run_empty_scene_control import prepare_control
@@ -110,12 +126,17 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
     if round3:
         snapshot = checked_snapshot(source_tree, native, digest)
         changes.update(round3_switches(stage))
-    tracking=stage in ("tracking_margin","viewpoint_target","viewpoint")
+    tracking=stage in TRACKING_STAGES
+    speed=stage in SPEED_STAGES
     if tracking:
         if not safety_native or not tracking_envelope:
             raise ValueError("E1 requires compiled safety nodes and a calibration record")
         changes["CARE_TRACKING_ENVELOPE_FILE"]=str(folder/"baseline/fixed/runtime/tracking_envelope.json")
-        if stage=="viewpoint_target":
+        if speed:
+            if not speed_envelope or not speed_envelope.is_file(): raise ValueError("F2 requires a frozen speed schedule")
+            changes["CARE_SPEED_ENVELOPE_FILE"]=str(folder/"baseline/fixed/runtime/tracking_speed_envelope.json")
+            changes["CARE_SPEED_KINEMATIC_URDF"]=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm.urdf")
+        if stage in ("viewpoint_target","speed_viewpoint_target"):
             if not os.environ.get("CARE_VIEWPOINT_TARGET_CELL"):
                 raise ValueError("Directed E4 requires a measured frontier cell")
             changes["CARE_VIEWPOINT_TARGET_CELL"]=os.environ["CARE_VIEWPOINT_TARGET_CELL"]
@@ -148,6 +169,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                         "Existing window used a different planner executable"
                     )
             if tracking:
+                if speed and digest(Path(changes["CARE_SPEED_ENVELOPE_FILE"]))!=digest(speed_envelope):
+                    raise ValueError("Different F2 calibration in existing window")
                 if digest(Path(changes["CARE_TRACKING_ENVELOPE_FILE"]))!=digest(tracking_envelope):
                     raise ValueError("Different E1 calibration in existing window")
                 expected=read(safety_native/"build.json")["binaries"]
@@ -217,6 +240,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if tracking:
             from tracking_deployment import install_tracking
             changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
+            if speed:
+                rel=Path("tracking_speed_envelope.json")
+                shutil.copy2(speed_envelope,runtime/rel)
+                changed.append(rel)
             # The fixed launcher already requires this exact node before arming.
             # Query the master and the node directly inside its original 3 s limit.
             entry=Path("scripts/wait_required_ros_node.py")
@@ -230,7 +257,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             script = runtime / recorder
             original_digest = digest(script)
             temp = script.with_suffix(".with_raw_rays")
-            temp.write_text(record_chain_packets(script.read_text(),stage in ("viewpoint_target","viewpoint")))
+            temp.write_text(record_chain_packets(script.read_text(),stage in VIEW_STAGES,speed))
             shutil.copymode(script, temp)
             os.replace(temp, script)
             changed.append(recorder)
@@ -257,7 +284,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 if digest(dest) != digest(checkout / relative):
                     raise ValueError("Private runtime source differs: " + str(relative))
                 changed.append(relative)
-        if stage in ("viewpoint_target","viewpoint"):
+        if stage in VIEW_STAGES:
             # Existing catkin relays contain an absolute path to the frozen 611
             # manager. Route both executable lookups to this specific window.
             name="c4_4_verified_regime_manager_node.py"
@@ -310,6 +337,7 @@ if __name__ == "__main__":
     parser.add_argument("--native", type=Path)
     parser.add_argument("--safety-native",type=Path)
     parser.add_argument("--tracking-envelope",type=Path)
+    parser.add_argument("--speed-envelope",type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:
         parser.error("Use a short alphanumeric ROS run tag.")
@@ -321,7 +349,7 @@ if __name__ == "__main__":
             args.stage,
             args.native,
             args.source_tree,
-            args.safety_native, args.tracking_envelope,
+            args.safety_native, args.tracking_envelope, args.speed_envelope,
         ),
         flush=True,
     )

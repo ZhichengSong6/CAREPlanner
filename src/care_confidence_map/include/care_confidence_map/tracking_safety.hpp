@@ -16,11 +16,7 @@ inline bool trackingSafetyEnabled() {
 
 using TrackingMargins = std::map<std::string,double>;
 
-inline TrackingMargins loadTrackingMargins(const std::string& urdf) {
-  const char* file = std::getenv("CARE_TRACKING_ENVELOPE_FILE");
-  if (!file || !*file) throw std::runtime_error("CARE_TRACKING_ENVELOPE_FILE missing");
-  boost::property_tree::ptree record;
-  boost::property_tree::read_json(file, record);
+inline std::string trackingUrdfDigest(const std::string& urdf) {
   std::ifstream input(urdf, std::ios::binary);
   if (!input) throw std::runtime_error("tracking calibration URDF unavailable");
   std::string bytes((std::istreambuf_iterator<char>(input)), {});
@@ -28,8 +24,16 @@ inline TrackingMargins loadTrackingMargins(const std::string& urdf) {
   SHA256(reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size(),hash);
   std::ostringstream digest;
   for (auto byte : hash) digest << std::hex << std::setfill('0') << std::setw(2) << int(byte);
+  return digest.str();
+}
+
+inline TrackingMargins loadTrackingMargins(const std::string& urdf) {
+  const char* file = std::getenv("CARE_TRACKING_ENVELOPE_FILE");
+  if (!file || !*file) throw std::runtime_error("CARE_TRACKING_ENVELOPE_FILE missing");
+  boost::property_tree::ptree record;
+  boost::property_tree::read_json(file, record);
   if (record.get<std::string>("schema") != "care_tracking_envelope_v1" ||
-      record.get<std::string>("urdf_sha256") != digest.str() ||
+      record.get<std::string>("urdf_sha256") != trackingUrdfDigest(urdf) ||
       record.get<int>("sample_count") <= 0) throw std::runtime_error("tracking calibration identity mismatch");
   TrackingMargins margins;
   for (const std::string link : {"link1","link2","link3","link4","wrist_link1","wrist_link2","wrist_link3"}) {

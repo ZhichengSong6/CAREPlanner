@@ -3134,7 +3134,10 @@ private:
 
   void publishTrackingGrid(const ros::WallTimerEvent&) {
     if (!tracking_pub_.getNumSubscribers()) return;
+    const bool trace=care_confidence_map::trackingInputTraceEnabled();
+    const auto enter=trace?ros::SteadyTime::now():ros::SteadyTime();
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    const auto acquired=trace?ros::SteadyTime::now():ros::SteadyTime();
     const ros::Time now=ros::Time::now();
     observeSnapshotClock(now);
     if (now.isZero() || snapshot_clock_fault_ || snapshot_evidence_fault_ ||
@@ -3155,7 +3158,11 @@ private:
         state[z]=effectiveOccupancy(cell)>.5f ? 2 : free ? 1 : 0;
       }
     }
+    const auto send=trace?ros::SteadyTime::now():ros::SteadyTime();
     tracking_pub_.publish(tracking_grid_);
+    if (trace) ROS_INFO_STREAM("[TRACKING_GRID_STAGE] source_ns="<<now.toNSec()<<" revision="<<snapshot_revision_
+                               <<" entered_mono_ns="<<enter.toNSec()<<" acquired_mono_ns="<<acquired.toNSec()
+                               <<" send_mono_ns="<<send.toNSec());
   }
 
   void updateTimerCallback(const ros::TimerEvent&)

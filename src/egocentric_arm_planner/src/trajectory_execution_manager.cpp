@@ -65,6 +65,9 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
     pnh_.param<std::string>("execution/primitive_urdf_file",urdf,"");
     try {
       stop_margins_=care_confidence_map::loadTrackingMargins(urdf);
+      if (care_confidence_map::speedMarginEnabled())
+        stop_speed_schedule_.load(urdf,joint_names_,stop_margins_);
+      trace_tracking_inputs_=care_confidence_map::trackingInputTraceEnabled();
       if (!stop_geometry_.load(urdf,{"base_link"},&error) ||
           !stop_fk_.initializeKinematics(urdf,"base_link",&error) ||
           stop_fk_.activeJointNames()!=joint_names_) throw std::runtime_error("stop FK: "+error);
@@ -297,6 +300,7 @@ void TrajectoryExecutionManager::jointStateCallback(
 
   std::lock_guard<std::mutex> lock(data_mutex_);
   latest_joint_state_ = *msg;
+  if (trace_tracking_inputs_) tracking_joint_received_mono_ns_=ros::SteadyTime::now().toNSec();
   q_measured_ = q;
   dq_measured_ = dq;
   has_joint_state_ = true;
@@ -363,6 +367,7 @@ void TrajectoryExecutionManager::vbcSafetyHoldCallback(
 void TrajectoryExecutionManager::trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
   std::lock_guard<std::mutex> lock(tracking_grid_mutex_);
   tracking_grid_=msg;
+  if (trace_tracking_inputs_) tracking_grid_received_mono_ns_=ros::SteadyTime::now().toNSec();
 }
 
 // Called with the same lock as trajectory replacement, before this control tick
@@ -370,10 +375,22 @@ void TrajectoryExecutionManager::trackingGridCallback(const sensor_msgs::PointCl
 std::string TrajectoryExecutionManager::stopSweepReason() {
   using namespace care_confidence_map;
   sensor_msgs::PointCloud2ConstPtr snapshot;
-  {std::lock_guard<std::mutex> lock(tracking_grid_mutex_); snapshot=tracking_grid_;}
+  uint64_t grid_arrival;
+  {std::lock_guard<std::mutex> lock(tracking_grid_mutex_); snapshot=tracking_grid_;grid_arrival=tracking_grid_received_mono_ns_;}
   // Timestamp the joined inputs after latching both. A new clock tick while
   // the control timer was waiting for this lock does not make a sample future-dated.
   const ros::Time now=ros::Time::now();
+  stop_decision_stamp_=now;
+  if (trace_tracking_inputs_) {
+    std::ostringstream out;
+    const Eigen::IOFormat values(Eigen::FullPrecision,Eigen::DontAlignCols,",",",");
+    out<<" decision_ros_ns="<<now.toNSec()<<" decision_mono_ns="<<ros::SteadyTime::now().toNSec()
+       <<" joint_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()<<" joint_rx_mono_ns="<<tracking_joint_received_mono_ns_
+       <<" grid_stamp_ns="<<(snapshot?snapshot->header.stamp.toNSec():0)
+       <<" grid_seq="<<(snapshot?snapshot->header.seq:0)<<" grid_rx_mono_ns="<<grid_arrival
+       <<" used_q="<<q_measured_.transpose().format(values)<<" used_dq="<<dq_measured_.transpose().format(values);
+    stop_input_record_=out.str();
+  }
   const double age=(now-latest_joint_state_.header.stamp).toSec();
   if (!has_joint_state_ || latest_joint_state_.header.stamp.isZero() ||
       !(age>=0. && age<=.05) || !q_measured_.allFinite() || !dq_measured_.allFinite())
@@ -390,6 +407,7 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
   const Eigen::Vector3d origin(meta[0],meta[1],meta[2]);
   if (!origin.allFinite() || !std::isfinite(meta[3]) || meta[3]<=0.) return "map_geometry_invalid";
   const VbcGrid grid{origin,origin+meta[3]*Eigen::Vector3d(cloud.height-1,cloud.width-1,cloud.fields[4].count-1),meta[3]};
+  tracking_resolution_=meta[3];
   const double reaction=age+1./execution_rate_;
   std::set<double> knots{0.,reaction};
   for(int j=0;j<dq_measured_.size();++j)
@@ -409,11 +427,29 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
   std::string error;
   if (!stop_geometry_.computeContinuousTrajectory(stop_fk_,q,indices,times,&frames,
       &frame_indices,&frame_times,&error,true,curvature)) return "stop_fk_unavailable";
+  std::vector<TrackingMargins> scheduled;
+  if (stop_speed_schedule_.enabled()) {
+    scheduled=stop_speed_schedule_.swept(q,times,curvature,frames,frame_times);
+    const double speed=stop_speed_schedule_.kinematics.at(q_measured_,dq_measured_);
+    const auto current=stop_speed_schedule_.range(speed,speed);
+    for (auto& link:scheduled.front()) link.second=std::max(link.second,current.at(link.first));
+  }
   for(size_t k=0;k<frames.size();++k) {
-    const bool clear=visitTrackingTube(frames[k],grid,stop_margins_,0.,
+    const auto& unknown=scheduled.empty()?stop_margins_:scheduled[k];
+    TrackingMargins combined;
+    if (!scheduled.empty()) {
+      combined=unknown;
+      for (auto& item:combined) {
+        tracking_min_applied_=std::min(tracking_min_applied_,item.second);
+        item.second=std::max(item.second,stop_margins_.at(item.first));
+      }
+    }
+    const bool clear=visitTrackingTube(frames[k],grid,scheduled.empty()?stop_margins_:combined,0.,
       [&](int x,int y,int z,const Eigen::Vector3d& point,const VbcPrimitive& p,double d,double margin) {
         const auto state=TrackingEvidenceGrid::state(cloud,x,y,z);
         if(state==1) return true;
+        if (state!=2) margin=unknown.at(p.link_name);
+        if (d>margin+1e-12) return true;
         std::ostringstream cause;
         cause << (state==2 ? "occupied" : "unknown") << " link=" << p.link_name
               << " center=" << point.transpose() << " distance_lower_m=" << d
@@ -640,7 +676,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
         external_safety_hold_start_time_=now;
         external_safety_hold_start=now; external_safety_hold=true; vbc_safety_hold=true;
         ROS_ERROR_STREAM("[TRACKING_STOP_SWEEP] stamp_ns="<<now.toNSec()
-            <<" execution_stamp_ns="<<active_execution_stamp_ns_<<" reason="<<reason);
+            <<" execution_stamp_ns="<<active_execution_stamp_ns_<<" reason="<<reason<<stop_input_record_);
       }
     }
     // A genuine execution safety stop retires its reference; it is not a
@@ -1320,6 +1356,9 @@ void TrajectoryExecutionManager::publishSummary(
       << " smooth_replan_lead_time_s="
       << smooth_replan_lead_time_s_
       << " source=" << source;
+  if (stop_speed_schedule_.enabled() && std::isfinite(tracking_min_applied_) && tracking_resolution_>0)
+    oss<<std::setprecision(12)<<" speed_margin_min_m="<<tracking_min_applied_
+       <<" min_clearance_cube_depth_bound_m="<<care_confidence_map::cubePenetrationBound(tracking_resolution_,tracking_min_applied_);
   msg.data = oss.str();
   summary_pub_.publish(msg);
 }
