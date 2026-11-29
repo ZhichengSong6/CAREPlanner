@@ -91,6 +91,15 @@ def report(folder):
         "",
         f"C++ 与 Python 逐项核对 {parity['native_lookup_queries']:,} 次，其中 {parity['bitwise_equal_supported']:,} 个查询返回完全一致的数值，{parity['identical_unsupported']:,} 个查询一致拒绝。两个实现使用同一份冻结包络。[K2 原始记录](h2/native_phase_parity.json)",
     ]
+    matched = next(
+        r
+        for r in rows(folder / "h6/round7_clutter_component_changes.csv")
+        if r["matched_repeat"] == "mean_matched_difference"
+    )
+    lines += [
+        "",
+        f"第七轮障碍场景从 F2 切到 G2 后，三次配对重复平均每窗近静止增加 {float(matched['M2_near_static_s']):.2f} s。保持增加 {float(matched['M2_hold_s']):.2f} s，执行低速减少 {-float(matched['M2_executing_slow_s']):.2f} s，跟踪滞后减少 {-float(matched['M2_executing_tracking_lag_s']):.2f} s。这三个分量在配对均值下可相加。三次中有一次总近静止缩短。[逐窗配对差](h6/round7_clutter_component_changes.csv)",
+    ]
     if valid:
         verdict = lambda b: "通过" if b else "未通过"
         lines += [
