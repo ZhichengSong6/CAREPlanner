@@ -137,6 +137,71 @@ def kill_own(p):
             pass
 
 
+def private_process(proc, expected):
+    try:
+        pid = int(proc.name)
+        if pid == os.getpid() or proc.stat().st_uid != os.getuid():
+            return None
+        if not expected.issubset((proc / "environ").read_bytes().split(b"\0")):
+            return None
+        # The executable name in /proc/PID/stat may contain parentheses.
+        raw = (proc / "stat").read_text()
+        fields = raw.rsplit(") ", 1)[1].split()
+        if fields[0] in ("Z", "X"):
+            return None
+        return dict(pid=pid, pgrp=int(fields[2]), start_ticks=int(fields[19]),
+                    comm=(proc / "comm").read_text().strip())
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+
+
+def cleanup_private_session(session, uri):
+    log_dir = str(session / "roslog")
+    expected = {os.fsencode("ROS_LOG_DIR=" + log_dir), os.fsencode("ROS_MASTER_URI=" + uri)}
+
+    def matching():
+        matches = (private_process(p, expected) for p in Path("/proc").glob("[0-9]*"))
+        return [p for p in matches if p is not None]
+
+    signalled = []
+    live = matching()
+    for sig, delay in ((signal.SIGINT, 3), (signal.SIGTERM, 2), (signal.SIGKILL, 1)):
+        deadline = time.monotonic() + delay
+        sent = set()
+        while live:
+            for row in live:
+                key = (row["pid"], row["start_ticks"])
+                if key in sent:
+                    continue
+                # A roslaunch grandchild may create a separate group. Signal only
+                # the same live PID + creation time with both private ROS markers.
+                path = Path("/proc") / str(row["pid"])
+                if private_process(path, expected) == row:
+                    try:
+                        os.kill(row["pid"], sig)
+                    except ProcessLookupError:
+                        continue
+                    sent.add(key)
+                    signalled.append(dict(row, signal=sig.name))
+            time.sleep(0.05)
+            live = matching()
+            if time.monotonic() >= deadline:
+                break
+        if not live:
+            break
+    result = dict(ros_log_dir=log_dir, private_ros_uri=uri, signalled=signalled,
+                  remaining=live)
+    save_json(session / "process_cleanup.json", result)
+    if live:
+        raise RuntimeError("Private calibration processes survived cleanup: " + str(live))
+    return result
+
+
+def exit_on_termination(signum, frame):
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 def private_launch(root, out, design_data, ids, cohort, attempt):
     if os.environ.get("G1_PRIVATE_SIM") == "1":
         raise RuntimeError("Nested private Gazebo is not permitted")
@@ -292,6 +357,11 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
     with ExitStack() as stack:
         lock = stack.enter_context(open(root / ".runtime_tmp/g1_gazebo.lock", "a+"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous_term = signal.signal(signal.SIGTERM, exit_on_termination)
+        stack.callback(signal.signal, signal.SIGTERM, previous_term)
+        # Execute after the directly owned groups have shut down and before the
+        # private simulator lock is released, including startup error paths.
+        stack.callback(cleanup_private_session, session, uri)
         children = {}
 
         def spawn(name, args):

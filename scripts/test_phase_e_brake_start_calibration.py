@@ -3,6 +3,9 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
+import signal
+import subprocess
 import sys
 import unittest
 
@@ -21,7 +24,7 @@ from brake_start_envelope import (
     speed_bin,
 )
 from brake_start_trials import MODEL, RobotGeometry, kinematics, profile
-from calibrate_brake_and_start import require_no_task
+from calibrate_brake_and_start import cleanup_private_session, require_no_task
 from calibrate_tracking_envelope import primitive_samples, save_json, sha
 from brake_start_surface import export
 from brake_start_source_age import check as check_delayed_sources
@@ -30,6 +33,42 @@ from brake_start_role_support import caps, physical_verdict
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_cleanup_finds_detached_grandchild_and_preserves_neighbor_sessions(self):
+        with TemporaryDirectory() as d:
+            session = Path(d)
+            env = dict(os.environ, ROS_MASTER_URI="http://127.0.0.1:45671",
+                       ROS_LOG_DIR=str(session / "roslog"))
+            # The direct parent exits. Its grandchild holds a new process group,
+            # just as gzserver can outlive roslaunch's directly owned group.
+            launcher = (
+                "import subprocess; "
+                "p=subprocess.Popen(['sleep','30'], start_new_session=True, "
+                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(p.pid)"
+            )
+            child = int(subprocess.check_output([sys.executable, "-c", launcher], env=env))
+            neighbors = [
+                subprocess.Popen(["sleep", "30"], env=dict(env, **changed),
+                                 start_new_session=True)
+                for changed in (dict(ROS_MASTER_URI="http://127.0.0.1:45672"),
+                                dict(ROS_LOG_DIR=str(session / "other")))
+            ]
+            try:
+                result = cleanup_private_session(session, env["ROS_MASTER_URI"])
+                self.assertEqual(result["remaining"], [])
+                self.assertEqual({p["pid"] for p in result["signalled"]}, {child})
+                self.assertEqual(result["signalled"][0]["pgrp"], child)
+                self.assertEqual(result["signalled"][0]["signal"], "SIGINT")
+                self.assertTrue(all(p.poll() is None for p in neighbors))
+                self.assertEqual((session / "process_cleanup.json").is_file(), True)
+            finally:
+                for p in neighbors:
+                    p.terminate()
+                    p.wait(timeout=3)
+                try:
+                    os.kill(child, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
     def test_role_diagnostic_preserves_frozen_values_and_original_common_verdict(self):
         support = {
             "e": {
