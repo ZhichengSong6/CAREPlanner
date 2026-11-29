@@ -24,9 +24,32 @@ from report_round7_online import (
     stop_result,
 )
 from score_start_motion import applied_samples, command_owners
+from audit_round7_contacts import classify_boxes, vertical_extent, world_contact_scope
+from types import SimpleNamespace
 
 
 class ReportTests(unittest.TestCase):
+    def test_armed_empty_contact_monitor_cannot_certify_zero_for_all_bodies(self):
+        latch = dict(nonempty_messages=0, contact_messages=0, armed=True, connected=True, tripped=False)
+        scene = dict(contact_messages=0, nonempty_contact_messages=0)
+        self.assertEqual(classify_boxes([], latch, scene, True), 'no_obstacle_objects')
+        self.assertEqual(classify_boxes(['box'], latch, scene, True), 'missing_contact_stream')
+        self.assertEqual(classify_boxes(['box'], dict(latch, contact_messages=40), dict(scene, contact_messages=20), True), 'instrumented_zero')
+        axes = np.array([[0., 0., 1.], [1., 0., 0.]])
+        np.testing.assert_allclose(vertical_extent(dict(type='cylinder',geometry=SimpleNamespace(radius=.1,length=.6)), axes), [.3,.1])
+
+    def test_world_physics_pairs_keep_fixed_support_and_partial_exposure_separate(self):
+        bounds = dict(start_ros_ns=0, end_ros_ns=2_000_000)
+        raw = dict(window_start_ros_ns=0, window_end_ros_ns=2_000_000,
+                   expected_ticks=3, observed_ticks=3, missing_ticks=0, whole_physics_window_observed=True,
+                   observed_nonempty_frames=1, contacts_groups=[dict(collision1='care_arm::world::flange', collision2='ground_plane::link::floor')])
+        def check(r):
+            return world_contact_scope(r, bounds, {'world'}, {'link1'})
+        self.assertEqual(check(raw)['all_contacts'], 'observed_contact')
+        self.assertEqual(check(raw)['moving_contacts'], 'verified_zero')
+        self.assertEqual(check(dict(raw, missing_ticks=1))['moving_contacts'], 'unresolved')
+        raw['contacts_groups'][0]['collision1'] = 'care_arm::link1::body'
+        self.assertEqual(check(dict(raw, missing_ticks=2))['moving_contacts'], 'observed_contact')
     def test_duplicate_or_development_collections_are_not_formal_tags(self):
         self.assertEqual(parse_tag("c617btclutter1"), ("baseline", "clutter", 1))
         self.assertEqual(parse_tag("c617bmclutter1"), ("baseline", "clutter", 1))

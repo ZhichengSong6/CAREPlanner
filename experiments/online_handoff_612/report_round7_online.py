@@ -269,8 +269,10 @@ def candidates(root, d, dest):
                 failed = read(attempt)
                 guard = failed.get("contact_guard", {})
                 row["note"] = f"No benchmark window. Runner exit={failed.get('runner_rc')}, contact-guard connected={guard.get('connected')}, ready={guard.get('ready')}, armed={guard.get('armed')}, tripped={guard.get('tripped')}."
+            goals = sorted({p.relative_to(parent) for parent in (original, kept, excluded)
+                            for p in parent.glob('baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime/*/run/goal_stop_status.json')})
             copied = {}
-            for name in (Path('baseline/runs') / (tag + '.json'), suffix, Path('supervisor.cleanup.json')):
+            for name in (Path('baseline/runs') / (tag + '.json'), suffix, Path('supervisor.cleanup.json'), *goals):
                 src = next((p / name for p in (original, kept, excluded) if (p / name).is_file()), None)
                 if src is None:
                     continue
@@ -282,6 +284,12 @@ def candidates(root, d, dest):
                     if sha(target) != sha(src):
                         raise ValueError('Changed original excluded launch evidence: ' + tag)
                 copied[str(name)] = sha(target)
+                if name in goals:
+                    detail = read(target).get('startup_error')
+                    if detail:
+                        row['native_prearm_error'] = detail
+                        if 'actuator_evidence=' in detail and 'deadline_exhausted' in detail:
+                            row['note'] += ' Native actuator-readiness deadline exhausted before goal arm.'
             row['excluded_evidence_sha256'] = copied
         if st == "excluded" and ar and w.get("valid"):
             exclusion = dest / "excluded" / (tag + ".json")
@@ -580,6 +588,7 @@ def g3(folder, tag, signature):
 
 
 def compile_window(root, d, dest, chosen, tablefile, speed_model):
+    from audit_round7_contacts import contact_audit
     from audit_round7_execution_floor import audit as audit_exec
 
     item, case, receipt = chosen
@@ -659,6 +668,7 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
     audit = audit_exec(
         stage, case, tag, ar, win, signature, speed_model, dest, s4["table_sha256"]
     )
+    contact_scope = contact_audit(root, case, tag, ar, win, receipt, phys, dest)
     l1 = g3(d / "g3", tag, signature)
     n = hard["physical_frames"]
     s2 = dict(
@@ -680,6 +690,8 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
     )
     raw = guards["raw_joint_limits"]
     contacts = guards["contact_events"]
+    measured_contact = contact_scope['moving_arm_physical_contact_status']
+    contact_pass = measured_contact == 'verified_zero' or contact_scope['configured_obstacle_contact_status'] == 'instrumented_zero'
     jbad = raw["outside_raw"]
     viol = audit["floor_violation_lower"]
     vtop = audit["floor_violation_upper"]
@@ -695,13 +707,24 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         execution_h_violations_lower=viol,
         execution_h_violations_upper=vtop,
         execution_contract_status=audit["status"],
-        contact_evidence=receipt["result"]["contact_guard"].get("tripped") is not None,
+        contact_evidence=contact_pass,
+        contact_scope=contact_scope['configured_obstacle_contact_status'],
+        universal_physical_contact_status=contact_scope['universal_physical_contact_status'],
+        moving_arm_contact_status=measured_contact,
+        world_contact_capture=contact_scope['world_contacts']['coverage'],
+        world_contact_physics_ticks=contact_scope['world_contacts'].get('observed_ticks'),
+        world_contact_expected_ticks=contact_scope['world_contacts'].get('expected_ticks'),
+        world_contact_nonempty_frames=contact_scope['world_contacts'].get('observed_nonempty_frames'),
+        guard_contact_messages=contact_scope['guard_stream_lifetime_messages'],
+        configured_obstacles=contact_scope['task_obstacle_count'],
+        measured_ground_clearance_min_m=contact_scope['measured_ground']['minimum_sample_m'],
+        conditional_ground_clearance_lower_m=contact_scope['measured_ground']['conditional_continuous_lower_m'],
         status="fail"
-        if contacts or guards["contact_guard_tripped"] or jbad or viol
+        if contacts or guards["contact_guard_tripped"] or jbad or viol or measured_contact == 'observed_contact' or contact_scope['configured_obstacle_contact_status'] == 'reported_contact'
         else "pass"
         if raw["samples"]
         and audit["status"] == "pass"
-        and receipt["result"]["contact_guard"].get("tripped") is not None
+        and contact_pass
         else "unresolved",
     )
     gaps = hard["flange_clearance_m"]
@@ -802,6 +825,7 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         timing_source_sha256=sha(timings),
         physical_sha256=hard["measured_evidence_sha256"],
         safety_evidence=dict(
+            contact_audit='contacts/' + tag + '/contact_scope.json',
             h_audit="execution_floor/" + tag + ".json",
             r_audit="reserve/" + tag + ".json",
             per_owner_zero=str(files["starts"].relative_to(d)),
@@ -864,6 +888,16 @@ def summarize(root, d, dest, rows, stage_status):
     flat = [flatten(x) for x in rows]
     idfields = ["stage", "scene", "repeat", "tag", "archive_sha256"]
     table(dest / "windows.csv", flat, idfields)
+    contacts = [dict(stage=v['stage'], scene=v['scene'], tag=v['tag'],
+                     obstacle_count=v['S3']['configured_obstacles'], native_bumper_messages=v['S3']['guard_contact_messages'],
+                     obstacle_contact_scope=v['S3']['contact_scope'], universal_contact_scope=v['S3']['universal_physical_contact_status'],
+                     moving_arm_contact_scope=v['S3']['moving_arm_contact_status'], world_contact_coverage=v['S3']['world_contact_capture'],
+                     world_physics_ticks=v['S3']['world_contact_physics_ticks'], expected_world_physics_ticks=v['S3']['world_contact_expected_ticks'],
+                     world_nonempty_frames=v['S3']['world_contact_nonempty_frames'],
+                     minimum_ground_sample_m=v['S3']['measured_ground_clearance_min_m'],
+                     conditional_continuous_ground_lower_m=v['S3']['conditional_ground_clearance_lower_m'],
+                     receipt='online/' + v['safety_evidence']['contact_audit']) for v in rows]
+    table(dest / 'S3_contacts.csv', contacts, idfields[:4])
     raw_index = []
     for row in rows:
         phase, tag = row['stage'], row['tag']
@@ -1199,6 +1233,7 @@ def markdown(out, result):
     text += [
         "",
         "基线 S4 把冻结 G2 表作用于同一袋中的实测关节角、速度和原生 UNKNOWN 格心。该组控制器实际执行了 F2。S4 只描述硬底线之外进入预留区的采样，不作为安全失败。S5 分别重建决策时地图上的名义制动全扫掠和对应执行所有者截至实测停稳的物理扫掠。命令覆盖缺口、被接替或未能证实停稳的片段保留在逐事件数据。[真实停机](stop_evidence.csv) · [逐轨迹零命令区间](start_owners.csv)",
+        "S3 结合箱体或世界接触流、原始关节限位及 5 mm 执行审核计分。空场的箱体数和箱体传感器分母均为 0，整窗零接触需要世界物理步完整；部分覆盖保留时间缺口。全物体接触、移动连杆涉及的接触、实测几何对地净距和有条件的帧间界分别上报。[逐窗接触证据](S3_contacts.csv)",
         "",
         "L1 按保持、目标未达、无规划运行且无排队和无显式结束的同时段量算。L2 分母为终审失败。零签发或零失败时保留 0/0，单列无机会。M2 的常规保持、执行低速、执行跟踪滞后三部分及缺证时间总和等于实测近静止总时长。M10 保留 requested 标记，以便区分已发请求的阻塞与未挂请求的状态。[规划阻塞明细](M10_blocked.csv) · [M2 历史及同控制器比较](M2_decisions.csv)",
         "",
