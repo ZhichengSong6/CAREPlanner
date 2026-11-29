@@ -28,7 +28,29 @@ class RoundThreeWindowTest(unittest.TestCase):
         moving=round3_switches("speed_margin")
         self.assertEqual(moving,dict(recovered,CARE_SPEED_SCHEDULED_MARGIN="true",CARE_TRACKING_INPUT_TRACE="true"))
         self.assertEqual(round3_switches("stop_recovery"),dict(moving,CARE_STOP_SWEEP_REFINEMENT="true"))
+        self.assertEqual(round3_switches("final_owner_return"),dict(moving,CARE_FINAL_FAILURE_OWNER_RETURN="true"))
         self.assertNotIn("CARE_LOCAL_OBSERVATION_CHAIN",moving)
+
+    def test_owner_return_waits_for_every_cleaned_and_armed_formal_window(self):
+        from run_final_owner_window import completed_f3_windows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def trial(tag, status, valid, cleaned=True):
+                scratch = root / ".runtime_tmp" / tag
+                runs = scratch / "baseline" / "runs"
+                runs.mkdir(parents=True)
+                (runs / (tag + ".json")).write_text(json.dumps({
+                    "status": status, "result": {"benchmark_window": {"valid": valid}}}))
+                if cleaned:
+                    (scratch / "supervisor.cleanup.json").touch()
+
+            trial("c616f3empty1", "COMPLETE", True)
+            trial("c616f3clutter1", "COMPLETE", True, cleaned=False)
+            trial("c616f3empty2", "ERROR_OR_CONTACT_ABORT", False)
+            trial("c616f3rempty2", "COMPLETE", True)
+            trial("c616f3empty3", "COMPLETE", False)
+            self.assertEqual(completed_f3_windows(root), {("empty", "1"), ("empty", "2")})
 
     def test_chain_directed_run_preserves_frozen_configuration(self):
         base = round3_switches("slow_measure")

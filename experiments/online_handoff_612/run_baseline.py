@@ -9,8 +9,8 @@ import sys
 from pathlib import Path
 
 
-ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target")
-SPEED_STAGES = ("speed_margin","stop_recovery","speed_viewpoint_target")
+ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return")
+SPEED_STAGES = ("speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return")
 VIEW_STAGES = ("viewpoint_target","viewpoint","speed_viewpoint_target")
 TRACKING_STAGES = ("tracking_margin","viewpoint_target","viewpoint",*ROUND6_STAGES)
 ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure",
@@ -23,6 +23,7 @@ def round3_switches(stage):
     chain = stage in ("chain_target", "chain")
     directed = stage == "chain_target"
     round6, speed, fix = stage in ROUND6_STAGES, stage in SPEED_STAGES, stage=="stop_recovery"
+    returned_owner = stage=="final_owner_return"
     tracking = stage in TRACKING_STAGES
     viewpoint = stage in VIEW_STAGES
     slow_measure = stage == "slow_measure" or chain or tracking
@@ -51,6 +52,8 @@ def round3_switches(stage):
         switches["CARE_TRACKING_INPUT_TRACE"] = True
     if fix:
         switches["CARE_STOP_SWEEP_REFINEMENT"] = True
+    if returned_owner:
+        switches["CARE_FINAL_FAILURE_OWNER_RETURN"] = True
     if viewpoint:
         switches["CARE_VIEWPOINT_GOAL"] = True
     if chain:
