@@ -715,6 +715,7 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         world_contact_physics_ticks=contact_scope['world_contacts'].get('observed_ticks'),
         world_contact_expected_ticks=contact_scope['world_contacts'].get('expected_ticks'),
         world_contact_nonempty_frames=contact_scope['world_contacts'].get('observed_nonempty_frames'),
+        world_moving_arm_contact_frames=contact_scope['world_contacts'].get('moving_arm_contact_frames'),
         guard_contact_messages=contact_scope['guard_stream_lifetime_messages'],
         configured_obstacles=contact_scope['task_obstacle_count'],
         measured_ground_clearance_min_m=contact_scope['measured_ground']['minimum_sample_m'],
@@ -839,6 +840,18 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
 
 def flatten(x):
     f = {k: x[k] for k in ("stage", "scene", "repeat", "tag", "archive_sha256")}
+    w = x['benchmark_window']
+    ac = x['native_actuator']
+    modes = {int(k): v for k, v in ac.get('mode_counts', {}).items()}
+    later_faults = sorted(int(t) for t in ac.get('fault_stamp_counts', {})
+                          if w['start_ros_ns'] < int(t) <= w['end_ros_ns'])
+    f.update(actuator_task_status_frames=ac.get('samples'),
+             actuator_tracking_frames=modes.get(1, 0) if ac.get('observed') else None,
+             actuator_braking_frames=modes.get(2, 0) if ac.get('observed') else None,
+             actuator_latched_frames=modes.get(3, 0) if ac.get('observed') else None,
+             actuator_observed_post_arm_faults=len(later_faults) if ac.get('observed') else None,
+             actuator_first_post_arm_fault_ns=later_faults[0] if later_faults else None,
+             actuator_first_post_arm_fault_offset_ros_s=(later_faults[0] - w['start_ros_ns']) * 1e-9 if later_faults else None)
     m = dict(scalars(x["metrics"]))
     f.update(m)
     blocked = list(x["portions"]["M10"].values())
@@ -888,12 +901,17 @@ def summarize(root, d, dest, rows, stage_status):
     flat = [flatten(x) for x in rows]
     idfields = ["stage", "scene", "repeat", "tag", "archive_sha256"]
     table(dest / "windows.csv", flat, idfields)
+    actuator_fields = ['actuator_task_status_frames', 'actuator_tracking_frames', 'actuator_braking_frames',
+                       'actuator_latched_frames', 'actuator_observed_post_arm_faults',
+                       'actuator_first_post_arm_fault_ns', 'actuator_first_post_arm_fault_offset_ros_s']
+    table(dest / 'actuator_states.csv', [{k:f[k] for k in idfields[:4]+actuator_fields} for f in flat], idfields[:4]+actuator_fields)
     contacts = [dict(stage=v['stage'], scene=v['scene'], tag=v['tag'],
                      obstacle_count=v['S3']['configured_obstacles'], native_bumper_messages=v['S3']['guard_contact_messages'],
                      obstacle_contact_scope=v['S3']['contact_scope'], universal_contact_scope=v['S3']['universal_physical_contact_status'],
                      moving_arm_contact_scope=v['S3']['moving_arm_contact_status'], world_contact_coverage=v['S3']['world_contact_capture'],
                      world_physics_ticks=v['S3']['world_contact_physics_ticks'], expected_world_physics_ticks=v['S3']['world_contact_expected_ticks'],
                      world_nonempty_frames=v['S3']['world_contact_nonempty_frames'],
+                     world_moving_arm_contact_frames=v['S3']['world_moving_arm_contact_frames'],
                      minimum_ground_sample_m=v['S3']['measured_ground_clearance_min_m'],
                      conditional_continuous_ground_lower_m=v['S3']['conditional_ground_clearance_lower_m'],
                      receipt='online/' + v['safety_evidence']['contact_audit']) for v in rows]
@@ -1170,6 +1188,7 @@ def markdown(out, result):
         ("本组以相同种子重测了清场前的三个窗口。每个有效窗都在清理 G1 遗留 Gazebo 后启动，本轮 M1 和 M2 的主判断使用这组。[原预定组](../online_comparison.md)" if result['cohort'] == 'clean_host' else
          "原预定组保留清场前两次基线和一次 G2 的实测。主机负载对交接和近静止的影响另以同种子的统一负载组对照。[统一负载主比较](clean_host/online_comparison.md)"),
         "清场后的调度器记录了每次启动前存活的 Gazebo/ROS 进程组和主机 1、5、15 分钟负载。[逐窗主机负载](load_context.csv)",
+        "开窗后的控制器故障计入正式结果，逐窗记录 TRACKING、制动、锁停的实测帧数及第一次故障发生在任务开始后的时刻。[控制器状态](actuator_states.csv)",
         "",
         "|配置与场景|实测窗数|60 s 达成|刹车前接上|近静止（墙钟 s）|末端位置误差（cm）|绝对 5 mm 最小净距（mm）|",
         "|---|---:|---:|---:|---:|---:|---:|",
@@ -1235,7 +1254,7 @@ def markdown(out, result):
         "基线 S4 把冻结 G2 表作用于同一袋中的实测关节角、速度和原生 UNKNOWN 格心。该组控制器实际执行了 F2。S4 只描述硬底线之外进入预留区的采样，不作为安全失败。S5 分别重建决策时地图上的名义制动全扫掠和对应执行所有者截至实测停稳的物理扫掠。命令覆盖缺口、被接替或未能证实停稳的片段保留在逐事件数据。[真实停机](stop_evidence.csv) · [逐轨迹零命令区间](start_owners.csv)",
         "S3 结合箱体或世界接触流、原始关节限位及 5 mm 执行审核计分。空场的箱体数和箱体传感器分母均为 0，整窗零接触需要世界物理步完整；部分覆盖保留时间缺口。全物体接触、移动连杆涉及的接触、实测几何对地净距和有条件的帧间界分别上报。[逐窗接触证据](S3_contacts.csv)",
         "",
-        "L1 按保持、目标未达、无规划运行且无排队和无显式结束的同时段量算。L2 分母为终审失败。零签发或零失败时保留 0/0，单列无机会。M2 的常规保持、执行低速、执行跟踪滞后三部分及缺证时间总和等于实测近静止总时长。M10 保留 requested 标记，以便区分已发请求的阻塞与未挂请求的状态。[规划阻塞明细](M10_blocked.csv) · [M2 历史及同控制器比较](M2_decisions.csv)",
+        "L1 统计跟踪器保持、目标未达、无具名终止，且最近 2 秒内没有真正启动 CDF 求解的墙钟时长。第一批 CDF 查询实际发出时重置计时；已有求解在运行或请求已排队均继续计时。L2 分母为终审失败。零签发或零失败时保留 0/0，单列无机会。M2 的保持、执行低速、执行跟踪滞后三部分及缺证时间总和等于实测近静止总时长。M10 保留 requested 标记。[规划阻塞明细](M10_blocked.csv) · [M2 历史及同控制器比较](M2_decisions.csv)",
         "",
         f"本轮统一裕量表 SHA256 为 `{result['frozen_G1_sha256']}`。G1 原有独立验收 K1 为 `{result['G1_K1_pass']}`。结果用相同表进行测量，独立验收状态随表保存。",
     ]

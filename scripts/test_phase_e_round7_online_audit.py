@@ -42,12 +42,14 @@ class ReportTests(unittest.TestCase):
         bounds = dict(start_ros_ns=0, end_ros_ns=2_000_000)
         raw = dict(window_start_ros_ns=0, window_end_ros_ns=2_000_000,
                    expected_ticks=3, observed_ticks=3, missing_ticks=0, whole_physics_window_observed=True,
+                   whole_window_source_verified=True, cross_checks_pass=True,
                    observed_nonempty_frames=1, contacts_groups=[dict(collision1='care_arm::world::flange', collision2='ground_plane::link::floor')])
         def check(r):
             return world_contact_scope(r, bounds, {'world'}, {'link1'})
         self.assertEqual(check(raw)['all_contacts'], 'observed_contact')
         self.assertEqual(check(raw)['moving_contacts'], 'verified_zero')
         self.assertEqual(check(dict(raw, missing_ticks=1))['moving_contacts'], 'unresolved')
+        self.assertEqual(check(dict(raw, cross_checks_pass=False))['moving_contacts'], 'unresolved')
         raw['contacts_groups'][0]['collision1'] = 'care_arm::link1::body'
         self.assertEqual(check(dict(raw, missing_ticks=2))['moving_contacts'], 'observed_contact')
     def test_duplicate_or_development_collections_are_not_formal_tags(self):

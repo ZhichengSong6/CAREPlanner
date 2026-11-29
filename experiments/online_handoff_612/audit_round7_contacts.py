@@ -11,6 +11,8 @@ from brake_start_trials import kinematics
 from calibrate_tracking_envelope import save_json, sha
 from compute_fixed_mount_mask import RobotGeometry
 
+METHOD_SHA256 = sha(Path(__file__))
+
 
 def vertical_extent(primitive, rotation_z):
     g = primitive['geometry']
@@ -69,7 +71,8 @@ def world_contact_scope(payload, bounds, fixed, moving):
     if (payload['window_start_ros_ns'] != bounds['start_ros_ns'] or
         payload['window_end_ros_ns'] != bounds['end_ros_ns']):
         raise ValueError('World contact window and physical scorer interval differ')
-    full = (payload.get('whole_physics_window_observed') is True and payload['expected_ticks'] > 0
+    full = (payload.get('whole_window_source_verified') is True and payload.get('cross_checks_pass') is True
+            and payload.get('whole_physics_window_observed') is True and payload['expected_ticks'] > 0
             and payload['observed_ticks'] == payload['expected_ticks'] and payload['missing_ticks'] == 0)
     def role(name):
         parts = name.split('::')
@@ -86,12 +89,18 @@ def world_contact_scope(payload, bounds, fixed, moving):
         raise ValueError('Nonempty world pair list without nonempty contact frames')
     moving_hit = any('moving' in p['roles'] for p in classified)
     ambiguous = (count > 0 and not classified) or any('unassigned_arm' in p['roles'] for p in classified)
-    return dict(coverage='all_physics_ticks' if full else 'partial',
-                all_contacts='observed_contact' if count else 'verified_zero' if full else 'unresolved',
-                moving_contacts='observed_contact' if moving_hit else 'verified_zero' if full and not ambiguous else 'unresolved',
+    native_moving = payload.get('moving_robot_contact_frames')
+    if native_moving is not None and not ambiguous and bool(native_moving) != moving_hit:
+        raise ValueError('Native pair label and physical URDF link identity disagree')
+    valid = payload.get('cross_checks_pass') is True
+    return dict(coverage='all_physics_ticks' if full else 'partial' if payload['observed_ticks'] else 'no_world_frames',
+                all_contacts='observed_contact' if valid and count else 'verified_zero' if full else 'unresolved',
+                moving_contacts='observed_contact' if valid and moving_hit else 'verified_zero' if full and not ambiguous else 'unresolved',
                 expected_ticks=payload['expected_ticks'], observed_ticks=payload['observed_ticks'],
                 missing_ticks=payload['missing_ticks'], max_internal_gap_ns=payload.get('max_internal_gap_ns'),
-                observed_nonempty_frames=count, pairs=classified)
+                observed_nonempty_frames=count, moving_arm_contact_frames=native_moving,
+                observed_categories=payload.get('observed_contact_frames_by_category', {}),
+                clock_and_source_checks_pass=valid, pairs=classified)
 
 
 def contact_audit(root, case, tag, ar, bounds, receipt, physical, dest):
@@ -99,12 +108,12 @@ def contact_audit(root, case, tag, ar, bounds, receipt, physical, dest):
     folder.mkdir(parents=True, exist_ok=True)
     result_file = folder / 'contact_scope.json'
     signature = receipt['result']['archive_sha256']
-    method = sha(Path(__file__))
+    method = METHOD_SHA256
     world_record = dest.parent / 'startup/world_contacts' / tag / 'window.json'
     world_sha = sha(world_record) if world_record.is_file() else None
     if result_file.exists():
         previous = json.loads(result_file.read_bytes())
-        if (previous.get('method_sha256') == method and previous.get('archive_sha256') == signature
+        if (previous.get('schema') == 'care_round7_contacts_v3' and previous.get('method_sha256') == method and previous.get('archive_sha256') == signature
             and previous.get('world_contact_receipt_sha256') == world_sha):
             return previous
     traces = Path('baseline/fixed/runtime/outputs/cdf_model_ab')
@@ -151,8 +160,11 @@ def contact_audit(root, case, tag, ar, bounds, receipt, physical, dest):
     ground = ground_clearance(urdf, physical)
     moving = set(ground['by_link'])
     fixed = RobotGeometry(urdf).fixed_links
-    native = world_contact_scope(json.loads(world_record.read_bytes()) if world_sha else {}, bounds, fixed, moving)
-    result = dict(tag=tag, method_sha256=method, archive_sha256=signature,
+    replay = json.loads(world_record.read_bytes()) if world_sha else {}
+    if replay and (replay.get('urdf_sha256') != ground['physical_model_sha256'] or replay.get('tag') != tag):
+        raise ValueError('World recorder and physical geometry identities differ: ' + tag)
+    native = world_contact_scope(replay, bounds, fixed, moving)
+    result = dict(schema='care_round7_contacts_v3', tag=tag, method_sha256=method, archive_sha256=signature,
                   physically_measured_sha256=sha(physical), world_sha256=sha(world),
                   scene_trace_sha256=sha(scene_file), guard_state_sha256=sha(guard_file),
                   guard_trace_sha256=sha(guard_trace), task_obstacle_count=len(obstacles),
