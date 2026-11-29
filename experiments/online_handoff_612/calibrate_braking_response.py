@@ -210,10 +210,11 @@ def source(root, stage, out, tag):
                 array_offset=off,
                 max_by_link_m=dict(zip(links, hi.max(axis=0).tolist())),
                 lower_at_global_max_m={
-                    l: float(lo[np.argmax(hi[:, i]), i]) for i, l in enumerate(links)
+                    link: float(lo[np.argmax(hi[:, i]), i])
+                    for i, link in enumerate(links)
                 },
                 witness_by_link_ros_ns={
-                    l: int(tm[np.argmax(hi[:, i])]) for i, l in enumerate(links)
+                    link: int(tm[np.argmax(hi[:, i])]) for i, link in enumerate(links)
                 },
                 native_q=joint[:7].tolist(),
                 native_dq=joint[7:].tolist(),
@@ -404,11 +405,35 @@ def validate(root, stage, tag):
         w["acceleration_rad_s2"], a["model_acceleration_rad_s2"], rtol=0, atol=1e-12
     ):
         raise ValueError("Changed braking assumptions")
-    e1 = read(root / STUDY / "612_round5/e1/tracking_envelope.json")
-    lim = np.array([a["links"][s]["reserve_m"] for s in w["links"]])
-    # Match the online fallback of at least the legacy whole-speed tracking margin.
+    run_case = root / STUDY / "612_round6" / stage / "window_inputs" / tag
+    actual = read(run_case / "baseline/runs" / (tag + ".json"))["actual_environment"]
+    if actual.get("CARE_STOP_SWEEP_REFINEMENT") != "true":
+        raise ValueError("F3 response reserve not active")
+    stamp = sha(artfile)
+    deployed = run_case / "baseline/fixed/runtime/braking_response.json"
+    live = Path(actual["CARE_BRAKING_RESPONSE_FILE"])
+    verified = (
+        read(run_case / "deployment.json")
+        .get("handoff_612_changes", {})
+        .get("braking_response.json")
+        == stamp
+    )
+    if not verified and not any(
+        p.is_file() and sha(p) == stamp for p in (deployed, live)
+    ):
+        raise ValueError("Unverified executed F3 response model")
+    speed_art = root / STUDY / "612_round6/f2/tracking_speed_envelope.json"
+    fixed = read(speed_art)
+    if (
+        sha(speed_art)
+        != read(root / STUDY / "612_round6/f2/frozen_receipt.json")["sha256"]
+    ):
+        raise ValueError("Changed F2 fallback model")
+    lim = np.array([a["links"][link]["reserve_m"] for link in w["links"]])
+    # The native reserve component outside its domain is the larger of each link's
+    # fitted response reserve and its whole-speed fallback in the F2 artifact.
     backup = np.maximum(
-        lim, np.array([e1["links"][s]["tracking_inflation_m"] for s in w["links"]])
+        lim, np.array([fixed["links"][link]["fallback_m"] for link in w["links"]])
     )
     with np.load(raw / "frames" / (tag + ".npz")) as f:
         high = f["upper_m"]
@@ -427,7 +452,7 @@ def validate(root, stage, tag):
         s = slice(e["array_offset"], e["array_offset"] + e["physical_samples"])
         over = high[s] - applied
         confirm = low[s] - applied
-        k, l = np.unravel_index(np.argmax(over), over.shape)
+        k, link_index = np.unravel_index(np.argmax(over), over.shape)
         rr.append(
             dict(
                 token_ns=e["tracker_token_ns"],
@@ -443,9 +468,9 @@ def validate(root, stage, tag):
                     (speed_error[s] > a["max_ee_speed_error_mps"] + 1e-12).sum()
                 ),
                 max_ee_speed_error_mps=float(speed_error[s].max()),
-                worst_signed_residual_m=float(over[k, l]),
+                worst_signed_residual_m=float(over[k, link_index]),
                 witness_ros_ns=int(ts[s][k]),
-                witness_link=w["links"][l],
+                witness_link=w["links"][link_index],
             )
         )
     result = dict(
@@ -457,6 +482,13 @@ def validate(root, stage, tag):
         events=rr,
         supported_stops=sum(s["in_training_speed_reaction_bounds"] for s in rr),
         all_stops=len(rr),
+        unsupported_stops=sum(not v["in_training_speed_reaction_bounds"] for v in rr),
+        source_f2_fallback_sha256=sha(speed_art),
+        supported_ee_speed_error_exceedance_frames=sum(
+            v["ee_speed_error_exceedance_frames"]
+            for v in rr
+            if v["in_training_speed_reaction_bounds"]
+        ),
         ee_speed_error_exceedance_frames=sum(
             s["ee_speed_error_exceedance_frames"] for s in rr
         ),
