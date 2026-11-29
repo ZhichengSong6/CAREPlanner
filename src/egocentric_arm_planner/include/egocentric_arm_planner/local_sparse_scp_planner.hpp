@@ -92,6 +92,7 @@ private:
   };
   struct FrontierObjective {
     ObservationWaitTask observation_wait;
+    MonitorStartRefusal::Retry monitor_retry;
     bool active = false;
     double frontier_weight_scale = 0.0;
     double qvis_weight_scale = 1.0;
@@ -338,7 +339,7 @@ private:
       unsigned long long expected_plan_sequence = 0,
       unsigned long long expected_mode_epoch = 0,
       const RepairNoProgress::Ticket* expected_repair_ticket = nullptr);
-  void publishCandidateTrajectory(
+  bool publishCandidateTrajectory(
       const Eigen::MatrixXd& q,
       const Eigen::MatrixXd& u,
       const std::string& frame_id,
@@ -364,7 +365,7 @@ private:
       const Eigen::VectorXd* normal_initial_velocity = nullptr) const;
   bool buildNormalMotionSeed(const Eigen::VectorXd& q_current,
       const Eigen::VectorXd& v_current, const Eigen::MatrixXd& q_ref,
-      Eigen::MatrixXd& q, Eigen::MatrixXd& u) const;
+      Eigen::MatrixXd& q, Eigen::MatrixXd& u, double extra_cap=std::numeric_limits<double>::infinity()) const;
   std::string repairWarmStartKeyLocked() const;
   bool takeRepairWarmStartLocked(const Eigen::VectorXd& q_current,
       const Eigen::VectorXd& v_current, Eigen::MatrixXd& q,
@@ -697,6 +698,8 @@ private:
   void offerObservationWaitTaskLocked(const FinalFailureRecovery::Failure& failure,
                                       const FinalFailureRecovery::Fields& fields);
   bool unified_monitor_enabled_ = false;
+  bool monitor_duplicate_replan_=false;
+  void waitMonitorEvidenceLocked(const std::string& reason);
   MonitorStartRefusal monitor_start_refusal_;
   ros::Subscriber monitor_start_refusal_sub_;
   void monitorRefusalReceipt(const std_msgs::StringConstPtr& msg,bool execution_feedback);

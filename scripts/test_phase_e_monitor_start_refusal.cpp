@@ -4,7 +4,43 @@
 
 using Ledger=egocentric_arm_planner::MonitorStartRefusal;
 
+static void boundedSolve() {
+  Ledger l;
+  Ledger::Q q{{-.011686,.012408,.216248,.005668,-.0000046,.0000178,.0000014}};
+  Ledger::Receipt r;r.start=q;r.hint=q;r.map=42408000000;r.has_point=true;
+  r.cell="21,20,11";r.blocker="unknown";r.point={{.05,0.,.55}};
+  const uint64_t raw=42264000000, audit=42292000000;
+  std::vector<double> refused{0.,.125,0.}, slower{0.,.0625,0.}, slowest{0.,.03125,0.};
+  assert(l.offer(raw,1,3,q,refused));
+  assert(l.candidateDenied(1,raw,audit,"refused",r).raw==raw);
+  assert(!l.offer(42452000000,1,3,q,refused));
+  assert(l.beginSlower(1,3,"actual_token",q,.125,.25));
+  assert(l.retry().level==1 && l.retry().raw==raw && l.retry().audit==audit);
+  assert(l.retry().cap==.0625 && !l.paused && l.relevant(1,3,"actual_token",q));
+  assert(l.offer(42460000000,1,3,q,slower,1));
+  assert(!l.relevant(1,3,"retired_token",q));
+  assert(!l.candidateDenied(1,raw,audit,"late_duplicate",r).raw);
+  assert(l.candidateDenied(1,42460000000,42461000000,"slow",r).raw);
+  assert(l.retry().level==2 && l.retry().cap==.03125 && !l.paused);
+  assert(l.offer(42470000000,1,3,q,slowest,2));
+  assert(l.candidateDenied(1,42470000000,42471000000,"slowest",r).raw);
+  assert(l.paused && l.retry().cap==0. && l.pending_reason=="monitor_refused_wait_new_evidence");
+  l.started();assert(l.paused);
+  assert(!l.measuredChanged(q) && !l.observed({{.05,.05,.55}},r.map+1));
+  assert(!l.observed(r.point,r.map) && l.paused);
+  assert(l.observed(r.point,r.map+1) && !l.paused && !l.retry().raw);
+
+  assert(l.offer(51,1,3,q,refused));
+  assert(l.candidateDenied(1,51,52,"near_zero",r).raw);
+  assert(!l.offer(53,1,3,q,refused) && !l.beginSlower(1,3,"actual_token",q,.005,.25));
+  assert(l.paused && l.pending_reason=="monitor_refused_wait_new_evidence");
+  l.changedOwner(3,"actual_token");assert(l.paused);
+  auto moved=q;moved[1]+=.002;
+  assert(l.measuredChanged(moved) && !l.paused);
+}
+
 int main() {
+  boundedSolve();
   Ledger s;Ledger::Q q{},far{};
   const std::vector<double> a{0.,.1,.26},b{0.,.1,.29},c{0.,.1,.36};
   Ledger::Receipt r;r.start=q;r.hint=q;r.map=70;r.measured=90;r.has_point=true;

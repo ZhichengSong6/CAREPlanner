@@ -858,6 +858,8 @@ bool LocalSparseSCPPlanner::loadConfig() {
   final_failure_observation_overlap_=final_failure_recovery_enabled_ && overlap && std::string(overlap)=="true";
   const char* unified=std::getenv("CARE_UNIFIED_MARGIN");
   unified_monitor_enabled_=unified && std::string(unified)=="true";
+  const auto duplicate_retry=std::getenv("CARE_MONITOR_DUPLICATE_REPLAN");
+  monitor_duplicate_replan_=unified_monitor_enabled_ && duplicate_retry && std::string(duplicate_retry)=="true";
   if (liveness_diagnostics_enabled_) {
     safe_frontier_recovery_.budget_observer = [this](const char* result, int before,
                                                      int old_segments, bool previous_final) {
@@ -5349,6 +5351,7 @@ void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
   if(unified_monitor_enabled_) {
     monitor_start_refusal_.bind(finalFailureGoalLocked());
+    if(monitor_duplicate_replan_)monitor_start_refusal_.changedOwner(mode_epoch_,latest_observation_token_);
     if(monitor_start_refusal_.paused) {
       plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
       recordPlanBlockLocked(plan_request_reason_.c_str());return;
@@ -5563,6 +5566,14 @@ bool LocalSparseSCPPlanner::startPlan() {
     if (previous_command.size() != dof_)
       previous_command = Eigen::VectorXd::Zero(dof_);
     frontier = latest_frontier_;
+    if(monitor_duplicate_replan_ && !probe_mode_ && !observation_chain_.active()) {
+      Eigen::VectorXd actual;MonitorStartRefusal::Q state{};
+      if(extractMeasuredQ(joint_state,actual) && actual.size()==7) {
+        std::copy_n(actual.data(),7,state.begin());
+        if(monitor_start_refusal_.relevant(finalFailureGoalLocked(),mode_epoch_,latest_observation_token_,state) &&
+           monitor_start_refusal_.retry().cap>0.)frontier.monitor_retry=monitor_start_refusal_.retry();
+      }
+    }
     Eigen::VectorXd guidance_measured;
     if (rolling_visibility_guidance_enabled_ && extractMeasuredQ(joint_state, guidance_measured) &&
         latest_visibility_guidance_.compatible(latest_observation_token_, latest_observation_region_,
@@ -6031,6 +6042,25 @@ bool LocalSparseSCPPlanner::startPlan() {
     }
   }
 
+  if(frontier.monitor_retry.raw) {
+    // Alter the real CDF linearization and velocity inequalities. The task and R1 goal stay fixed.
+    const double cap=frontier.monitor_retry.cap;
+    const Eigen::MatrixXd original_seed=q_init;
+    if(previous_command.lpNorm<Eigen::Infinity>()>cap ||
+       !buildNormalMotionSeed(q_current,previous_command,original_seed,q_init,u_init,cap) ||
+       (q_init.colwise()-q_current).cwiseAbs().maxCoeff()<=1e-3) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if(start_mode_epoch==mode_epoch_ && monitor_start_refusal_.retry().raw==frontier.monitor_retry.raw &&
+         monitor_start_refusal_.retry().level==frontier.monitor_retry.level)waitMonitorEvidenceLocked("capped_seed_has_no_motion");
+      return false;
+    }
+    initialization_mode="monitor_refused_lower_speed";
+    ROS_INFO_STREAM("[MONITOR_ALTERNATE] action=formed plan="<<plan_sequence_
+      <<" source_raw="<<frontier.monitor_retry.raw<<" source_audit="<<frontier.monitor_retry.audit
+      <<" target_token="<<frontier.monitor_retry.token<<" cell="<<frontier.monitor_retry.cell
+      <<" level="<<frontier.monitor_retry.level<<" cap_rad_s="<<cap
+      <<" query_span_rad="<<(q_init.colwise()-q_current).cwiseAbs().maxCoeff());
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (start_viewpoint_id && start_viewpoint_id!=viewpoint_.id) return false;
@@ -6044,7 +6074,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       return false;
     }
     int warm_iterations = 0;
-    if (!frontier.observation_wait.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
+    if (!frontier.observation_wait.raw && !frontier.monitor_retry.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
         takeRepairWarmStartLocked(q_current, previous_command, q_init, u_init, warm_iterations)) {
       initialization_mode = "repair_progress_shape_rebuilt";
       ROS_INFO_STREAM("[REPAIR_WARM_START] plan_seq=" << plan_sequence_
@@ -6110,6 +6140,15 @@ bool LocalSparseSCPPlanner::startPlan() {
   return true;
 }
 
+void LocalSparseSCPPlanner::waitMonitorEvidenceLocked(const std::string& reason) {
+  monitor_start_refusal_.waitForEvidence();
+  plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+  last_plan_finish_time_=ros::Time::now();plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
+  recordPlanBlockLocked(plan_request_reason_.c_str());
+  ROS_INFO_STREAM("[MONITOR_ALTERNATE] action=wait_new_evidence reason="<<reason
+    <<" source_raw="<<monitor_start_refusal_.retry().raw<<" level="<<monitor_start_refusal_.retry().level);
+}
+
 void LocalSparseSCPPlanner::finishObservationWaitFailureLocked(const std::string& reason) {
   plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
   last_plan_finish_time_=ros::Time::now();
@@ -6144,7 +6183,11 @@ void LocalSparseSCPPlanner::abortPlan(const std::string& reason) {
     const bool refresh_only = plan_candidate_replacement_refresh_only_;
     plan_candidate_replacement_refresh_only_ = false;
     if (!refresh_only) ++solve_failure_count_;
-    if (observation_wait_plan_ && observation_wait_plan_==plan_sequence_) {
+    if(monitor_duplicate_replan_ && plan_frontier_.monitor_retry.raw &&
+       monitor_start_refusal_.retry().raw==plan_frontier_.monitor_retry.raw &&
+       monitor_start_refusal_.retry().level==plan_frontier_.monitor_retry.level) {
+      waitMonitorEvidenceLocked(reason);
+    } else if (observation_wait_plan_ && observation_wait_plan_==plan_sequence_) {
       finishObservationWaitFailureLocked(reason);
     } else if (!refresh_only && repair_mode_ && plan_repair_mode_ && plan_mode_epoch_ == mode_epoch_ &&
         repair_no_progress_.targetCurrent(plan_repair_ticket_)) {
@@ -6622,7 +6665,12 @@ void LocalSparseSCPPlanner::workerLoop() {
             <<" clearance_q_proxy="<<result.recovery_start_clearance
             <<" failed_directions="<<frontier.failed_directions.size());
       }
-      if (!result.solved && frontier.observation_wait.raw &&
+      if (!result.solved && frontier.monitor_retry.raw && monitor_start_refusal_.retry().raw==frontier.monitor_retry.raw &&
+          monitor_start_refusal_.retry().level==frontier.monitor_retry.level &&
+          result.status!="known_ground_start_clearance_hold" && !result.fixed_start_unknown_blocked) {
+        ++solve_failure_count_;result.repair_feedback="monitor_refused_wait_new_evidence";
+        waitMonitorEvidenceLocked(result.status);
+      } else if (!result.solved && frontier.observation_wait.raw &&
           result.status!="known_ground_start_clearance_hold" && !result.fixed_start_unknown_blocked) {
         ++solve_failure_count_;
         result.repair_feedback="observation_wait_task_return_to_owner";
@@ -7237,6 +7285,7 @@ void LocalSparseSCPPlanner::workerLoop() {
 
     if (publish_candidate) {
       bool mode_stale = false;
+      bool candidate_sent = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         mode_stale =
@@ -7255,7 +7304,7 @@ void LocalSparseSCPPlanner::workerLoop() {
         } else {
           // Publish under the same identity lock as the check: a callback
           // cannot replace the target in between validation and publication.
-          publishCandidateTrajectory(
+          candidate_sent = publishCandidateTrajectory(
               result.q, result.u, current_frame_id_, solve_observation_token, *batch, q_bar, u_bar,
               result.normal_blocking_unknown_points,
               geometric_restore_applied ? result.geometric_restore_guard_points : result.primitive_margin_recovery_points,
@@ -7273,6 +7322,10 @@ void LocalSparseSCPPlanner::workerLoop() {
         continue;
       }
 
+      if (monitor_duplicate_replan_ && !candidate_sent) {
+        publishSummary("candidate_withheld", &result, total_ms);
+        continue;
+      }
       publishSummary(geometric_restore_applied ? (result.fixed_start_recovery_points.empty() ?
           "geometric_restore_candidate_published" : "fixed_start_recovery_candidate_published") :
           "candidate_published", &result, total_ms);
@@ -8527,8 +8580,8 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       addQuadraticTarget(
           ui, u_tracking_weight_,
           u_reference_tracking_enabled_ ? u_ref(j, k) : 0.0);
-      const double speed_limit = std::min(velocity_limits_[j],
-          probe_mode ? probe_velocity_cap_ : velocity_limits_[j]);
+      const double speed_limit = std::min(velocity_limits_[j],probe_mode ? probe_velocity_cap_ :
+          frontier.monitor_retry.cap>0. ? frontier.monitor_retry.cap : velocity_limits_[j]);
       x_l[ui] = -speed_limit;
       x_u[ui] = speed_limit;
       // u_k is the END velocity of the kth constant-acceleration interval
@@ -9448,7 +9501,7 @@ bool LocalSparseSCPPlanner::takeRepairWarmStartLocked(
 
 bool LocalSparseSCPPlanner::buildNormalMotionSeed(
     const Eigen::VectorXd& q_current, const Eigen::VectorXd& v_current,
-    const Eigen::MatrixXd& q_ref, Eigen::MatrixXd& q, Eigen::MatrixXd& u) const {
+    const Eigen::MatrixXd& q_ref, Eigen::MatrixXd& q, Eigen::MatrixXd& u,double extra_cap) const {
   if (q_current.size()!=dof_ || v_current.size()!=dof_ ||
       q_ref.rows()!=dof_ || q_ref.cols()!=num_intervals_+1 ||
       !finiteVector(q_current) || !finiteVector(v_current) || !finiteMatrix(q_ref)) return false;
@@ -9459,7 +9512,7 @@ bool LocalSparseSCPPlanner::buildNormalMotionSeed(
     Eigen::VectorXd next(dof_);
     for (int j=0;j<dof_;++j) {
       const double brake_cap=acceleration_limits_[j]*dt_*(num_intervals_-1-k);
-      const double cap=std::min(velocity_limits_[j],brake_cap);
+      const double cap=std::min({velocity_limits_[j],brake_cap,extra_cap});
       const double desired=clampValue((q_ref(j,k+1)-q(j,k))/dt_,-cap,cap);
       next[j]=clampValue(desired,velocity[j]-acceleration_limits_[j]*dt_,
                                 velocity[j]+acceleration_limits_[j]*dt_);
@@ -9740,7 +9793,7 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
   return stamp;
 }
 
-void LocalSparseSCPPlanner::publishCandidateTrajectory(
+bool LocalSparseSCPPlanner::publishCandidateTrajectory(
     const Eigen::MatrixXd& q,
     const Eigen::MatrixXd& u,
     const std::string& frame_id,
@@ -9754,17 +9807,17 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   if (plan_frontier_.observation_wait.raw && !observationWaitCurrentLocked(plan_frontier_.observation_wait)) {
     ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=discard_stale_candidate source_raw="
         <<plan_frontier_.observation_wait.raw<<" plan="<<plan_sequence_);
-    return;
+    return false;
   }
   if (observation_chain_.phase==LocalObservationChain::Phase::Planning &&
       observation_chain_.plan==plan_sequence_ &&
       (!plan_repair_mode_ || plan_probe_mode_ || !plan_repair_observation_phase_ ||
        plan_observation_token_!=observation_token || observation_token!=observation_chain_.key.token ||
        !chainContextLocked(observation_chain_.key))) {
-    finishChainLocked("raw_context_changed",true);return;
+    finishChainLocked("raw_context_changed",true);return false;
   }
   if (repair_prefix_binding_enabled_ && plan_repair_mode_ && !plan_probe_mode_ &&
-      !prefixSelectionCurrentLocked(plan_prefix_selection_))return;
+      !prefixSelectionCurrentLocked(plan_prefix_selection_))return false;
   const auto* normal_initial_velocity =
       repair_executable_view_enabled_ && !plan_probe_mode_ && (geometric_restore_points.empty() || margin_recovery) ? &plan_previous_command_ : nullptr;
   const auto msg = makeTrajectoryMessage(q, u, frame_id, ros::Time::now(), normal_initial_velocity);
@@ -9780,14 +9833,39 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
       shape.insert(shape.end(),p.velocities.begin(),p.velocities.end());
       shape.insert(shape.end(),p.accelerations.begin(),p.accelerations.end());
     }
-    if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape)) {
+    const auto& trial=plan_frontier_.monitor_retry;
+    const double prefix=repair_prefix_binding_enabled_ && plan_repair_mode_ && plan_prefix_selection_.prefix_s>0. ?
+        plan_prefix_selection_.prefix_s:.25;
+    double peak=0.,span=0.;
+    if(monitor_duplicate_replan_) for(const auto& p:msg.points) {
+      if(p.time_from_start.toSec()>prefix+1.e-9)break;
+      for (double v:p.velocities)peak=std::max(peak,std::abs(v));
+      for (size_t j=0;j<p.positions.size();++j)span=std::max(span,std::abs(p.positions[j]-msg.points.front().positions[j]));
+    }
+    if(trial.raw && (!monitor_start_refusal_.relevant(finalFailureGoalLocked(),mode_epoch_,latest_observation_token_,measured) ||
+        monitor_start_refusal_.retry().raw!=trial.raw || monitor_start_refusal_.retry().level!=trial.level ||
+        monitor_start_refusal_.paused)) {
+      ROS_INFO_STREAM("[MONITOR_ALTERNATE] action=obsolete plan="<<plan_sequence_<<" source_raw="<<trial.raw);return false;
+    }
+    if(trial.raw && (span<=1e-3 || peak>trial.cap+1e-4)) {
+      waitMonitorEvidenceLocked(span<=1e-3?"capped_prefix_has_no_motion":"capped_prefix_speed");return false;
+    }
+    if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape,trial.level)) {
+      if(monitor_duplicate_replan_ && !plan_probe_mode_ && !observation_chain_.active() &&
+         monitor_start_refusal_.beginSlower(finalFailureGoalLocked(),mode_epoch_,latest_observation_token_,measured,peak,prefix)) {
+        const auto& next=monitor_start_refusal_.retry();
+        requestPlanLocked("monitor_refused_lower_speed");
+        ROS_INFO_STREAM("[MONITOR_ALTERNATE] action=queued plan="<<plan_sequence_<<" source_raw="<<next.raw
+          <<" source_audit="<<next.audit<<" goal="<<next.goal<<" epoch="<<next.epoch<<" target_token="<<next.token
+          <<" cell="<<next.cell<<" prefix_s="<<prefix<<" prior_peak_rad_s="<<peak<<" next_cap_rad_s="<<next.cap);
+      }
       if(monitor_start_refusal_.paused) {
         plan_requested_=false;plan_request_reason_=monitor_start_refusal_.pending_reason;
         recordPlanBlockLocked(plan_request_reason_.c_str());
       }
       ROS_INFO_STREAM("[MONITOR_REFUSAL] action=raw_not_resubmitted raw_candidate_stamp_ns="<<msg.header.stamp.toNSec()
         <<" plan="<<plan_sequence_<<" reason="<<monitor_start_refusal_.pending_reason);
-      return;
+      return false;
     }
   }
   if((!plan_repair_mode_ || repair_goal_stopping_enabled_) && !plan_probe_mode_ &&
@@ -9818,7 +9896,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   if (plan_repair_mode_ && !plan_probe_mode_ && !plan_frontier_.observation_wait.raw &&
       !final_vbc_no_progress_.remember(msg.header.stamp.toNSec(), mode_epoch_, plan_sequence_)) {
     ROS_ERROR("[LocalSparseSCPPlanner] duplicate/zero candidate identity; not published");
-    return;
+    return false;
   }
   if (plan_repair_mode_ && !plan_probe_mode_ && !plan_frontier_.observation_wait.raw) {
     const auto context=vbcFailureContextLocked();
@@ -9977,6 +10055,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
     }
     planned_candidate_pub_.publish(planned);
   }
+  return true;
 }
 
 

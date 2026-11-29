@@ -31,7 +31,16 @@ class MonitorStartRefusal {
     Q start{};
     std::vector<double> shape;
     std::string signed_shape;
+    unsigned retry_level=0;
+    Id retry_source=0;
     bool finished=false;
+  };
+  struct Retry {
+    Id raw=0,audit=0,goal=0,epoch=0;
+    std::string token,cell;
+    Q start{};
+    unsigned level=0;
+    double initial_peak=0.,cap=0.,prefix=0.;
   };
   struct Action {
     const char* state="ignored";
@@ -51,13 +60,19 @@ class MonitorStartRefusal {
     if(goal==goal_)return;
     *this=MonitorStartRefusal();goal_=goal;
   }
-  bool offer(Id raw,Id goal,Id epoch,const Q& start,const std::vector<double>& shape) {
+  bool offer(Id raw,Id goal,Id epoch,const Q& start,const std::vector<double>& shape,unsigned trial=0) {
     bind(goal);
     if(!raw || shape.empty() || candidates_.count(raw))return false;
-    for(const auto& f:denied_) {
+    duplicate_raw_=duplicate_audit_=0;duplicate_cell_.clear();
+    for(auto i=denied_.rbegin();i!=denied_.rend();++i) {
+      const auto& f=*i;
       if(sameStart(start,f.start) && shape.size()==f.shape.size() &&
           std::equal(shape.begin(),shape.end(),f.shape.begin(),[](double a,double b){return std::abs(a-b)<=1e-9;})) {
-        paused=true;pending_reason="rejected_candidate_duplicate";return false;
+        if(!paused || pending_reason!="start_refused_hold") {
+          paused=true;pending_reason="rejected_candidate_duplicate";
+          if(f.receipt.has_point) {duplicate_raw_=f.raw;duplicate_audit_=f.audit;duplicate_cell_=f.receipt.cell;}
+        }
+        return false;
       }
     }
     if(candidates_.size()>=256) {
@@ -65,14 +80,20 @@ class MonitorStartRefusal {
       if(e.execution)executions_.erase(e.execution);
       candidates_.erase(candidates_.begin());
     }
-    Candidate c;c.raw=raw;c.goal=goal;c.epoch=epoch;c.start=start;c.shape=shape;
+    Candidate c;c.raw=raw;c.goal=goal;c.epoch=epoch;c.start=start;c.shape=shape;c.retry_level=trial;
+    if(trial)c.retry_source=retry_.raw;
     candidates_.emplace(raw,std::move(c));return true;
   }
   Action candidateDenied(Id goal,Id raw,Id audit,const std::string& signature,const Receipt& r) {
     auto i=candidates_.find(raw);
     if(!audit || i==candidates_.end() || i->second.goal!=goal || i->second.finished || i->second.execution)return {};
     auto& c=i->second;c.audit=audit;c.signed_shape=signature;c.finished=true;
-    remember(c,r);pending_reason="monitor_infeasible";
+    remember(c,r);
+    if(c.retry_level && c.retry_source==retry_.raw && c.epoch==retry_.epoch && c.retry_level==retry_.level) {
+      advance();
+      return {paused ? "monitor_refused_wait_new_evidence" : "monitor_refused_lower_speed",raw,audit,0,consecutive};
+    }
+    if(!paused || (!retry_.raw && pending_reason!="start_refused_hold"))pending_reason="monitor_infeasible";
     return {"monitor_infeasible",raw,audit,0,consecutive};
   }
   Action signedCandidate(Id goal,Id raw,Id audit,Id execution,const std::string& signature) {
@@ -101,6 +122,27 @@ class MonitorStartRefusal {
     pending_reason=paused?"start_refused_hold":"execution_start_refused";
     return {paused?"start_refused_hold":"execution_start_refused",c.raw,c.audit,c.execution,consecutive};
   }
+  const Retry& retry() const {return retry_;}
+  bool relevant(Id goal,Id epoch,const std::string& token,const Q& q) const {
+    return retry_.raw && retry_.goal==goal && retry_.epoch==epoch && retry_.token==token && sameStart(q,retry_.start);
+  }
+  bool beginSlower(Id goal,Id epoch,const std::string& token,const Q& start,double peak,double prefix) {
+    if(pending_reason!="rejected_candidate_duplicate" || !duplicate_raw_ || !std::isfinite(peak) ||
+       !std::isfinite(prefix) || prefix<=0.)return false;
+    if(!relevant(goal,epoch,token,start)) {
+      retry_={};retry_.goal=goal;retry_.epoch=epoch;retry_.token=token;retry_.start=start;
+      retry_.raw=duplicate_raw_;retry_.audit=duplicate_audit_;retry_.cell=duplicate_cell_;
+      retry_.initial_peak=peak;retry_.prefix=prefix;
+    }
+    advance();return !paused;
+  }
+  void waitForEvidence() {
+    if(!retry_.raw || (paused && pending_reason=="start_refused_hold"))return;
+    retry_.cap=0.;paused=true;pending_reason="monitor_refused_wait_new_evidence";
+  }
+  void changedOwner(Id epoch,const std::string& token) {
+    if(retry_.raw && (retry_.epoch!=epoch || retry_.token!=token))resetRetry();
+  }
   void moved(Id execution) {
     if(!execution || execution<=last_moved_)return;
     last_moved_=execution;
@@ -110,6 +152,9 @@ class MonitorStartRefusal {
     }
   }
   bool measuredChanged(const Q& q) {
+    const bool remaining_wait=paused && pending_reason=="monitor_refused_wait_new_evidence";
+    if(retry_.raw && !sameStart(q,retry_.start))resetRetry();
+    if(remaining_wait && !paused)return true;
     if(!consecutive && !paused)return false;
     const Q& previous=consecutive?refused_start_:denied_.back().start;
     if(sameStart(previous,q))return false;
@@ -124,18 +169,37 @@ class MonitorStartRefusal {
       else ++i;
     }
     if(!removed)return false;
-    const bool still_blocked=std::any_of(denied_.begin(),denied_.end(),[&](const Denied& d){return sameStart(d.start,refused_start_);});
-    if(!still_blocked) {paused=false;consecutive=0;pending_reason.clear();}
+    const Q& origin=retry_.raw ? retry_.start : refused_start_;
+    const bool still_blocked=std::any_of(denied_.begin(),denied_.end(),[&](const Denied& d){return sameStart(d.start,origin);});
+    if(!still_blocked) {paused=false;consecutive=0;pending_reason.clear();retry_={};}
     return !still_blocked;
   }
-  void newDirection() {paused=false;pending_reason.clear();}
+  void newDirection() {paused=false;pending_reason.clear();retry_={};}
   void started() {if(!paused)pending_reason.clear();}
 
  private:
-  struct Denied {Q start;std::vector<double> shape;Receipt receipt;};
+  struct Denied {Q start;std::vector<double> shape;Receipt receipt;Id raw,audit;};
+  Retry retry_;
+  Id duplicate_raw_=0,duplicate_audit_=0;
+  std::string duplicate_cell_;
+  void advance() {
+    if(paused && pending_reason=="start_refused_hold")return;
+    // A bounded alternative must be able to leave the original 1 mrad start neighbourhood.
+    if(retry_.level<2) {
+      const double cap=std::ldexp(retry_.initial_peak,-int(retry_.level+1));
+      if(cap*retry_.prefix>1.e-3) {
+        ++retry_.level;retry_.cap=cap;paused=false;pending_reason="monitor_refused_lower_speed";return;
+      }
+    }
+    waitForEvidence();
+  }
+  void resetRetry() {
+    if(paused && pending_reason=="monitor_refused_wait_new_evidence") {paused=false;pending_reason.clear();}
+    retry_={};
+  }
   void remember(const Candidate& c,const Receipt& r) {
     if(denied_.size()>=128)denied_.pop_front();
-    denied_.push_back({r.start,c.shape,r});
+    denied_.push_back({r.start,c.shape,r,c.raw,c.audit});
     last_denied_execution_=std::max(last_denied_execution_,c.execution);
   }
   Id goal_=0,last_moved_=0,last_denied_execution_=0;
