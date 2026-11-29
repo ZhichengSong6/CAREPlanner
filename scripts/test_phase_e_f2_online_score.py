@@ -17,6 +17,20 @@ from score_f2_window import causal_states, score_clearance
 
 
 class Window(unittest.TestCase):
+    def test_external_windows_recorded_before_during_and_after_freeze_are_distinct(
+        self,
+    ):
+        from report_f2_prospective import recording_chronology
+
+        f = 5_000_000_000
+        self.assertEqual(recording_chronology(1.0, 3.0, f), "recorded_before_freeze")
+        self.assertEqual(
+            recording_chronology(4.0, 6.0, f), "recording_straddled_freeze"
+        )
+        self.assertEqual(
+            recording_chronology(6.0, 7.0, f), "entire_recording_after_freeze"
+        )
+
     def test_contiguous_bad_frames_preserve_disjoint_episodes(self):
         from report_f2_prospective import episodes
 

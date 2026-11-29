@@ -1,7 +1,7 @@
 """Collect prospective F2 coverage and both physical UNKNOWN guards without mixing stage contracts."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 import numpy as np
 
@@ -18,8 +18,20 @@ def episodes(values):
     )
 
 
+def recording_chronology(start_wall_s, end_wall_s, freeze_ns):
+    if start_wall_s > end_wall_s:
+        raise ValueError("Invalid wall clock order")
+    freeze_s = freeze_ns * 1e-9
+    if end_wall_s < freeze_s:
+        return "recorded_before_freeze"
+    if start_wall_s < freeze_s:
+        return "recording_straddled_freeze"
+    return "entire_recording_after_freeze"
+
+
 def summarize(out):
     sig = sha(out / "tracking_speed_envelope.json")
+    freeze_ns = read(out / "frozen_receipt.json")["fit_utc_wall_ns"]
     grouped = defaultdict(list)
     table = []
     spans = []
@@ -35,6 +47,12 @@ def summarize(out):
         gapfile = out / "new_windows/clearance_frames" / (tag + ".npz")
         if sha(gapfile) != j["clearance_frames_sha256"]:
             raise ValueError("Changed measured frame evidence")
+        window = read(
+            out.parent / st / "window_inputs" / tag / "baseline/runs" / (tag + ".json")
+        )["result"]["benchmark_window"]
+        timing = recording_chronology(
+            window["start_wall_unix_s"], window["end_wall_unix_s"], freeze_ns
+        )
         with np.load(gapfile) as evidence:
             t = evidence["t_ns"]
             bands = group_speed(evidence["measured_ee_mps"])
@@ -42,6 +60,7 @@ def summarize(out):
                 tag=tag,
                 stage=st,
                 scene=scene,
+                recording_vs_model_freeze=timing,
                 enabled=j["actual_speed_schedule_enabled"],
                 material_tracking_samples=j["s5"]["samples"],
                 measured_body_samples=len(t),
@@ -105,6 +124,9 @@ def summarize(out):
     stats = []
     for (stage, scene), rs in sorted(grouped.items()):
         c = dict(stage=stage, scene=scene, tags=[r["tag"] for r in rs], windows=len(rs))
+        c["recording_chronology"] = dict(
+            Counter(r["recording_vs_model_freeze"] for r in rs)
+        )
         for key in (
             "material_tracking_samples",
             "measured_body_samples",
