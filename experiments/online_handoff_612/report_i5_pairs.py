@@ -1,5 +1,6 @@
 """Publish coverage, stationary endpoint and independent scores for the offline two-axis table."""
 import argparse
+import bisect
 import csv
 from pathlib import Path
 
@@ -35,11 +36,28 @@ def report(root):
                 cap_vetoes=len(c['outside_common_cap']),true_planned_hold=r['completed_planned_hold'],
                 raw_control_sha256=r['raw_control_sha256']))
         stages[stage]={k:v for k,v in result.items() if k!='rows'}
+        exact=d/(stage+'_component_witnesses.json')
+        if exact.exists():
+            details=read(exact)
+            if details['model_sha256']!=modelsha or details['parent_summary_sha256']!=sha(d/(stage+'_components.json')):
+                raise ValueError('Component witnesses come from a different model or physical result')
+            witnesses=details['witnesses'];confirmed={};unresolved={}
+            for target,state in ((confirmed,'confirmed'),(unresolved,'unresolved')):
+                for v in witnesses:
+                    if v['verdict']==state:target.setdefault(v['metric'],set()).add((v['cohort'],v['index']))
+            stages[stage]['confirmed_component_trials']={k:len(v) for k,v in confirmed.items()}
+            stages[stage]['unresolved_component_trials']={k:len(v) for k,v in unresolved.items()}
+            stages[stage]['all_independent_trials_pass']=not (confirmed or unresolved or result['material_exceeding_trials']
+                  or result['possible_only_trials'] or result['unsupported_material_trials'] or result['cap_vetoed_trials']
+                  or cmp['unsupported_trials'] or cmp['outside_support_trials'] or (stage=='prospective' and result['complete_planned_holds']<100))
     if status:
         with (d/'physical_validation.csv').open('w',newline='') as fp:
             w=csv.DictWriter(fp,fieldnames=list(status[0]));w.writeheader();w.writerows(status)
-    wrist=model['links']['wrist_link3']['cells'][0][0];summary=dict(model_sha256=modelsha,offline_only=True,
-        supported_pairs=sum(r['empirical_both_axes'] for r in flat),cartesian_cells=len(flat),
+    wrist=model['links']['wrist_link3']['cells'][0][0]
+    in_cap=sum((bisect.bisect_left(EDGES,r['max_calibrated_speed_mps'])+1)**2 for r in model['links'].values())
+    supported=sum(r['empirical_both_axes'] for r in flat)
+    summary=dict(model_sha256=modelsha,offline_only=True,supported_pairs=supported,cartesian_cells=len(flat),
+        cartesian_cells_within_clipped_common_support=in_cap,unobserved_pairs_inside_speed_caps=in_cap-supported,
         measured_reference_zero={l:r['cells'][0][0] for l,r in model['links'].items()},
         goal_wrist_link='wrist_link3',goal_maximum_side_plate_clearance_m=clearance,clearance_source=str(goal_file),
         endpoint_zero_pair_radius_m=wrist['r_m'],endpoint_static_surplus_m=clearance-wrist['r_m'],
