@@ -1,4 +1,5 @@
 #pragma once
+#include <care_confidence_map/unified_margin.hpp>
 #include "egocentric_arm_planner/viewpoint_goal.hpp"
 #include "egocentric_arm_planner/oracle_step.hpp"
 #include "egocentric_arm_planner/fixed_start_clearance.hpp"
@@ -98,6 +99,7 @@ private:
     std::uint64_t ladder_revision=0;
     double ladder_speed_limit=0.;
     int ladder_stop_k=-1;
+    int ladder_observation_k=-1;
     bool active = false;
     double frontier_weight_scale = 0.0;
     double qvis_weight_scale = 1.0;
@@ -703,6 +705,7 @@ private:
   void offerObservationWaitTaskLocked(const FinalFailureRecovery::Failure& failure,
                                       const FinalFailureRecovery::Fields& fields);
   bool unified_monitor_enabled_ = false;
+  care_confidence_map::UnifiedMargin plan_speed_caps_;
   bool monitor_duplicate_replan_=false;
   bool replan_ladder_enabled_=false, liveness_watchdog_enabled_=false;
   ReplanLadder replan_ladder_;

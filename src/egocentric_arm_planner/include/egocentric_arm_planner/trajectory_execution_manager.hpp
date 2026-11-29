@@ -67,6 +67,10 @@ private:
   void trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& message);
   std::string stopSweepReason();
   care_confidence_map::UnifiedMargin unified_;
+  care_confidence_map::ReferencePhaseSchedule active_reference_phases_;
+  bool envelope_speed_cap_=false;
+  bool measured_cap_fault_=false;
+  uint64_t measured_cap_exceedances_=0;
   care_confidence_map::UnifiedWitness stop_witness_;
   uint64_t stop_grid_stamp_=0;
   bool active_start_issued_=false;

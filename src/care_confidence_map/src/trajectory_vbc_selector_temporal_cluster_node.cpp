@@ -1,6 +1,7 @@
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
 #include <care_confidence_map/unified_margin.hpp>
+#include <care_confidence_map/envelope_speed_cap.hpp>
 #include <fstream>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
@@ -93,6 +94,10 @@ public:
           }, ros::VoidConstPtr(), &measured_queue_);
       command_sub_ = nh_.subscribe(options);
       ROS_INFO("Measured-state brake response sweep enabled for candidate VBC");
+    }
+    if ((care_confidence_map::phaseEnvelopeEnabled() || care_confidence_map::envelopeSpeedCapEnabled()) &&
+        !care_confidence_map::unifiedMarginEnabled()) {
+      ROS_ERROR("Phase or speed envelopes require the full native unified verifier");return false;
     }
     if (care_confidence_map::unifiedMarginEnabled()) {
       if (!care_confidence_map::trackingSafetyEnabled()) {
@@ -3144,6 +3149,15 @@ private:
       const std::vector<Eigen::VectorXd>& q,const std::vector<int>& indices,const std::vector<double>& times,
       const std::vector<Eigen::VectorXd>& curves) {
     using namespace care_confidence_map;
+    if(envelopeSpeedCapEnabled()) {
+      std::string failure;
+      if(!insideEnvelopeSpeedCap(unified_,trajectory,mapping,failure)) {
+        unified_witness_.result="speed_envelope_rejected";
+        ROS_WARN_STREAM("[SPEED_CAP_SIGNING] audited_ns="<<trajectory.header.stamp.toNSec()
+                        <<" result=rejected reason="<<failure);
+        return;
+      }
+    }
     sensor_msgs::PointCloud2ConstPtr cloud;
     sensor_msgs::JointStateConstPtr measured;
     { std::lock_guard<std::mutex> lock(mutex_);cloud=unified_grid_;measured=latest_measured_; }
@@ -3179,6 +3193,8 @@ private:
     std::string error;
     try {
       if (!qm.allFinite() || !vm.allFinite()) {missing("joint_state_nonfinite");return;}
+      ReferencePhaseSchedule schedule;
+      if (unified_.phased()) schedule.reset(trajectory,mapping,unified_.settleTime(),unified_.startTime());
       if (!speed_geometry_.computeTrajectory(evaluator_,{qm},&physical,&error)) {missing("measured_fk_failed");return;}
       UnifiedWitness receipt;
       if (!unifiedFrame(unified_,physical.front(),vm,*cloud,grid,tracking_margins_,false,0.,receipt)) {
@@ -3214,7 +3230,9 @@ private:
       }
       for (bool signing:{false,true}) {
         for (size_t f=0;f<frames.size();++f) {
-          if (!unifiedFrame(unified_,frames[f],bounds[f],*cloud,grid,tracking_margins_,signing,starts[f],receipt)) {
+          const double until=f+1<frames.size()?starts[f+1]:times.back();
+          const auto phases=unified_.phased()?schedule.covering(starts[f],until):allReferencePhases;
+          if (!unifiedFrame(unified_,frames[f],bounds[f],*cloud,grid,tracking_margins_,signing,starts[f],receipt,phases)) {
             missing(signing?"path_tracking_clearance":"path_stop_clearance");unified_witness_=receipt;return;
           }
         }
@@ -3233,6 +3251,8 @@ private:
   void appendSpeedSummary(std::ostringstream& out) const {
     if (unified_.enabled()) {
       const auto& w=unified_witness_;
+      if(unified_.phased()) out<<" phase_envelope_sha256="<<unified_.phaseSha()
+                             <<" reference_phase_mask="<<w.phase_mask;
       out<<std::setprecision(17)<<" unified_check="<<w.result<<" unified_h_m="<<unified_.hardFloor()
          <<" unified_envelope_sha256="<<unified_.sha()<<" map_stamp_ns="<<unified_grid_stamp_
          <<" blocker="<<w.blocker;

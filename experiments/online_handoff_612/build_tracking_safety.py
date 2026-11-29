@@ -27,7 +27,7 @@ def build(workspace, destination):
     sources = [p for package,units in TARGETS.values() for p in
                [checkout/"src"/package/"src"/(unit+".cpp") for unit in units]]
     sources += [checkout/"src/care_confidence_map/include/care_confidence_map"/s
-                for s in ("tracking_safety.hpp","tracking_evidence_grid.hpp","speed_tracking_margin.hpp","stop_interval_refinement.hpp","unified_margin.hpp")]
+                for s in ("tracking_safety.hpp","tracking_evidence_grid.hpp","speed_tracking_margin.hpp","stop_interval_refinement.hpp","unified_margin.hpp","envelope_speed_cap.hpp","reference_phase.hpp")]
     sources.append(checkout/"src/egocentric_arm_planner/include/egocentric_arm_planner/trajectory_execution_manager.hpp")
     digests={str(p.relative_to(checkout)):sha(p) for p in sources}
 

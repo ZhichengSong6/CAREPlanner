@@ -1,6 +1,7 @@
 #include <care_confidence_map/stop_interval_refinement.hpp>
 #include "egocentric_arm_planner/trajectory_execution_manager.hpp"
 #include <care_confidence_map/trajectory_motion.hpp>
+#include <care_confidence_map/envelope_speed_cap.hpp>
 #include <care_confidence_map/tracking_safety.hpp>
 #include <set>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
@@ -60,6 +61,10 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
         return false;
       }
     }
+  }
+  envelope_speed_cap_=care_confidence_map::envelopeSpeedCapEnabled();
+  if ((envelope_speed_cap_ || care_confidence_map::phaseEnvelopeEnabled()) && !care_confidence_map::unifiedMarginEnabled()) {
+    ROS_ERROR("Envelope speed caps require the calibrated unified monitor");return false;
   }
   if (care_confidence_map::unifiedMarginEnabled() && !care_confidence_map::trackingSafetyEnabled()) {
     ROS_ERROR("Unified margin requires the native tracking grid");return false;
@@ -302,6 +307,10 @@ void TrajectoryExecutionManager::jointStateCallback(
 
   Eigen::VectorXd q;
   Eigen::VectorXd dq;
+  if(envelope_speed_cap_ && (msg->header.stamp.isZero() || msg->velocity.size()!=msg->name.size())) {
+    ROS_ERROR_THROTTLE(.5,"[SPEED_CAP_EVIDENCE] missing measured stamp or velocity");
+    return;
+  }
   if (!extractMeasuredState(*msg, q, dq)) {
     ROS_WARN_THROTTLE(
         1.0,
@@ -309,12 +318,36 @@ void TrajectoryExecutionManager::jointStateCallback(
     return;
   }
 
+  if(envelope_speed_cap_ && (!q.allFinite() || !dq.allFinite())) return;
   std::lock_guard<std::mutex> lock(data_mutex_);
   latest_joint_state_ = *msg;
   if (trace_tracking_inputs_) tracking_joint_received_mono_ns_=ros::SteadyTime::now().toNSec();
   q_measured_ = q;
   dq_measured_ = dq;
   has_joint_state_ = true;
+  if(envelope_speed_cap_ && dq.allFinite()) {
+    std::string link;
+    const double ratio=unified_.maximumRatio(dq,&link);
+    if(ratio>1.) {
+      ++measured_cap_exceedances_;
+      ROS_WARN_STREAM("[SPEED_CAP_EXCEEDED] source_ros_ns="<<msg->header.stamp.toNSec()
+                      <<" link="<<link<<" speed_mps="<<std::setprecision(17)<<unified_.speed(link,dq)
+                      <<" cap_mps="<<unified_.cap(link)<<" sample="<<measured_cap_exceedances_
+                      <<" execution_stamp_ns="<<active_execution_stamp_ns_);
+    }
+    if(ratio>1.05) {
+      if(!measured_cap_fault_)
+        ROS_ERROR_STREAM("[SPEED_CAP_FAULT] action=brake source_ros_ns="<<msg->header.stamp.toNSec()
+                         <<" execution_stamp_ns="<<active_execution_stamp_ns_<<" link="<<link
+                         <<" speed_mps="<<std::setprecision(17)<<unified_.speed(link,dq)
+                         <<" cap_mps="<<unified_.cap(link));
+      measured_cap_fault_=true;
+      if(has_active_trajectory_ && active_execution_stamp_ns_) {
+        execution_vbc_stop_stamp_ns_=active_execution_stamp_ns_;
+        external_safety_hold_start_time_=ros::Time::now();
+      }
+    } else if(ratio<=1.) measured_cap_fault_=false;
+  }
 }
 
 void TrajectoryExecutionManager::safetyHoldCallback(
@@ -428,7 +461,14 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
     if (!unifiedGrid(cloud,checked)) return "map_geometry_invalid";
     if (!stop_geometry_.computeTrajectory(stop_fk_,{q_measured_},&physical,&error)) return "stop_fk_unavailable";
     try {
-      if (!unifiedFrame(unified_,physical.front(),dq_measured_,cloud,checked,stop_margins_,false,0.,stop_witness_)) {
+      unsigned phases=allReferencePhases;
+      if(unified_.phased() && has_active_trajectory_ && active_start_issued_) {
+        const double lo=(latest_joint_state_.header.stamp-active_trajectory_start_time_).toSec();
+        const double hi=(now-active_trajectory_start_time_).toSec();
+        // Preserve both roles if a speed source predates a phase transition.
+        phases=active_reference_phases_.covering(lo,std::min(hi,active_trajectory_duration_s_));
+      }
+      if (!unifiedFrame(unified_,physical.front(),dq_measured_,cloud,checked,stop_margins_,false,0.,stop_witness_,phases)) {
         const auto& w=stop_witness_;
         std::ostringstream cause;
         cause<<std::setprecision(17)<<w.blocker<<" link="<<w.link<<" center="<<w.point.transpose()
@@ -437,6 +477,8 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
              <<" measured_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()
              <<" map_stamp_ns="<<cloud.header.stamp.toNSec()<<" predicted_min_m="<<w.predicted
              <<" unified_h_m="<<unified_.hardFloor()<<" unified_envelope_sha256="<<unified_.sha();
+        if(unified_.phased()) cause<<" phase_envelope_sha256="<<unified_.phaseSha()
+                                    <<" reference_phase_mask="<<w.phase_mask;
         return cause.str();
       }
     } catch (const UnsupportedUnifiedSpeed&) {return "unsupported_speed";}
@@ -641,6 +683,20 @@ void TrajectoryExecutionManager::trajectoryCallback(
   }
 
   const double duration = getTrajectoryEndTime(*msg);
+  care_confidence_map::ReferencePhaseSchedule new_phases;
+  if(unified_.phased()) {
+    try {new_phases.reset(*msg,mapping,unified_.settleTime(),unified_.startTime());}
+    catch(const std::exception&) {reject(mapping,"invalid_reference_phases");return;}
+  }
+  if(envelope_speed_cap_) {
+    std::string failure;
+    if(!care_confidence_map::insideEnvelopeSpeedCap(unified_,*msg,mapping,failure)) {
+      reject(mapping,"speed_envelope_rejected");
+      ROS_ERROR_STREAM("[SPEED_CAP_TRACKER] execution_stamp_ns="<<msg->header.stamp.toNSec()
+                       <<" result=rejected reason="<<failure);
+      return;
+    }
+  }
   if(enforce_motion_limits_) {
     const auto failure=executionMotionViolation(*msg,mapping,reference_velocity_limits_,reference_acceleration_limits_);
     if(!failure.empty()) {
@@ -673,6 +729,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
   const uint64_t execution_stamp_ns = msg->header.stamp.toNSec();
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
+    if(measured_cap_fault_) {startRefusalLocked(*msg,mapping,"physical_speed_cap_fault");return;}
     if (external_safety_hold_) {
       startRefusalLocked(*msg,mapping,"external_hold");
       ROS_WARN_STREAM_THROTTLE(.5, "Reject new execution during external safety hold");
@@ -710,6 +767,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
     active_trajectory_ = *msg;
     stop_state_=ExecutionStopState{};
     active_trajectory_mapping_ = mapping;
+    if(unified_.phased()) active_reference_phases_=std::move(new_phases);
     active_trajectory_start_time_ = now;
     active_trajectory_received_time_ = now;
     active_trajectory_duration_s_ = duration;
@@ -789,8 +847,9 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
     has_joint_state = has_joint_state_;
     has_received_trajectory = has_received_trajectory_;
-    external_safety_hold = external_safety_hold_ || vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0;
-    vbc_safety_hold = vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0;
+    external_safety_hold = external_safety_hold_ || vbc_safety_hold_ ||
+        execution_vbc_stop_stamp_ns_ != 0 || measured_cap_fault_;
+    vbc_safety_hold = vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0 || measured_cap_fault_;
     external_safety_hold_start = external_safety_hold_start_time_;
     external_safety_hold_event_count = external_safety_hold_event_count_;
     if (has_joint_state) {
@@ -1406,8 +1465,9 @@ void TrajectoryExecutionManager::publishVelocityCommand(
     const Eigen::VectorXd& dq_cmd) {
   std_msgs::Float64MultiArray msg;
   msg.data.resize(static_cast<std::size_t>(dq_cmd.size()));
+  const double scale=envelope_speed_cap_ ? std::max(1.,unified_.maximumRatio(dq_cmd)) : 1.;
   for (int i = 0; i < dq_cmd.size(); ++i) {
-    msg.data[static_cast<std::size_t>(i)] = dq_cmd[i];
+    msg.data[static_cast<std::size_t>(i)] = dq_cmd[i]/scale;
   }
   velocity_command_pub_.publish(msg);
 }

@@ -3,6 +3,7 @@
 
 import hashlib
 import math
+import os
 import struct
 from collections import OrderedDict
 
@@ -83,8 +84,9 @@ def signature(trajectory):
 
 
 class UnifiedVerification:
-    def __init__(self, table_sha, hard_floor=0.005):
+    def __init__(self, table_sha, hard_floor=0.005, phase_sha=None):
         self.table_sha = table_sha
+        self.phase_sha = phase_sha
         self.hard_floor = hard_floor
         self.rejected = {}
         self.signed = OrderedDict()
@@ -96,6 +98,14 @@ class UnifiedVerification:
         # The schema, supported speeds, joint ordering and actual collision URDF are checked once.
         # Native verification evaluates the geometry; retaining its exact table hash suffices here.
         envelope = UnifiedMargin.load(path, urdf, list(JOINTS), hard_floor_m=0.005)
+        if os.environ.get("CARE_PHASE_ENVELOPE") == "true":
+            from phase_envelope import PhaseEnvelope
+            phases = PhaseEnvelope.load(os.environ["CARE_PHASE_ENVELOPE_FILE"], urdf, JOINTS)
+            for link, (lever, cap, _) in envelope.rows.items():
+                row = phases.rows[link]
+                if tuple(row["lever_m"]) != lever or row["max_calibrated_speed_mps"] != cap:
+                    raise ValueError("Phase and velocity evidence domains differ")
+            return cls(envelope.sha256, phase_sha=phases.sha256)
         return cls(envelope.sha256)
 
     def prepare(self, candidate, measured, hint, measured_ns):
@@ -238,6 +248,10 @@ class UnifiedVerification:
             return failed("state_evidence", "unified_path_identity_mismatch")
         if d["unified_envelope_sha256"] != self.table_sha:
             return failed("state_evidence", "unified_envelope_hash_mismatch")
+        if self.phase_sha is not None or f.get("phase_envelope_sha256") is not None:
+            d["phase_envelope_sha256"] = f.get("phase_envelope_sha256")
+            if d["phase_envelope_sha256"] != self.phase_sha:
+                return failed("state_evidence", "phase_envelope_hash_mismatch")
         try:
             floor = float(d["unified_h_m"])
         except (ValueError, TypeError):
@@ -246,9 +260,9 @@ class UnifiedVerification:
             return failed("state_evidence", "unified_hard_floor_mismatch")
         if check == "state_evidence":
             return failed("state_evidence", "unified_state_evidence_unavailable")
-        if check == "unsupported_speed":
+        if check in ("unsupported_speed","speed_envelope_rejected"):
             self.deny(d)
-            return failed("monitor_infeasible", "unified_unsupported_speed")
+            return failed("monitor_infeasible", "unified_" + check)
         if not d["map_stamp_ns"] or check not in (
             "pass",
             "monitor_infeasible",

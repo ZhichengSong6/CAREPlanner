@@ -1,4 +1,6 @@
+#include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
+#include <care_confidence_map/envelope_speed_cap.hpp>
 #include "egocentric_arm_planner/normal_executable_curve.hpp"
 #include "egocentric_arm_planner/observation_local_decision.hpp"
 #include "egocentric_arm_planner/executable_task_objective.hpp"
@@ -392,6 +394,15 @@ bool LocalSparseSCPPlanner::initialize(
 
   if (!loadConfig()) return false;
   if (!loadJointLimits()) return false;
+  if (care_confidence_map::envelopeSpeedCapEnabled()) {
+    const char* urdf=std::getenv("CARE_UNIFIED_COLLISION_URDF");
+    try {
+      if (!urdf || !*urdf) throw std::runtime_error("missing CARE_UNIFIED_COLLISION_URDF");
+      plan_speed_caps_.loadEnvironment(urdf,joint_names_);
+    } catch(const std::exception& e) {
+      ROS_ERROR_STREAM("Cannot load planner speed caps: "<<e.what());return false;
+    }
+  }
   pnh_.param("local_planner/primitive_observation_guard/enabled",
              primitive_observation_guard_enabled_, false);
   pnh_.param("local_planner/unknown_corridor_guard_enabled", unknown_corridor_guard_enabled_, true);
@@ -5480,7 +5491,8 @@ void LocalSparseSCPPlanner::replanLadderTimer(const ros::WallTimerEvent&) {
       steady-liveness_.tracker_received<=.5 && !ladder_tracker_executing_ &&
       (ladder_signed_wall_<0. || steady-ladder_signed_wall_>.1);
   if (ready && replan_ladder_.stage==ReplanLadder::Observation && !replan_ladder_.plan &&
-      steady-replan_ladder_.since>=.5 && (!repair_mode_ || !latest_single_waypoint_active_ || !has_single_waypoint_q_)) {
+      steady-replan_ladder_.since>=.5 && (!repair_mode_ || !repair_observation_phase_ ||
+        (latest_schedule_.empty() && !(latest_single_waypoint_active_ && has_single_waypoint_q_)))) {
     replan_ladder_.set(ReplanLadder::Exhausted,steady);
     scheduleLadderStageLocked("real_observation_candidate_unavailable");
   }
@@ -5745,7 +5757,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       frontier.ladder_speed_limit=replan_ladder_.speedCap(velocity_limits_.minCoeff());
       if (frontier.ladder_stage==ReplanLadder::ShortHorizon)
         frontier.ladder_stop_k=std::max(1,num_intervals_/2);
-      if (frontier.ladder_stage==ReplanLadder::Observation && (!repair_mode_ ||
+      if (frontier.ladder_stage==ReplanLadder::Observation && (!repair_mode_ || !repair_observation_phase_ ||
           (!(single_waypoint_active && has_single_waypoint_q) && schedule.empty()))) {
         plan_requested_=false;plan_request_reason_="replan_waiting_observation_candidate";return false;
       }
@@ -6233,6 +6245,23 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   if (frontier.ladder_revision) {
     const auto cap=frontier.ladder_speed_limit;
+    if (frontier.ladder_stage==ReplanLadder::Observation) {
+      if (schedule.empty() || schedule.front().q.size()!=dof_ || schedule.front().joint_mask.size()!=dof_ ||
+          !finiteVector(schedule.front().q) || !finiteVector(schedule.front().joint_mask) ||
+          schedule.front().joint_mask.maxCoeff()<=0.) {
+        abortPlan("ladder_no_usable_observation_target");return false;
+      }
+      // Concentrate the selected R1 coordinates at the actual executable prefix.
+      // The original task still owns all unselected joints and all hard constraints.
+      const auto& selected=schedule.front();
+      const double prefix=start_prefix_selection.prefix_s>0.?start_prefix_selection.prefix_s:dt_;
+      frontier.ladder_observation_k=std::max(1,std::min(num_intervals_,int(std::ceil(prefix/dt_))));
+      for (int k=1;k<q_ref.cols();++k) {
+        const double alpha=std::min(1.,double(k)/frontier.ladder_observation_k);
+        for (int j=0;j<dof_;++j) if (selected.joint_mask[j]>0.)
+          q_ref(j,k)=q_current[j]+alpha*(selected.q[j]-q_current[j]);
+      }
+    }
     if (frontier.ladder_stop_k>0) {
       const int stop=frontier.ladder_stop_k;
       const Eigen::VectorXd end=q_ref.col(stop);
@@ -6240,7 +6269,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       for (int k=stop-1;k<u_ref.cols();++k) u_ref.col(k).setZero();
       if (observed_task_target.size())observed_task_target=end;
     }
-    const Eigen::MatrixXd targets=frontier.ladder_stop_k>0?q_ref:q_init;
+    const Eigen::MatrixXd targets=(frontier.ladder_stop_k>0 || frontier.ladder_observation_k>0)?q_ref:q_init;
     if (!(cap>0.) || !buildNormalMotionSeed(q_current,previous_command,targets,q_init,u_init,cap)) {
       abortPlan("ladder_seed_dynamics_incompatible");return false;
     }
@@ -6304,7 +6333,8 @@ bool LocalSparseSCPPlanner::startPlan() {
       objective.matrix(observed_task_target);objective.matrix(frontier.q);
       for (const auto& wp:schedule) {objective.matrix(wp.q);objective.matrix(wp.joint_mask);}
       base.matrix(q_current);base.matrix(previous_command);base.string(objective.digest());base.string(warm.digest());
-      base.number(frontier.ladder_speed_limit);base.size(frontier.ladder_stop_k);base.size(repair);base.size(probe);
+      base.number(frontier.ladder_speed_limit);base.size(frontier.ladder_stop_k);base.size(frontier.ladder_observation_k);
+      base.size(repair);base.size(probe);
       ROS_INFO_STREAM("[REPLAN_INPUT] plan="<<plan_sequence_<<" goal="<<finalFailureGoalLocked()<<" mode_epoch="<<mode_epoch_
           <<" token="<<latest_observation_token_<<" step="<<int(frontier.ladder_stage)<<" revision="<<frontier.ladder_revision
           <<" start_q="<<q_current.transpose().format(Eigen::IOFormat(17,0,",",","))
@@ -6312,7 +6342,8 @@ bool LocalSparseSCPPlanner::startPlan() {
           <<" measured_ns="<<joint_state.header.stamp.toNSec()<<" reference_ns="<<latest_reference_.header.stamp.toNSec()
           <<" last_rejection_map_ns="<<ladder_recent_map_ns_<<" target_q="<<q_ref.col(q_ref.cols()-1).transpose().format(Eigen::IOFormat(17,0,",",","))
           <<" init="<<initialization_mode<<" warm_sha256="<<warm.digest()<<" objective_sha256="<<objective.digest()
-          <<" strategy_input_sha256="<<base.digest()<<" cap_rad_s="<<frontier.ladder_speed_limit<<" final_moving_k="<<frontier.ladder_stop_k);
+          <<" strategy_input_sha256="<<base.digest()<<" cap_rad_s="<<frontier.ladder_speed_limit
+          <<" final_moving_k="<<frontier.ladder_stop_k<<" observation_prefix_k="<<frontier.ladder_observation_k);
     }
     plan_q_current_ = q_current;
     plan_previous_command_ = previous_command;
@@ -8485,6 +8516,11 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
            ? frontier.qvis_weight_scale
            : 1.0);
   const double now_s = ros::Time::now().toSec();
+  if (frontier.ladder_observation_k>0 && !schedule.empty()) {
+    const auto& selected=schedule.front();
+    for (int j=0;j<dof_;++j) if (selected.joint_mask[j]>0.)
+      addQuadraticTarget(qIndex(frontier.ladder_observation_k,j),visibility_waypoint_weight_*selected.joint_mask[j],selected.q[j]);
+  }
   for (const auto& wp : schedule) {
     if (wp.q.size() != dof_ || wp.joint_mask.size() != dof_) continue;
     const int k = visibilityObjectiveStep(wp.terminal_objective,
@@ -10091,6 +10127,16 @@ bool LocalSparseSCPPlanner::publishCandidateTrajectory(
         <<" revision="<<plan_frontier_.ladder_revision);
     if (plan_frontier_.ladder_revision && plan_frontier_.ladder_revision!=replan_ladder_.revision) {
       requestPlanLocked("ladder_solver_owner_retired");return false;
+    }
+  }
+  if(plan_speed_caps_.enabled()) {
+    const std::vector<int> mapping{0,1,2,3,4,5,6};
+    std::string reason;
+    if(msg.joint_names!=joint_names_ || !care_confidence_map::insideEnvelopeSpeedCap(plan_speed_caps_,msg,mapping,reason)) {
+      ROS_WARN_STREAM("[SPEED_CAP_PLAN] plan_seq="<<plan_sequence_<<" raw_ns="<<msg.header.stamp.toNSec()
+                      <<" result=rejected reason="<<reason);
+      advanceReplanLadderLocked("speed_envelope_rejected",plan_sequence_);
+      return false;
     }
   }
   if(unified_monitor_enabled_ && q.rows()==7 && !msg.points.empty()) {
