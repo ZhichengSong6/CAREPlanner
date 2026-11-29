@@ -13,7 +13,19 @@ from std_msgs.msg import String
 class DirectedWindow:
     def __init__(self):
         spec = json.loads(Path(os.environ["CARE_ORACLE_STEP_FILE"]).read_text())
-        self.budget = 20.0 if spec.get("experiment") == "target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true" else 8.0
+        self.budget = (
+            20.0
+            if spec.get("experiment") == "target_sequence"
+            or os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true"
+            else 8.0
+        )
+        self.total_budget = os.getenv("CARE_CERTIFIED_SPEED_PROFILE") == "true"
+        self.requests = (
+            rospy.Publisher("/care_planner/viewpoint/request", String, queue_size=2)
+            if self.total_budget
+            else None
+        )
+        self.owner_id = None
         self.token = None
         self.start = None
         self.end = None
@@ -36,6 +48,7 @@ class DirectedWindow:
                 and not self.token
             ):
                 self.token = token
+                self.owner_id = f.get("id")
                 self.start = time.monotonic()
             elif (
                 token
@@ -63,18 +76,30 @@ class DirectedWindow:
             return False
         with self.lock:
             now = time.monotonic()
-            if (
-                self.end is None
-                and now
-                - (
-                    self.start
-                    if self.start is not None
-                    else window["start_monotonic_s"]
-                )
-                >= self.budget
-            ):
+            start = (
+                window["start_monotonic_s"]
+                if self.total_budget or self.start is None
+                else self.start
+            )
+            if self.end is None and now - start >= self.budget:
                 self.end = now
                 self.reason = "directed_timeout" if self.token else "no_accepted_offer"
+                if self.requests is not None and self.token and self.owner_id:
+                    self.requests.publish(
+                        String(
+                            data=json.dumps(
+                                dict(
+                                    action="end",
+                                    token=self.token,
+                                    id=int(self.owner_id),
+                                    reason="certified_path_invalidated",
+                                    subcondition="directed_total_timeout",
+                                )
+                            )
+                        )
+                    )
+            if self.total_budget:
+                window["directed_deadline_monotonic_s"] = start + self.budget
             # Capture the normal-owner restoration acknowledgement, last map update and physics receipt.
             if self.end is None or now - self.end < 0.3:
                 return False

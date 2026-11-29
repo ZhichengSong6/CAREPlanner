@@ -168,6 +168,18 @@ class Executor:
         self.events.publish(String(data=data))
         rospy.loginfo("[CERTIFIED_PATH] %s", data)
 
+    def archive_timed_profile(self, record, token):
+        # The same recorded topic as the ownership receipts. Publish the complete
+        # immutable offer once, after the initial candidate has gone to review.
+        payload = dict(
+            event="timed_profile",
+            path_id=record["path_id"],
+            token=token,
+            record=record,
+            ros_ns=rospy.Time.now().to_nsec(),
+        )
+        self.events.publish(String(data=canonical(payload)))
+
     def map_cb(self, m):
         try:
             state = self.search.grid.states_from_grid(m)
@@ -647,6 +659,12 @@ class Executor:
                 segments=len(pieces),
             )
             self.submit(s)
+            if "segments" in rec:
+                threading.Thread(
+                    target=self.archive_timed_profile,
+                    args=(rec, s["token"]),
+                    daemon=True,
+                ).start()
 
     def owns_other_candidate(self, desc):
         with self.lock:
