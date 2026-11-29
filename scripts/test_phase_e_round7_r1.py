@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from audit_round7_r1 import generation_outcomes, pair, source_frontiers
+from audit_round7_r1 import configuration_of, generation_outcomes, pair, source_frontiers
 from audit_late_recovery import owned_replacements
 
 
@@ -30,6 +30,15 @@ def action(t, when, q=0.1):
 
 
 class Comparison(unittest.TestCase):
+    def test_loaded_and_clean_windows_have_distinct_same_seed_groups(self):
+        for stage, loaded, clean in [("baseline", "c617btclutter1", "c617btcleanclutter1"),
+                                     ("baseline", "c617btempty1", "c617btcleanempty1"),
+                                     ("g2", "c617g2clutter1", "c617g2cleanclutter1")]:
+            self.assertEqual(configuration_of(stage, loaded), stage+"_loaded")
+            self.assertEqual(configuration_of(stage, clean), stage)
+        self.assertEqual(configuration_of("g5", "c617g5rclutter1"), "g5r")
+        self.assertEqual(configuration_of("g2", "c617g2dupclutter1"), "g2_duplicate_replan")
+
     def test_late_failure_only_takes_the_owning_replacement_identity(self):
         same = dict(request_id="15", mode_epoch="3", query_stamp_ns="10",
                     observation_token="token", obligation_id="8")

@@ -174,8 +174,8 @@ def source_frontiers(archive, trace, win):
     return list(result.values())
 
 
-def samples(stage, tag):
-    source = stage / "window_inputs" / tag
+def samples(stage, tag, source=None):
+    source = source or stage / "window_inputs" / tag
     rec = json.loads((source / "baseline/runs" / (tag + ".json")).read_text())
     result = rec["result"]
     if not result["valid_window"]:
@@ -281,6 +281,7 @@ def samples(stage, tag):
         win=win,
         scheduled=len(actions),
         computations=generation["local_r1_observation_direction"],
+        independent_guard_count=count_file.is_file(),
         archive_sha256=archive_hash,
         observation_sha256=hashlib.sha256(trace_data).hexdigest(),
         native=native,
@@ -435,7 +436,7 @@ def summary(out, table, generations, pairs, liveness):
     result = [
         "# 实际发布的 R1 观测指令",
         "",
-        "每条发布按本窗 scheduled 消息计一次。每窗均核对同一归档上的独立计数。每格按实验标签的重复 1、2、3 排列。",
+        "每条发布按本窗 scheduled 消息计一次，并核对原始归档哈希。逐窗表标明是否同时匹配独立计分器。每格按实验标签的重复 1、2、3 排列。",
         "",
         "| 配置 | 高度杂物，计算 / 发布 | 空场，计算 / 发布 |",
         "|---|---|---|",
@@ -456,6 +457,8 @@ def summary(out, table, generations, pairs, liveness):
         result.append("| " + name + " | " + cells[0] + " | " + cells[1] + " |")
     result.extend(
         [
+            "",
+            "baseline_loaded 和 g2_loaded 是后台仍有 13 个旧 Gazebo 进程的物理有效窗。baseline 和 g2 采用清理后的同种子对照，三个旧窗各自保留配对。G5 的各次定向配置独立列示。",
             "",
             "[逐窗分母与文件哈希](r1_by_window.csv) · [每条已发指令、时刻、目标格和关节目标](actual_publications.csv)",
             "",
@@ -516,6 +519,17 @@ def summary(out, table, generations, pairs, liveness):
     (out / "r1_and_liveness.md").write_text("\n".join(result) + "\n")
 
 
+def configuration_of(stage, tag):
+    # Physical receiver proof validates these three windows; the controlled load differs from their repeats.
+    if tag in {"c617btclutter1", "c617btempty1", "c617g2clutter1"}:
+        return stage + "_loaded"
+    if stage == "g5":
+        return re.fullmatch(r"c617(g5[a-z0-9]*?)(?:clutter|empty)\d+", tag)[1]
+    if stage == "g2" and tag.startswith("c617g2dup"):
+        return "g2_duplicate_replan"
+    return stage
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--study", type=Path, required=True)
@@ -540,24 +554,33 @@ def main():
         ("historical_" + n, base / "612_round6" / n) for n in ("base", "f1", "f2", "f3")
     ]
     dirs += [(n, base / "612_round7" / n) for n in ("baseline", "g2", "g5")]
-    for name, stage in dirs:
-        for score in sorted((stage / "window_scores").glob("*.json")):
-            tag = score.stem
+    for stage_name, stage in dirs:
+        directory = stage / "window_scores"
+        tags = {file.stem for file in directory.glob("*.json")}
+        if options.workspace and stage_name == "g5":
+            tags.update(path.name for path in (options.workspace / ".runtime_tmp").glob("c617g5*")
+                        if path.name[-1:].isdigit() and (path / "supervisor.cleanup.json").is_file())
+        for tag in sorted(tags):
             if tag.startswith("c616owner"):
                 continue
-            values = json.loads(score.read_text())
-            if not values["guards"]["valid_window"]:
+            case_root = stage / "window_inputs" / tag
+            if not case_root.is_dir() and options.workspace:
+                case_root = options.workspace / ".runtime_tmp" / tag
+            if not (case_root / "supervisor.cleanup.json").is_file():
                 continue
-            if not (
-                stage / "window_inputs" / tag / "supervisor.cleanup.json"
-            ).is_file():
-                # A live runner can commit its preliminary score before sealing the raw archive.
+            run = case_root / "baseline/runs" / (tag + ".json")
+            if not run.is_file():
                 continue
+            receipt = json.loads(run.read_bytes())
+            if not receipt.get("result", {}).get("valid_window"):
+                continue
+            guard = directory / (tag + ".json")
+            if guard.is_file() and not json.loads(guard.read_text())["guards"]["valid_window"]:
+                continue
+            name = configuration_of(stage_name, tag)
             if not name.startswith("historical"):
                 from run_baseline import verify_calibration_controller
 
-                run = stage / "window_inputs" / tag / "baseline/runs" / (tag + ".json")
-                receipt = json.loads(run.read_bytes())
                 real = receipt["result"]["benchmark_window"]["actuator_readiness"]
                 try:
                     verify_calibration_controller(receipt)
@@ -572,10 +595,10 @@ def main():
                                          controller_application=real.get("controller_application"),
                                          archive_sha256=receipt["result"]["archive_sha256"]))
                     continue
-            case = samples(stage, tag)
+            case = samples(stage, tag) if (stage / "window_inputs" / tag).is_dir() else samples(stage, tag, case_root)
             if options.workspace and not name.startswith("historical"):
                 liveness.append(
-                    release_timing(options.workspace.resolve(), stage, case, out)
+                    dict(configuration=name, **release_timing(options.workspace.resolve(), stage, case, out))
                 )
             key = (name, case["scene"], case["repeat"])
             if key in data:
@@ -589,6 +612,7 @@ def main():
                     repeat=case["repeat"],
                     r1_calculated=case["computations"],
                     r1_published=case["scheduled"],
+                    independently_scored=case["independent_guard_count"],
                     publication_ordinals=[a["request_id"] for a in case["actions"]],
                     distinct_tokens=len({a["token"] for a in case["actions"]}),
                     archive_sha256=case["archive_sha256"],
@@ -642,11 +666,13 @@ def main():
             "historical_base"
             if stage.startswith("historical")
             else "historical_f2"
-            if stage == "baseline"
-            else "baseline"
+            if stage in ("baseline", "baseline_loaded")
+            else "baseline_loaded" if stage == "g2_loaded" else "baseline"
         )
         if stage != prior and (prior, scene, repeat) in data:
             pairings += pair(data[prior, scene, repeat], case)
+        if stage in ("baseline", "g2") and (stage + "_loaded", scene, repeat) in data:
+            pairings += pair(data[stage + "_loaded", scene, repeat], case)
         if scene == "empty" and not stage.startswith("historical"):
             for reference in original_empty:
                 pairings += pair(reference, case)
