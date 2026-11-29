@@ -64,7 +64,7 @@ def replay(folder):
         "",
         "三张地图上都没有取得在线签发样本。几何单测还覆盖单关节路径、转角、签发曲线身份、刹车期限和已知占据拒绝。表中关节偏差来自对归档路径的时间参数化；在线 P1 另计实际签发段。",
         "",
-        "[ROS 服务原始记录](ros_service_replay.json) · [逐连杆净距与地图 SHA](../h4/g5_global_speed_start.json) · [全域判据](../h4/g2_full_speed_workspace_bound.json) · [七项单测](test.log)",
+        "[ROS 服务原始记录](ros_service_replay.json) · [逐连杆净距与地图 SHA](../h4/g5_global_speed_start.json) · [全域判据](../h4/g2_full_speed_workspace_bound.json) · [单元测试](test.log)",
     ]
     lifecycle = folder / "h3/owner_replay.json"
     if lifecycle.is_file():
@@ -79,6 +79,22 @@ def replay(folder):
             "",
             f"把原始观测请求、受理回执、地图和实测关节状态交给生产执行器做内存回放，{returns}/{len(episodes)} 次均通过原 token 返回具名结果 certified_path_invalidated，提交运动候选数为零。[逐事件回执](owner_replay.json)",
         ]
+    phased = folder / "h3/phase_owner_replay.json"
+    if phased.is_file():
+        checks = [
+            event
+            for episode in read(phased)["episodes"]
+            for event in episode["events"]
+            if event["event"] == "certification"
+        ]
+        if (
+            all(e["reason"] == "certified_phase_without_evidence" for e in checks)
+            and checks
+        ):
+            lines += [
+                "",
+                f"使用冻结 H2 表重放同一组三次原生请求时，完整速度域内有 {len(checks[0]['missing_phase_bins'])} 个连杆、阶段与速度分档的组合缺少标定。服务逐项回报缺证，规划器收到具名退出。腕部保持档单独通过的姿态仍受完整路径认证约束。[H2 执行器回放](phase_owner_replay.json) · [各连杆实测包络](../h2/capabilities.json)",
+            ]
     (folder / "h3/report.md").write_text("\n".join(lines) + "\n")
 
 

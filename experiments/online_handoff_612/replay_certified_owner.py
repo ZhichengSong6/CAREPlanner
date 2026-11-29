@@ -19,7 +19,7 @@ from monitor_grid_replay import GRID
 from slow_motion_attribution import STUDY, archive_case, read
 
 
-def replay(root, output):
+def replay(root, output, phase_envelope=None):
     checkout = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(checkout / "src/egocentric_arm_planner/scripts"))
     old = root / STUDY / "612_round7"
@@ -33,6 +33,10 @@ def replay(root, output):
             root / STUDY / "612_round5/e1/tracking_envelope.json"
         ),
     )
+    if phase_envelope:
+        sources.update(
+            CARE_PHASE_ENVELOPE="true", CARE_PHASE_ENVELOPE_FILE=str(phase_envelope)
+        )
     with ExitStack() as stack:
         types = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         generate(types, checkout / SERVICE)
@@ -126,7 +130,12 @@ def replay(root, output):
                 owner.active is not None
                 or emitted[PLANNED]
                 or len(searched) != 1
-                or searched[0]["reason"] != "start_infeasible"
+                or searched[0]["reason"]
+                != (
+                    "certified_phase_without_evidence"
+                    if phase_envelope
+                    else "start_infeasible"
+                )
                 or len(requests) != 1
                 or (requests[0]["reason"], requests[0]["token"])
                 != ("certified_path_invalidated", log["token"])
@@ -160,6 +169,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--phase-envelope", type=Path)
     a = p.parse_args()
-    for row in replay(a.workspace.resolve(), a.output.resolve()):
+    for row in replay(a.workspace.resolve(), a.output.resolve(), a.phase_envelope):
         print(row["tag"], row["return_requests"][0]["reason"], row["raw_submissions"])

@@ -70,6 +70,46 @@ class PathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_segment(self.record, dict(desc, path_id="b" * 64), tr)
 
+    def test_unsupported_full_speed_phase_returns_a_named_refusal(self):
+        import time
+        from unittest.mock import patch
+        from unified_margin import LINKS
+
+        filled = dict(r_m=0.01)
+        bins = {
+            link: dict(
+                max_calibrated_speed_mps=0.1,
+                phases=dict(hold=[filled, None], start=[filled, filled]),
+            )
+            for link in LINKS
+        }
+        bins[LINKS[1]]["phases"]["start"][1] = None
+        table = SimpleNamespace(edges=(0.01, 0.1), rows=bins, sha256="a" * 64)
+        root = Path(os.environ["CARE_CERTIFIED_REPLAY_ROOT"])
+        study = root / "outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff"
+        with patch("phase_envelope.PhaseEnvelope.load", return_value=table):
+            search = PathSearch(
+                self.urdf,
+                None,
+                study / "612_round5/e1/tracking_envelope.json",
+                "fixture",
+            )
+        state = np.zeros(np.prod(search.cert.dims), dtype=np.uint8)
+        with patch.object(
+            search.cert,
+            "check",
+            side_effect=AssertionError("unsupported domain evaluated"),
+        ):
+            route, result = search.run(
+                self.path[0], [self.path[1]], 10, state, None, time.monotonic() + 1.0
+            )
+        self.assertIsNone(route)
+        self.assertEqual(result["reason"], "certified_phase_without_evidence")
+        self.assertEqual(
+            result["missing_phase_bins"],
+            [dict(link=LINKS[1], phase="start", speed_bin=1)],
+        )
+
     def test_replays_do_not_sign_a_global_speed_infeasible_start(self):
         from audit_mount_envelope import open_bag
         from slow_motion_attribution import archive_case, read

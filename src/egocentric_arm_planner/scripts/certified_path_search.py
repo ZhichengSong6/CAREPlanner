@@ -131,6 +131,7 @@ class PathSearch:
                 raise ValueError("certified_geometry_deployment_mismatch")
         self.cert = self.geom.Certificates(body, self.table, prior, prebuilt=prebuilt)
         self.margins = np.zeros((8, 2))
+        self.missing_phase_bins = []
         for i, link in enumerate(LINKS, 1):
             if phase_path:
                 row = self.table.rows[link]
@@ -144,16 +145,12 @@ class PathSearch:
                         ) or (phase == "hold" and k):
                             continue
                         if b is None:
-                            raise ValueError(
-                                "certified_phase_without_evidence_"
-                                + link
-                                + "_"
-                                + phase
-                                + "_"
-                                + str(k)
+                            self.missing_phase_bins.append(
+                                dict(link=link, phase=phase, speed_bin=k)
                             )
-                        highest.append(b["r_m"])
-                margin = max(highest)
+                        else:
+                            highest.append(b["r_m"])
+                margin = max(highest, default=float("inf"))
             else:
                 margin = self.table.at_speed(link, self.table.rows[link][1]).r_m
             self.margins[i] = [margin, margin + max(0.0, prior[link] - 0.005)]
@@ -189,6 +186,15 @@ class PathSearch:
             return None
 
         map_hash = hashlib.sha256(state.tobytes()).hexdigest()
+        if self.missing_phase_bins:
+            # The caller still receives its named, map-bound refusal so NORMAL
+            # can resume. No route can use a partially calibrated global domain.
+            return None, dict(
+                reason="certified_phase_without_evidence",
+                missing_phase_bins=self.missing_phase_bins,
+                envelope_sha256=self.table.sha256,
+                grid_sha256=map_hash,
+            )
         start_failure = verify(q[None, :])
         if start_failure:
             return None, dict(
