@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Keep source-bound R1 evidence distinct from a cross-run timing comparison."""
+
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
+)
+from audit_round7_r1 import generation_outcomes, pair
+
+
+def action(t, when, q=0.1):
+    return dict(
+        request_id=1,
+        token=t,
+        product="issued_command",
+        grid_cells=[[21, 19, 14]],
+        sensor=4,
+        direction=0,
+        mask=[1] * 7,
+        q_vis=[q] * 7,
+        wall_from_s=when,
+        valid_from_ros_ns=int(when * 1e9),
+        valid_until_ros_ns=int((when + 0.1) * 1e9),
+    )
+
+
+class Comparison(unittest.TestCase):
+    def test_same_cell_action_is_not_unique_same_command(self):
+        ref = dict(tag="older", actions=[action("old", 0.5)])
+        cur = dict(
+            tag="new",
+            actions=[action("new", 0.75, 0.2)],
+            anchors=[(0.0, 0.0), (1.0, 1.0)],
+            native=[([1], [{}]), ([1], [{}])],
+            generations=[],
+            causes=[],
+        )
+        (one,) = pair(ref, cur)
+        self.assertEqual(
+            one["geometry_match"], "same_objective_head_direction_mask_changed_q"
+        )
+        self.assertEqual(one["exact_match"], [])
+        self.assertEqual(one["current_context"]["status"], "same_elapsed_task_time")
+        self.assertEqual(one["same_cell_generation_evidence"], [])
+
+    def test_generated_but_unscheduled_and_postpublication_native_refusal(self):
+        def event(stage, t, **fields):
+            return dict(stage=stage, monotonic_s=t, ros_s=t, fields=fields)
+
+        def f(g, t):
+            return dict(
+                generation_event_id=g, observation_token=t, points=[[0.1, 0.0, 0.7]]
+            )
+
+        a, b = f("active", "alpha"), f("pending", "beta")
+        trace = [
+            event("generation_started", 0.0, **a),
+            event("generation_started", 0.05, **b),
+            event("generated", 0.10, **b),
+            event("generated", 0.12, **a),
+            event("scheduled", 0.15, **a),
+            event(
+                "local_r1_refused",
+                0.2,
+                observation_token="beta",
+                reason="test_unrelated",
+            ),
+            event(
+                "local_r1_refused",
+                0.22,
+                observation_token="alpha",
+                reason="measured_hold",
+            ),
+        ]
+        earlier, later = generation_outcomes(trace, {"start_monotonic_s": 0.0})
+        self.assertEqual(earlier["outcome"], "published")
+        self.assertEqual(
+            [r["reason"] for r in earlier["native_refusal_after_issue"]],
+            ["measured_hold"],
+        )
+        self.assertEqual(
+            later["outcome"], "generated_token_without_matching_publication"
+        )
+        self.assertEqual(later["native_refusal_after_issue"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
