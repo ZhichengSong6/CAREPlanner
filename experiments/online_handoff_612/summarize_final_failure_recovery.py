@@ -70,6 +70,7 @@ def analyze(root,stage,out):
         elif tag.startswith("c616b"):phase=stage/"base"
         elif tag.startswith("c616f1"):phase=stage/"f1"
         elif tag.startswith("c616f2"):phase=stage/"f2"
+        elif tag.startswith("c616f3"):phase=stage/"f3"
         else:continue
         runtime,archive,w=paths(root,phase,tag)
         with ZipFile(archive) as z:ev=trace(z,w)
@@ -107,7 +108,7 @@ def analyze(root,stage,out):
     save(out/"all_unmet_or_censored_final_receipts.json",bad)
     grouped=defaultdict(list)
     for row in rows:
-        match=re.fullmatch(r"c616(b|f1|f2)(clutter|empty)[1-3]",row["tag"])
+        match=re.fullmatch(r"c616(b|f1|f2|f3)r?(clutter|empty)[1-3]",row["tag"])
         if match:
             grouped[match.groups()].append(row)
     summary=[]

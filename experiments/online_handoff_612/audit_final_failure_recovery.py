@@ -201,6 +201,14 @@ def score(root,stage,tag,out):
             fields=("event","tracker_state","tracker_source","plan_requested","plan_running","outside_goal","terminal_reason","candidate_replacement_pending","state_evidence_retry_pending")
             counts=Counter(tuple(e.get(k) for k in fields) for e in after)
             result["incident_C1_postfailure"]=[dict(zip(fields,vals),samples=n) for vals,n in counts.items()]
+            tracker_modes=[]
+            for stamp,f in messages(z,"tracker_summary"):
+                if not failure["ros_ns"] < stamp <= w["end_ros_ns"]:
+                    continue
+                state=(f["execution_state"],f["source"])
+                if not tracker_modes or state!=tuple(tracker_modes[-1]["state_and_source"]):
+                    tracker_modes.append(dict(ros_ns=stamp,state_and_source=state))
+            result["incident_tracker_transitions"]=tracker_modes
             result["incident_unreset"]="After tracking_stop_replan_measured consumed the tracker stop-edge, the rejected candidate left no pending new task and no terminal. The existing one-shot remains attached to its stopped execution. Replan restores task demand without changing that safety latch."
     save(out/"windows"/(tag+".json"),result)
     return result
