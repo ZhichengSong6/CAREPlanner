@@ -16,9 +16,24 @@ from replay_floor_stops import nominal_stop, stop_verdict
 from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown, reserve_entries
 from score_start_motion import command_owners
 from replay_oracle_first_edge import audited_variants, first_edge_queries
+from audit_oracle_target_rays import mapper_writers
 
 
 class DirectedReplayTest(unittest.TestCase):
+    def test_guarded_tof_sample_lattice_and_finite_endpoint(self):
+        fields = [(k, float) for k in ("x","y","z","origin_x","origin_y","origin_z")] + [("hit", int)]
+        rays = np.zeros(3, dtype=fields)
+        rays["origin_y"] = rays["y"] = -.25
+        rays["origin_z"] = rays["z"] = .45
+        rays["origin_x"] = -.090
+        rays["x"] = [.090, -.024, .035]
+        rays["hit"] = [1, 1, 1]
+        p = dict(ray_min_valid_range=.05, ray_max_valid_range=1.5, ray_free_start_range=0.,
+                 ray_step=.025, ray_endpoint_guard_distance=.025)
+        free, occupied = mapper_writers(rays, [19,14,9], p)
+        self.assertEqual(free, [0,2])
+        self.assertEqual(occupied, [1])
+
     def test_reference_start_stop_and_independent_axis_and_timing_changes(self):
         axis=np.eye(7)[2]
         selection=dict(execution=[dict(start_q=np.zeros(7),end_q=.4*axis,peak_dq=.1*axis,time_s=4.2),

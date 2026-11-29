@@ -12,7 +12,7 @@ from calibrate_tracking_envelope import save_json, sha
 from monitor_grid_replay import GRID, states_from_grid
 from observation_gain import STUDY, read
 from score_hard_floor import score as physical_score
-from score_start_motion import score as start_score
+from score_start_motion import applied_samples, score as start_score
 from slow_motion_attribution import archive_case, rows
 from run_baseline import verify_calibration_controller
 
@@ -76,6 +76,13 @@ def report_sessions(root, out, tags):
                      "result", "safety_gate", "failure_kind", "blocker_cell", "unified_check", "path_signature")}))
             gain = session.get("gain", {})
             proofs = session.get("raw_packet_proofs", [])
+            ray_file = out/(tag+"_target_rays.json")
+            photon_records = read(ray_file) if ray_file.is_file() else {}
+            if photon_records and photon_records["archive_sha256"] != score_record["archive_sha256"]:
+                raise ValueError("Ray evidence belongs to a different archive")
+            photons = next((r for r in photon_records.get("sessions", [])
+                            if r["id"] == session.get("id")), {})
+            counts = photons.get("totals", {})
             row = dict(tag=tag, id=offer.get("id"), offer_epoch=offer.get("epoch"),
                        reference_ready_epoch=offer.get("reference_ready_epoch"),
                        first_exposure_ns=offer.get("first_exposure_ns"),
@@ -88,6 +95,11 @@ def report_sessions(root, out, tags):
                        d_min_mm=score_record["whole_window_d_min_m"]*1000,
                        execution_violations=score_record["execution_audit_unsafe"],
                        map_first_known_ns=(session.get("target_first_known_snapshot") or {}).get("stamp_ns"),
+                       joined_head_frames=photons.get("unique_physical_head_frames"),
+                       aimed_raw_rays=counts.get("raw_aimed"), crossed_raw_rays=counts.get("raw_traversal"),
+                       in_cell_raw_hits=counts.get("raw_hit"), end_guard_clipped=counts.get("clipped_by_endpoint_guard"),
+                       between_mapper_samples=counts.get("no_sample_in_free_interval"), filtered_free_write_rows=counts.get("free_write_rows"),
+                       filtered_occupied_write_rows=counts.get("occupied_write_rows"),
                        proven_packets=len(proofs), predicted_gain=gain.get("expected"),
                        actual_gain=gain.get("observed"), gain_relative_error=gain.get("relative_count_error"),
                        end=session.get("end_reason", "no_accepted_directed_step"), O2=session.get("success", False))
@@ -131,8 +143,8 @@ def score(root,out,tag,oracle):
                 key=stamp,msg.header.seq
                 timeline[key]=states_from_grid(msg)
             grids=sorted(timeline.items())
-        applied=np.array([(int(x["%time"]),max(abs(float(x["field.data"+str(j)])) for j in range(7)))
-                         for x in rows(z,"actuator_command")])
+        applied=np.column_stack(applied_samples(rows(z, "actuator_watchdog_state"),
+                                               "field.header.stamp", "field.applied_velocity"))
         if not len(applied):
             raise ValueError("Missing real actuator outputs")
     for o in m["sessions"]:

@@ -34,10 +34,10 @@ def frozen_proof(z,session,record,adapter_path):
         for topic,msg,_ in bag.read_messages(topics=[RAW,FILTERED,PROVENANCE,UPDATE]):
             if topic==PROVENANCE:
                 p=json.loads(msg.data)
-                if p["fused_stamp_sec"]*10**9+p["fused_stamp_nsec"]!=fused:continue
+                if int(p["fused_stamp_sec"])*10**9+int(p["fused_stamp_nsec"])!=fused:continue
                 for s in p["sources"]:
-                    if (s["sensor_id"]==evidence["sensor"] and
-                        s["source_stamp_sec"]*10**9+s["source_stamp_nsec"]==evidence["source_ns"] and
+                    if (int(s["sensor_id"])==evidence["sensor"] and
+                        int(s["source_stamp_sec"])*10**9+int(s["source_stamp_nsec"])==evidence["source_ns"] and
                         (s["source_stamp_sec"],s["source_stamp_nsec"])==(s["tf_request_stamp_sec"],s["tf_request_stamp_nsec"])):
                         provenance.add(p["ray_data_sha256"])
             elif topic==UPDATE:
