@@ -98,16 +98,17 @@ def checked_snapshot(source_tree, native, digest):
 
 
 def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
-        speed_envelope=None):
+        speed_envelope=None, braking_response=None):
     lock_dir = workspace / ".runtime_tmp"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / (tag + ".run.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return run_window(workspace, tag, scene, stage, native, source_tree, safety_native, tracking_envelope,speed_envelope)
+        return run_window(workspace, tag, scene, stage, native, source_tree, safety_native,
+                          tracking_envelope, speed_envelope, braking_response)
 
 
 def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
-               speed_envelope=None):
+               speed_envelope=None, braking_response=None):
     study = workspace / "experiments/unknown_task_lookahead_20261117"
     sys.path[:0] = [str(study / "revisions/terminal_brake_followup"), str(study)]
     from run_empty_scene_control import prepare_control
@@ -136,6 +137,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             if not speed_envelope or not speed_envelope.is_file(): raise ValueError("F2 requires a frozen speed schedule")
             changes["CARE_SPEED_ENVELOPE_FILE"]=str(folder/"baseline/fixed/runtime/tracking_speed_envelope.json")
             changes["CARE_SPEED_KINEMATIC_URDF"]=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm.urdf")
+        if stage == "stop_recovery":
+            if not braking_response or not braking_response.is_file():
+                raise ValueError("F3 requires a frozen measured braking response")
+            changes["CARE_BRAKING_RESPONSE_FILE"]=str(folder/"baseline/fixed/runtime/braking_response.json")
         if stage in ("viewpoint_target","speed_viewpoint_target"):
             if speed: changes["CARE_VIEWPOINT_REPLAY_INPUTS"]="true"
             if not os.environ.get("CARE_VIEWPOINT_TARGET_CELL"):
@@ -170,6 +175,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                         "Existing window used a different planner executable"
                     )
             if tracking:
+                if braking_response and digest(Path(changes["CARE_BRAKING_RESPONSE_FILE"]))!=digest(braking_response):
+                    raise ValueError("Different physical braking response in existing window")
                 if speed and digest(Path(changes["CARE_SPEED_ENVELOPE_FILE"]))!=digest(speed_envelope):
                     raise ValueError("Different F2 calibration in existing window")
                 if digest(Path(changes["CARE_TRACKING_ENVELOPE_FILE"]))!=digest(tracking_envelope):
@@ -244,6 +251,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             if speed:
                 rel=Path("tracking_speed_envelope.json")
                 shutil.copy2(speed_envelope,runtime/rel)
+                changed.append(rel)
+            if stage == "stop_recovery":
+                rel=Path("braking_response.json")
+                shutil.copy2(braking_response,runtime/rel)
                 changed.append(rel)
             # The fixed launcher already requires this exact node before arming.
             # Query the master and the node directly inside its original 3 s limit.
@@ -339,6 +350,7 @@ if __name__ == "__main__":
     parser.add_argument("--safety-native",type=Path)
     parser.add_argument("--tracking-envelope",type=Path)
     parser.add_argument("--speed-envelope",type=Path)
+    parser.add_argument("--braking-response",type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:
         parser.error("Use a short alphanumeric ROS run tag.")
@@ -350,7 +362,7 @@ if __name__ == "__main__":
             args.stage,
             args.native,
             args.source_tree,
-            args.safety_native, args.tracking_envelope, args.speed_envelope,
+            args.safety_native, args.tracking_envelope, args.speed_envelope, args.braking_response,
         ),
         flush=True,
     )

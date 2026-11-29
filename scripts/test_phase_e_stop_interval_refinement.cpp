@@ -66,5 +66,26 @@ int main(int argc, char** argv) {
   double clearance=0.;
   assert(!proveStopInterval(geometry,fk,q,dq,acceleration,reaction,0.,knots.back(),
                             cell,margin,&budget,&clearance));
-  std::cout<<"CHECKS passed for a certified complete subinterval, an exhausted budget, a true collision and a brake transition\n";
+  // At this F2 stop the physical arm crossed its tracking floor after the
+  // nominal brake had been deemed clear. Even the minimum response reserve
+  // must keep this decision protective.
+  q << .0475142425565336,-.0567696133030635,-.0521263323525529,.00161939220405483,
+       -.0301910781133374,.048325097509939,-.0482864780506747;
+  dq << .00207542984877397,-.0728959597982854,-.0208795016872535,-.0403806174862956,
+        .0000233729344211592,-.00011917680820224,.00000132803940769487;
+  const double start=.02+std::abs(dq[3])/.5, finish=.02+std::abs(dq[1])/.5;
+  const Eigen::Vector3d physical_cell(-.1,0.,.7);
+  const double contract=.022918803515;
+  budget=24;
+  assert(proveStopInterval(geometry,fk,q,dq,acceleration,.02,start,finish,
+                           physical_cell,contract,&budget,&clearance));
+  budget=24;
+  assert(!proveStopInterval(geometry,fk,q,dq,acceleration,.02,start,finish,
+                            physical_cell,contract+.001,&budget,&clearance));
+  BrakingResponse domain;
+  domain.max_joint_speed=.08;domain.max_reaction=.04;
+  assert(domain.covers(dq,.02) && !domain.covers(2.*dq,.02) && !domain.covers(dq,.05));
+  assert(brakingVelocity(dq,acceleration,.02,.01).isApprox(dq));
+  assert(brakingVelocity(dq,acceleration,.02,finish+.000001).norm()==0.);
+  std::cout<<"CHECKS passed for continuous positive clearance, true collision, budget, transitions and the physical F2 brake counterexample\n";
 }

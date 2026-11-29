@@ -3,6 +3,7 @@
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
+#include <care_confidence_map/stop_interval_refinement.hpp>
 #include <map>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
 #include <ros/ros.h>
@@ -52,6 +53,7 @@ private:
   bool trace_tracking_inputs_=false;
   uint64_t tracking_grid_received_mono_ns_=0,tracking_joint_received_mono_ns_=0;
   bool refine_stop_sweep_=false;
+  care_confidence_map::BrakingResponse braking_response_;
   std::string stop_input_record_;
   care_confidence_map::VbcPrimitiveModel stop_geometry_;
   care_confidence_map::TrajectoryRiskEvaluator stop_fk_;

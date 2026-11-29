@@ -71,6 +71,7 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
       trace_tracking_inputs_=care_confidence_map::trackingInputTraceEnabled();
       const char* refinement=std::getenv("CARE_STOP_SWEEP_REFINEMENT");
       refine_stop_sweep_=stop_speed_schedule_.enabled() && refinement && std::string(refinement)=="true";
+      if (refine_stop_sweep_) braking_response_.load(urdf,stop_margins_);
       if (!stop_geometry_.load(urdf,{"base_link"},&error) ||
           !stop_fk_.initializeKinematics(urdf,"base_link",&error) ||
           stop_fk_.activeJointNames()!=joint_names_) throw std::runtime_error("stop FK: "+error);
@@ -444,42 +445,61 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
            elapsed_ros>=0. && elapsed_ros<=proof_budget_s;
   };
   constexpr int max_proof_fk=24;
-  int remaining_fk=max_proof_fk, proved=0;
+  int remaining_fk=max_proof_fk, proved=0, original_coarse_tests=0;
+  const bool calibrated=refine_stop_sweep_ && braking_response_.covers(dq_measured_,reaction);
   std::string first_enclosure;
   double minimum_proved_gap=std::numeric_limits<double>::infinity();
   for(size_t k=0;k<frames.size();++k) {
     const auto& unknown=scheduled.empty()?stop_margins_:scheduled[k];
+    const double right=k+1<frame_times.size()?frame_times[k+1]:times.back();
+    TrackingMargins physical_floor;
+    if (refine_stop_sweep_) {
+      physical_floor=calibrated?physicalBrakingFloors(stop_speed_schedule_,q_measured_,dq_measured_,
+            stop_acceleration_,reaction,frame_times[k],right,braking_response_.speed_error)
+          :stop_speed_schedule_.fallback;
+      for (auto& link:physical_floor) {
+        double reserve=braking_response_.reserve.at(link.first);
+        if (!calibrated) reserve=std::max(reserve,stop_speed_schedule_.fallback.at(link.first));
+        link.second=std::max(link.second,unknown.at(link.first))+reserve;
+      }
+    }
     TrackingMargins combined;
     if (!scheduled.empty()) {
       combined=unknown;
       for (auto& item:combined) {
         tracking_min_applied_=std::min(tracking_min_applied_,item.second);
         item.second=std::max(item.second,stop_margins_.at(item.first));
+        if (refine_stop_sweep_) item.second=std::max(item.second,physical_floor.at(item.first));
       }
     }
     const bool clear=visitTrackingTube(frames[k],grid,scheduled.empty()?stop_margins_:combined,0.,
       [&](int x,int y,int z,const Eigen::Vector3d& point,const VbcPrimitive& p,double d,double margin) {
         const auto state=TrackingEvidenceGrid::state(cloud,x,y,z);
         if(state==1) return true;
-        if (state!=2) margin=unknown.at(p.link_name);
-        if (d>margin+1e-12) return true;
+        if (!scheduled.empty())
+          margin=state==2?std::max(unknown.at(p.link_name),stop_margins_.at(p.link_name)):unknown.at(p.link_name);
+        const double proof_floor=refine_stop_sweep_ && state!=2?physical_floor.at(p.link_name):margin;
+        if (d>proof_floor+1e-12) return true;
         std::ostringstream cause;
         cause << (state==2 ? "occupied" : "unknown") << " link=" << p.link_name
               << " center=" << point.transpose() << " distance_lower_m=" << d
               << " tracking_margin_m=" << margin << " stop_t_s=" << frame_times[k]
               << " reaction_s=" << reaction << " measured_stamp_ns=" << latest_joint_state_.header.stamp.toNSec()
               << " map_stamp_ns=" << cloud.header.stamp.toNSec();
+        if(refine_stop_sweep_)
+          cause << " stop_response_reserve_m=" << proof_floor-margin
+                << " calibrated_brake=" << calibrated << " physical_proof_floor_m=" << proof_floor;
         const bool mapped_cell=x>=0 && y>=0 && z>=0 && unsigned(x)<cloud.height &&
             unsigned(y)<cloud.width && unsigned(z)<cloud.fields[4].count;
-        if(refine_stop_sweep_ && state==0 && mapped_cell && remaining_fk>0 && within_budget()) {
+        if(calibrated && state==0 && mapped_cell && remaining_fk>0 && within_budget()) {
           double clearance=0.;
-          const double right=k+1<frame_times.size()?frame_times[k+1]:times.back();
           if (proveStopInterval(stop_geometry_,stop_fk_,q_measured_,dq_measured_,stop_acceleration_,
-                                reaction,frame_times[k],right,point,margin,&remaining_fk,&clearance) &&
+                                reaction,frame_times[k],right,point,proof_floor,&remaining_fk,&clearance) &&
               clearance>1e-12 && within_budget()) {
             if (first_enclosure.empty()) first_enclosure=cause.str();
             minimum_proved_gap=std::min(minimum_proved_gap,clearance);
             ++proved;
+            if (d<=margin+1e-12) ++original_coarse_tests;
             return true;  // This centre only. Continue checking every other solid and centre.
           }
         }
@@ -497,6 +517,7 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
         <<" decision_ns="<<now.toNSec()<<" grid_seq="<<cloud.header.seq<<" tests="<<proved
         <<" fk="<<max_proof_fk-remaining_fk<<" min_proved_gap_m="<<minimum_proved_gap
         <<" elapsed_wall_s="<<(ros::SteadyTime::now()-steady_start).toSec()
+        <<" original_coarse_tests="<<original_coarse_tests
         <<" first_enclosure="<<first_enclosure);
   }
   return {};
