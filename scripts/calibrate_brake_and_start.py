@@ -760,7 +760,9 @@ def worker(out, cohort, session, attempt):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("design", "collect", "worker", "score"))
+    p.add_argument(
+        "action", choices=("design", "collect", "worker", "score", "surface")
+    )
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--cohort", default="main")
     p.add_argument("--per-kind", type=int, default=200)
@@ -768,6 +770,10 @@ def main():
     p.add_argument("--limit", type=int)
     p.add_argument("--session", type=Path)
     p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--trial-index", type=int)
+    p.add_argument("--link")
+    p.add_argument("--stamp-ns", type=int)
+    p.add_argument("--cylinder-vertices", type=int, default=32)
     args = p.parse_args()
     root = args.workspace.resolve()
     out = root / STUDY / "612_round7/g1"
@@ -799,6 +805,21 @@ def main():
             private_launch(root, out, d, ids, args.cohort, args.attempt)
     elif args.action == "worker":
         worker(out, args.cohort, args.session, args.attempt)
+    elif args.action == "surface":
+        from brake_start_surface import export
+
+        if args.trial_index is None:
+            p.error("surface requires --trial-index")
+        result = export(
+            W,
+            out,
+            args.cohort,
+            args.trial_index,
+            args.link,
+            args.stamp_ns,
+            args.cylinder_vertices,
+        )
+        print(result["archive"], result["controls"], result["material_points"])
     else:
         from brake_start_envelope import score
 

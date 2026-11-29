@@ -31,6 +31,7 @@ PHYSICS = np.dtype(
     ]
 )
 N = len(EDGES)
+METHOD_SHA = sha(Path(__file__))
 
 
 def speed_bin(v):
@@ -50,6 +51,14 @@ def physics_slice(path, lo, hi):
     if np.any(np.diff(a["ns"]) != 1_000_000):
         raise ValueError("Incomplete 1 ms physics recording")
     return a
+
+
+def last_executing_reference(ref, trigger, first_stop):
+    cutoff = min(trigger, first_stop - 1)
+    i = np.searchsorted(ref[:, 0], cutoff, side="right") - 1
+    if i < 0:
+        raise ValueError("No reference history preceding the physical stop")
+    return cutoff, ref[i, 8:15]
 
 
 def physical_command_times(record, arrays):
@@ -174,8 +183,10 @@ def measure(args):
     rec = read(path)
     if dest.is_file():
         old = read(dest)
-        if old["input_trial_sha256"] == sha(path) and old["method_sha256"] == sha(
-            Path(__file__)
+        if (
+            old["input_trial_sha256"] == sha(path)
+            and old["method_sha256"] == METHOD_SHA
+            and "pre_stop_issued_reference_lookup_ns" in old.get("pending", {})
         ):
             return old
     design_file = co / "design.json"
@@ -312,9 +323,18 @@ def measure(args):
     signed = signed_velocity(ts)
     signed[ts >= first_stop_tick] = 0.0
     trig_signed = signed_velocity(np.array([trig]))[0]
-    trig_issued = recent("ref", trig, slice(8, 15))
+    raw_same_stamp_reference = recent("ref", trig, slice(8, 15))
+    # A native safety stop sometimes sends its zero reference in exactly the
+    # same ROS millisecond as the injected request. That command is a result of
+    # braking. Only a reference from an executing pre-stop tick can index s.
+    issued_lookup_ns, trig_issued = last_executing_reference(ref, trig, first_stop_tick)
     pending = dict(
         initial_commands_rad_s=commands(begin),
+        braking_tick_shares_trigger_ros_time=bool(first_stop_tick == trig),
+        raw_reference_at_trigger_including_first_stop_max_rad_s=float(
+            np.max(np.abs(raw_same_stamp_reference))
+        ),
+        pre_stop_issued_reference_lookup_ns=int(issued_lookup_ns),
         trigger_commands_rad_s=commands(trig),
         trigger_true_max_dq_rad_s=float(np.max(np.abs(pg["v"][i0]))),
         trigger_latest_issued_reference_max_rad_s=float(np.max(np.abs(trig_issued))),
@@ -470,7 +490,7 @@ def measure(args):
         input_raw_npz_sha256=sha(zpath),
         physics_slice_sha256=hashlib.sha256(pg.tobytes()).hexdigest(),
         session=rec["session"],
-        method_sha256=sha(Path(__file__)),
+        method_sha256=METHOD_SHA,
     )
     save_json(dest, result)
     return result
@@ -732,7 +752,7 @@ def score(root, w, out, cohort, complete=True):
                         artifact_sha256=hash_before,
                         wall_ns=time.time_ns(),
                         training_trials=len(trained),
-                        source_sha256=sha(Path(__file__)),
+                        source_sha256=METHOD_SHA,
                         design_sha256=sha(co / "design.json"),
                         frozen_before_opening_validation_stratum_maxima=True,
                     ),
@@ -764,7 +784,8 @@ def score(root, w, out, cohort, complete=True):
                 [r for r in rec if r["split"] == "validation"],
             )
         save_json(
-            out / "brake_start_envelope.json", read(out / (selected + "_brake_start.json"))
+            out / "brake_start_envelope.json",
+            read(out / (selected + "_brake_start.json")),
         )
         save_json(
             out / "freeze.json",
@@ -774,7 +795,7 @@ def score(root, w, out, cohort, complete=True):
                 sha256=sha(out / "brake_start_envelope.json"),
                 design_sha256=sha(co / "design.json"),
                 main_trials=len(rec),
-                source=sha(Path(__file__)),
+                source=METHOD_SHA,
             ),
         )
     if cohort != "main":

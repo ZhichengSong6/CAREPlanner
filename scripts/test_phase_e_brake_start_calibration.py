@@ -2,6 +2,7 @@
 """Pure arithmetic/control-contract regressions; real Gazebo evidence has separate receipts."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 import unittest
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(W / "scripts"))
 from brake_start_envelope import (
     PHYSICS,
     empty_link,
+    last_executing_reference,
     max_by_bin,
     monotone,
     physical_command_times,
@@ -20,7 +22,8 @@ from brake_start_envelope import (
 )
 from brake_start_trials import MODEL, RobotGeometry, kinematics, profile
 from calibrate_brake_and_start import require_no_task
-from calibrate_tracking_envelope import primitive_samples
+from calibrate_tracking_envelope import primitive_samples, save_json, sha
+from brake_start_surface import export
 
 
 class CalibrationTests(unittest.TestCase):
@@ -105,6 +108,65 @@ class CalibrationTests(unittest.TestCase):
         for (t, q, v), (s, p, u) in zip(knots, knots[1:]):
             np.testing.assert_allclose(p - q, 0.5 * (s - t) * (v + u), atol=1e-13)
             self.assertLessEqual(np.max(abs(u - v)) / (s - t), 0.470001)
+
+    def test_surface_export_reconstructs_actual_and_reference_from_authoritative_urdf(
+        self,
+    ):
+        g = RobotGeometry(W / MODEL)
+        links, unused = kinematics(g)
+        q = np.zeros((2, 7))
+        q[1, 3] = 0.2
+        pose = g.poses(links, q)
+        with TemporaryDirectory() as d:
+            out = Path(d)
+            base = out / "main"
+            (base / "cycles").mkdir(parents=True)
+            payload = base / "cycles/0007.npz"
+            real = np.stack([pose[l] for l in links], axis=1)
+            np.savez(
+                payload,
+                t_ns=[10, 20],
+                links=links,
+                physical_fk=real,
+                reference_fk=real[::-1],
+            )
+            save_json(base / "design.json", dict(urdf_sha256=g.sha))
+            save_json(
+                base / "measured/0007.json", dict(cycle_evidence_sha256=sha(payload))
+            )
+            m = export(W, out, "main", 7, "link4", 10)
+            with np.load(base / "surfaces" / m["archive"]) as data:
+                self.assertEqual(data["measured_surface_xyz_m"].shape[0], 1)
+                local = data["link_local_material_points"]
+                transforms = pose["link4"]
+                np.testing.assert_allclose(
+                    data["measured_surface_xyz_m"][0],
+                    local @ transforms[0, :3, :3].T + transforms[0, :3, 3],
+                )
+                np.testing.assert_allclose(
+                    data["reference_surface_xyz_m"][0],
+                    local @ transforms[1, :3, :3].T + transforms[1, :3, 3],
+                )
+                self.assertGreater(
+                    np.max(
+                        abs(
+                            data["measured_surface_xyz_m"]
+                            - data["reference_surface_xyz_m"]
+                        )
+                    ),
+                    0.001,
+                )
+
+    def test_shared_trigger_and_stop_clock_preserves_the_live_reference_speed(self):
+        references = np.zeros((3, 15))
+        references[:, 0] = [90, 100, 110]
+        references[:, 8] = [0.4, 0.0, 0.0]
+        t, v = last_executing_reference(references, 100, 100)
+        self.assertEqual(t, 99)
+        self.assertEqual(v[0], 0.4)
+        t, v = last_executing_reference(references, 90, 100)
+        self.assertEqual(t, 90)
+        self.assertEqual(v[0], 0.4)
 
     def test_latency_includes_command_delivery_and_first_applied_braking(self):
         token = 222
