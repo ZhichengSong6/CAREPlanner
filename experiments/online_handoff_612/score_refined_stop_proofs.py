@@ -255,10 +255,29 @@ def verify(root, phase, tag):
             for code, name in ((0, "unknown"), (2, "occupied"))
         }
         o["independent_replay"] = speed_stop_bounds(
-            model, geom, curve, types, fixed, art, stop_bounds, a, f
+            model,
+            geom,
+            curve,
+            types,
+            fixed,
+            art,
+            stop_bounds,
+            a,
+            f,
+            native_reaction=dt + 1 / hz,
         )
         o["independent_response_proof"] = speed_stop_bounds(
-            model, geom, curve, types, fixed, art, stop_bounds, a, f, response
+            model,
+            geom,
+            curve,
+            types,
+            fixed,
+            art,
+            stop_bounds,
+            a,
+            f,
+            response,
+            native_reaction=dt + 1 / hz,
         )
     out = d / "f3/refined_proofs"
     out.mkdir(parents=True, exist_ok=True)

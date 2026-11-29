@@ -10,6 +10,7 @@ sys.path.insert(
 )
 from actual_f2_stop_sweeps import measured_stop_verdict, owner_interval
 from replay_f3_braking_decision import result as native_replay_result
+from replay_f2_gate_on_f3 import stationary_owners
 from score_tracking_stops import s4_decision
 from score_refined_stop_proofs import decisions, group_by_owner
 
@@ -24,6 +25,49 @@ def receipt(owner, t):
 
 
 class Tests(unittest.TestCase):
+    def test_stationary_buffer_stops_distinguish_consecutive_accepted_owners_and_domain(
+        self,
+    ):
+        def event(owner, t, v=0.0, phase=0.0, extra=True, calibrated=True):
+            return dict(
+                buffer_only_at_failed_cell=extra,
+                signed_stop=dict(
+                    execution_stamp_ns=owner,
+                    decision_ros_ns=t,
+                    native_stop_t_s=phase,
+                    used_dq=[v] * 7,
+                    calibrated_brake=calibrated,
+                    link="link4",
+                    center_m=[0, 0, 0.7],
+                    native_distance_lower_m=0.025,
+                    native_margin_m=0.012,
+                    stop_response_reserve_m=0.014,
+                ),
+            )
+
+        rows = [
+            event(1, 10),
+            event(2, 20, v=1e-8, calibrated=False),
+            event(3, 30, v=1.1e-8),
+            event(4, 40),
+            event(5, 50, phase=0.01),
+            event(6, 60, extra=False),
+        ]
+        x = stationary_owners(rows, list(range(1, 7)))
+        self.assertEqual(
+            (
+                x["count"],
+                x["first_ns"],
+                x["last_ns"],
+                x["calibrated"],
+                x["outside_calibrated"],
+            ),
+            (3, 10, 40, 2, 1),
+        )
+        self.assertEqual(
+            [r["owners"] for r in x["consecutive_accepted_owners"]], [2, 1]
+        )
+
     def test_same_row_in_two_logs_counts_once_and_distinct_ticks_have_one_owner(self):
         a = receipt(51, 60)
         b = receipt(51, 70)

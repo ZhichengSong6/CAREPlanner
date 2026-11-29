@@ -4,7 +4,6 @@ import argparse
 import json
 import re
 from pathlib import Path
-import sys
 from zipfile import ZipFile
 
 import numpy as np
@@ -12,7 +11,6 @@ import numpy as np
 from audit_mount_envelope import open_bag, replay
 from calibrate_tracking_envelope import (
     JOINT_TOPIC,
-    MODEL,
     SLOP,
     resolve,
     save_json,
@@ -59,14 +57,19 @@ def whole_robot_stop_clearance(geometry, curve, cell, margin):
     )
 
 
+def stop_knot_times(v, acceleration, reaction, hold_s=None):
+    times = np.r_[0.0, reaction, reaction + np.abs(v) / acceleration]
+    if hold_s is not None:
+        times = np.r_[times, reaction + (np.abs(v) / acceleration).max() + hold_s]
+    return np.unique(times)
+
+
 def stop_path(q, v, acceleration, age_s, period_s):
     if min(age_s, period_s) < 0 or np.any(acceleration <= 0):
         raise ValueError("Invalid stopping contract")
     reaction = age_s + period_s
     duration = np.abs(v) / acceleration
-    times = np.unique(
-        np.r_[0.0, reaction, reaction + duration, reaction + duration.max() + period_s]
-    )
+    times = stop_knot_times(v, acceleration, reaction, period_s)
     brake_t = np.maximum(0.0, np.minimum(times[:, None] - reaction, duration))
     pre = np.minimum(times[:, None], reaction)
     p = q + v * pre + v * brake_t - 0.5 * np.sign(v) * acceleration * brake_t**2

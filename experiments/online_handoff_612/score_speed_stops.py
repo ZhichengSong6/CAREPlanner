@@ -3,6 +3,7 @@
 import numpy as np
 from f2_speed_calibration import ee_speed, group_speed
 from f2_speed_margins import interval_margins, margin_at_state, speed_offset_lengths
+from replay_tracking_envelope_incident import stop_knot_times
 from signed_path_clearance import center_curve
 
 
@@ -153,6 +154,7 @@ def speed_stop_bounds(
     brake_accel=None,
     native_trigger=None,
     response=None,
+    native_reaction=None,
 ):
     # The generic replay adds one stationary sample for reporting. The native detector ends
     # exactly when its last joint reaches zero speed. That final observed velocity may retain
@@ -160,6 +162,17 @@ def speed_stop_bounds(
     q = path[:-1, :7]
     v = path[:-1, 7:14]
     t = path[:-1, -1] * 1e-9
+    if native_reaction is not None and brake_accel is not None:
+        # The diagnostic path stores floating nanoseconds. At numerical rest, two distinct
+        # native double-second stop knots can round to identical seconds after that conversion.
+        direct = stop_knot_times(v[0], brake_accel, native_reaction)
+        if len(direct) != len(t) or not np.allclose(
+            1e9 * direct, path[:-1, -1], rtol=2e-14, atol=1e-6
+        ):
+            raise ValueError(
+                "Native reaction and seven braking discontinuities differ from the stored trajectory"
+            )
+        t = direct
     moving = np.array([p["link"] in fixed for p in signed.primitives])
     knot, c, a, b = native_segments(q, v, t, signed.lever[moving], brake_accel)
     h = np.diff(t)[knot]

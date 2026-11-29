@@ -21,6 +21,70 @@ from replay_f3_braking_decision import (
 from slow_motion_attribution import write_csv
 
 
+def stationary_owners(events, accepted):
+    """A reported zero-phase buffer stop must identify an actually accepted owner and its native seven speeds."""
+    order = {v: i for i, v in enumerate(accepted)}
+    hits = []
+    for d in events:
+        e = d["signed_stop"]
+        if (
+            d["buffer_only_at_failed_cell"]
+            and e["native_stop_t_s"] == 0.0
+            and len(e["used_dq"]) == 7
+            and max(map(abs, e["used_dq"])) <= 1e-8
+        ):
+            hits.append(
+                dict(
+                    owner=e["execution_stamp_ns"],
+                    decision_ns=e["decision_ros_ns"],
+                    calibrated=e["calibrated_brake"],
+                    link=e["link"],
+                    center_m=e["center_m"],
+                    max_joint_rad_s=max(map(abs, e["used_dq"])),
+                    lower_m=e["native_distance_lower_m"],
+                    original_margin_m=e["native_margin_m"],
+                    reserve_m=e["stop_response_reserve_m"],
+                    accepted_order=order.get(e["execution_stamp_ns"]),
+                )
+            )
+    if len(set(h["owner"] for h in hits)) != len(hits):
+        raise ValueError("Duplicate physical owner among stationary stop receipts")
+    runs = []
+    for h in hits:
+        if (
+            not runs
+            or h["accepted_order"] is None
+            or runs[-1][-1]["accepted_order"] is None
+            or h["accepted_order"] != runs[-1][-1]["accepted_order"] + 1
+        ):
+            runs.append([])
+        runs[-1].append(h)
+
+    def span(run):
+        return dict(
+            owners=len(run),
+            first_ns=run[0]["decision_ns"],
+            last_ns=run[-1]["decision_ns"],
+            span_ros_s=(run[-1]["decision_ns"] - run[0]["decision_ns"]) * 1e-9,
+            first_owner=run[0]["owner"],
+            last_owner=run[-1]["owner"],
+        )
+
+    return dict(
+        count=len(hits),
+        first_ns=hits[0]["decision_ns"] if hits else None,
+        last_ns=hits[-1]["decision_ns"] if hits else None,
+        span_ros_s=(hits[-1]["decision_ns"] - hits[0]["decision_ns"]) * 1e-9
+        if hits
+        else None,
+        calibrated=sum(h["calibrated"] for h in hits),
+        outside_calibrated=sum(not h["calibrated"] for h in hits),
+        with_tracker_acceptance=sum(h["accepted_order"] is not None for h in hits),
+        consecutive_accepted_owners=[span(run) for run in runs],
+        owners=hits,
+    )
+
+
 def compare(root, tag, binary, compile_receipt):
     d = root / STUDY / "612_round6"
     stage = d / "f3"
@@ -116,6 +180,17 @@ def compare(root, tag, binary, compile_receipt):
             )
     counts = Counter(x["full_F2"] for x in out)
     destination = d / "f3/old_gate_counterfactual"
+    timeline = read(stage / "window_scores" / (tag + ".json"))["timeline"][
+        "trajectories"
+    ]
+    accepted = [
+        q["exec_ns"]
+        for q in sorted(
+            (v for v in timeline if v.get("tracker_accept_ros_s") is not None),
+            key=lambda v: v["tracker_accept_ros_s"],
+        )
+    ]
+    still = stationary_owners(out, accepted)
     z = dict(
         tag=tag,
         geometry_stops=len(out),
@@ -128,6 +203,14 @@ def compare(root, tag, binary, compile_receipt):
         full_grid_F2_would_stop=counts["would_stop"],
         full_grid_F2_would_pass=counts["would_pass"],
         full_grid_F2_unresolved=counts["unresolved"],
+        stationary_t0_buffer_only_owners=still["count"],
+        stationary_t0_ros_span_s=still["span_ros_s"],
+        stationary_t0_in_calibration=still["calibrated"],
+        stationary_t0_outside_calibration=still["outside_calibrated"],
+        stationary_t0_longest_consecutive_owners=max(
+            (r["owners"] for r in still["consecutive_accepted_owners"]), default=0
+        ),
+        stationary_t0_detail=still,
         actual_archive_sha256=source["sources"]["archive_sha256"],
         braking_response_sha256=resp_hash,
         speed_sha256=speed_hash,
@@ -146,6 +229,7 @@ def compare(root, tag, binary, compile_receipt):
                 if k
                 not in (
                     "events",
+                    "stationary_t0_detail",
                     "scope",
                     "native_build_sha256",
                     "physical_bag_sha256",

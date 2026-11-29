@@ -16,6 +16,48 @@ from score_round6_online import PARTS, observed_metric, six_metrics
 
 
 class ScoringTests(unittest.TestCase):
+    def test_replay_preserves_native_double_second_knots_at_physical_rest(self):
+        from replay_tracking_envelope_incident import stop_path
+
+        v = np.array(
+            [
+                5.91806536049724e-19,
+                3.56187762332125e-18,
+                -7.09940925020759e-18,
+                1.12281817268527e-17,
+                -1.96325479306201e-18,
+                5.27697277128543e-18,
+                -4.07350783920925e-18,
+            ]
+        )
+        a = np.full(7, 0.5)
+        path = stop_path(np.zeros(7), v, a, 0.012, 0.01)
+        self.assertTrue(np.any(np.diff(path[:-1, -1] * 1e-9) == 0))
+
+        def intervals(_geometry, _artifact, _q0, _q1, _c, h, _begin, _end):
+            self.assertTrue(np.all(h > 0))
+            return np.zeros(len(h)), np.zeros(len(h)), {"link2": np.full(len(h), 0.01)}
+
+        with patch.object(
+            sweep, "interval_margins", side_effect=intervals
+        ), patch.object(
+            sweep, "margin_at_state", return_value=(0.0, 0, {"link2": 0.01})
+        ):
+            checked = sweep.speed_stop_bounds(
+                None,
+                SimpleNamespace(primitives=[{"link": "link2"}], lever=np.zeros((1, 7))),
+                path,
+                {"unknown": (np.ones(1, bool), np.ones(1, bool))},
+                {"link2": 0.01},
+                {},
+                lambda *args, **kwargs: dict(
+                    lower_extra_m=0.008, upper_extra_m=0.009, witness=None
+                ),
+                a,
+                native_reaction=0.012 + 0.01,
+            )
+        self.assertEqual(checked["native_swept_frames"], 6)
+
     def test_native_unknown_and_occupied_do_not_share_one_margin(self):
         signed = SimpleNamespace(primitives=[{"link": "link2"}], lever=np.zeros((1, 7)))
         path = np.zeros((4, 22))

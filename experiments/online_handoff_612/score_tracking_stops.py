@@ -10,7 +10,7 @@ import numpy as np
 from audit_mount_envelope import open_bag, replay
 from compute_fixed_mount_mask import distance, radius
 from observation_gain import INF, read, sha
-from replay_tracking_envelope_incident import stop_path
+from replay_tracking_envelope_incident import stop_knot_times, stop_path
 from signed_path_clearance import center_curve, midpoints_and_bounds
 from slow_motion_attribution import messages, rows
 from unknown_distance_tracking import candidate_box, LIFETIME, RAY_TOPIC
@@ -512,7 +512,7 @@ def stop_result(
         else "other"
     )
 
-    def sweep(path, map_time, sure, maybe, observed=None):
+    def sweep(path, map_time, sure, maybe, observed=None, reaction=None):
         exact = (
             selected_grid
             if reason in ("unknown", "occupied")
@@ -549,6 +549,7 @@ def stop_result(
             stop_bounds,
             brake_accel=accel,
             native_trigger=event if observed and "native_stop_t_s" in event else None,
+            native_reaction=reaction,
         )
 
     times = np.array(sorted(samples), np.int64)
@@ -596,7 +597,7 @@ def stop_result(
                     continue
                 _, q, v = samples[s]
                 curve = stop_path(q, v, accel, 0.0, 1 / rate)
-                br = sweep(curve, t, sure, maybe)
+                br = sweep(curve, t, sure, maybe, reaction=1 / rate)
                 diagnostic.append(
                     dict(measured_stamp_ns=s, elapsed_ns_from_decision=s - t, **br)
                 )
@@ -640,14 +641,18 @@ def stop_result(
         _, q, v = samples[s]
         age = (t - s) * 1e-9
         p = stop_path(q, v, accel, age, 1 / rate)
-        br = sweep(p, map_time, sure, maybe, observed)
+        br = sweep(p, map_time, sure, maybe, observed, age + 1 / rate)
         trials.append(dict(measured_stamp_ns=s, age_s=age, **br))
         if event.get("center_m"):
             columns = [
                 i for i, v in enumerate(signed.primitives) if v["link"] == event["link"]
             ]
             c = replay.COORDS[target][None, :]
-            curve = center_curve(p[:, :7], p[:, 7:14], p[:, -1] * 1e-9)
+            curve = center_curve(
+                p[:, :7],
+                p[:, 7:14],
+                stop_knot_times(v, accel, age + 1 / rate, 1 / rate),
+            )
             hi = float(signed.solid_distances(p[:, :7], c)[:, 0, columns].min())
             lo = -np.inf
             for divisions in (1, 2, 4, 8, 16, 32, 64):
@@ -956,6 +961,7 @@ def safety_replay(workspace, stage, tag, calibration):
                     acl,
                     s,
                     response_model,
+                    native_reaction=age + 1 / rate,
                 )
             s["selected_native_grid_recorded"] = key in native_grids
             s["signed_geometry_uses_exact_native_grid"] = key in native_grids and s[
