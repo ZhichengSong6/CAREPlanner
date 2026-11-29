@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -13,6 +14,7 @@ from audit_mount_envelope import replay
 from oracle_exploration import metrics, receipt_bounds, INF
 from oracle_ray_model import load_native, raw_world_endpoint
 from oracle_native_sync import aggregate_by_revision
+from oracle_first_step import ray_record
 
 
 class OracleRasterTests(unittest.TestCase):
@@ -102,6 +104,20 @@ class OracleRasterTests(unittest.TestCase):
         xyz, flat = raw_world_endpoint(self.camera, (0.0, 0.0), 0.45)
         self.assertEqual(values[flat], 2)
         self.assertEqual(xyz[2], float(np.float32(0.45)))
+
+    def test_first_known_free_traverse_keeps_the_distinct_finite_endpoint(self):
+        mapped = self.map(0.45, 1)
+        free = int(replay.indices(np.array([[0.0, 0.0, 0.30]]))[0])
+        pixel = np.zeros(replay.N, np.int32)
+        surface = np.zeros(replay.N, np.int32)
+        rays = (np.array([0.45]), np.array([0]), np.array([1]))
+        optics = SimpleNamespace(
+            pixels=self.ray, uv=np.array([[0, 0]]), names=["test_wall"]
+        )
+        src = ray_record(optics, self.camera, 6, mapped, pixel, surface, rays, free)
+        self.assertEqual(src["mapped_evidence"], "free_segment")
+        self.assertFalse(src["endpoint_in_cell"])
+        self.assertEqual(mapped[src["raw_endpoint_flat"]], 2)
 
     def test_duplicate_support_and_independent_native_receipts(self):
         prior = np.array([True, False, False, False])
