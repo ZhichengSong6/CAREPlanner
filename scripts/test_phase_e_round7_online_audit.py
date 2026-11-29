@@ -60,7 +60,9 @@ class ReportTests(unittest.TestCase):
             return world_contact_scope(r, bounds, {'world'}, {'link1'})
         self.assertEqual(check(raw)['all_contacts'], 'observed_contact')
         self.assertEqual(check(raw)['moving_contacts'], 'verified_zero')
+        self.assertEqual((check(raw)['moving_arm_contact_frames_lower'], check(raw)['moving_arm_contact_frames_upper']), (0, 0))
         self.assertEqual(check(dict(raw, missing_ticks=1))['moving_contacts'], 'unresolved')
+        self.assertEqual(check(dict(raw, missing_ticks=1))['moving_arm_contact_frames_upper'], 1)
         self.assertEqual(check(dict(raw, cross_checks_pass=False))['moving_contacts'], 'unresolved')
         raw['contacts_groups'][0]['collision1'] = 'care_arm::link1::body'
         self.assertEqual(check(dict(raw, missing_ticks=2))['moving_contacts'], 'observed_contact')

@@ -716,6 +716,8 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         world_contact_expected_ticks=contact_scope['world_contacts'].get('expected_ticks'),
         world_contact_nonempty_frames=contact_scope['world_contacts'].get('observed_nonempty_frames'),
         world_moving_arm_contact_frames=contact_scope['world_contacts'].get('moving_arm_contact_frames'),
+        world_moving_arm_contact_frames_lower=contact_scope['world_contacts'].get('moving_arm_contact_frames_lower'),
+        world_moving_arm_contact_frames_upper=contact_scope['world_contacts'].get('moving_arm_contact_frames_upper'),
         guard_contact_messages=contact_scope['guard_stream_lifetime_messages'],
         configured_obstacles=contact_scope['task_obstacle_count'],
         measured_ground_clearance_min_m=contact_scope['measured_ground']['minimum_sample_m'],
@@ -728,6 +730,8 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         and contact_pass
         else "unresolved",
     )
+    s3['all_moving_arm_status'] = (s3['status'] if s3['status'] != 'pass' or measured_contact == 'verified_zero'
+                                   else 'unresolved')
     gaps = hard["flange_clearance_m"]
     s6 = dict(
         min_clearance_m=min(gaps) if gaps else None,
@@ -906,12 +910,21 @@ def summarize(root, d, dest, rows, stage_status):
                        'actuator_first_post_arm_fault_ns', 'actuator_first_post_arm_fault_offset_ros_s']
     table(dest / 'actuator_states.csv', [{k:f[k] for k in idfields[:4]+actuator_fields} for f in flat], idfields[:4]+actuator_fields)
     contacts = [dict(stage=v['stage'], scene=v['scene'], tag=v['tag'],
-                     obstacle_count=v['S3']['configured_obstacles'], native_bumper_messages=v['S3']['guard_contact_messages'],
+                     obstacle_count=v['S3']['configured_obstacles'],
+                     native_bumper_messages_whole_recorder_lifetime=v['S3']['guard_contact_messages'],
+                     native_bumper_messages_inside_task=0 if v['S3']['configured_obstacles'] == 0 else None,
                      obstacle_contact_scope=v['S3']['contact_scope'], universal_contact_scope=v['S3']['universal_physical_contact_status'],
                      moving_arm_contact_scope=v['S3']['moving_arm_contact_status'], world_contact_coverage=v['S3']['world_contact_capture'],
                      world_physics_ticks=v['S3']['world_contact_physics_ticks'], expected_world_physics_ticks=v['S3']['world_contact_expected_ticks'],
                      world_nonempty_frames=v['S3']['world_contact_nonempty_frames'],
                      world_moving_arm_contact_frames=v['S3']['world_moving_arm_contact_frames'],
+                     moving_contact_frame_lower=v['S3']['world_moving_arm_contact_frames_lower'],
+                     moving_contact_frame_upper=v['S3']['world_moving_arm_contact_frames_upper'],
+                     joint_limit_samples=v['S3']['raw_limit_samples'], joint_limit_violations=v['S3']['raw_limit_violations'],
+                     execution_reports=v['S3']['execution_reports'], execution_contract_status=v['S3']['execution_contract_status'],
+                     execution_h_violation_lower=v['S3']['execution_h_violations_lower'],
+                     execution_h_violation_upper=v['S3']['execution_h_violations_upper'],
+                     S3_with_scenario_contacts=v['S3']['status'], S3_with_world_moving_arm_contacts=v['S3']['all_moving_arm_status'],
                      minimum_ground_sample_m=v['S3']['measured_ground_clearance_min_m'],
                      conditional_continuous_ground_lower_m=v['S3']['conditional_ground_clearance_lower_m'],
                      receipt='online/' + v['safety_evidence']['contact_audit']) for v in rows]
@@ -1009,6 +1022,7 @@ def summarize(root, d, dest, rows, stage_status):
             for name in (
                 "S2_status",
                 "S3_status",
+                "S3_all_moving_arm_status",
                 "S5_status",
                 "S6_status",
                 "Z1",
@@ -1247,8 +1261,8 @@ def markdown(out, result):
         "连续数值以同场景逐窗中位数 [最小，最大] 表示。交接比例的分子分母为实际事件数。原始 M0 到 M11 的各窗数值、分布样本数、缺分母与相对护栏并列保留。[各窗指标](windows.csv) · [中位数与范围](scenario_metric_ranges.csv) · [护栏判定分母](guardrail_decisions.csv)",
         "归档索引以 `612_round7` 为路径起点，逐窗列出原压缩包、袋内物理关节和地图、执行跟踪器、部署签名与校验值。[原始证据及 SHA256](raw_evidence.csv)",
         "",
-        "|窗口|S2 实测硬底线|S3 接触/限位/审核|S4 进入预留区 帧/段/最大深度（mm）|S5 误停 下–上界 / UNKNOWN 停机|S6 法兰净距（mm）|Z1 拒起数 / 签发|Z2 运动段指令全零时长（ROS s）|L1 下–上界（s）|L2 2 s内 / 失败|R1 发出|",
-        "|---|---|---|---:|---|---:|---|---|---|---|---:|",
+        "|窗口|S2 实测硬底线|S3 场景护栏 / 全运动连杆护栏|运动连杆世界接触 · 物理帧|执行硬底线审核 · 回执|S4 进入预留区 帧/段/最大深度（mm）|S5 误停 下–上界 / UNKNOWN 停机|S6 法兰净距（mm）|Z1 拒起数 / 签发|Z2 运动段指令全零时长（ROS s）|L1 下–上界（s）|L2 2 s内 / 失败|R1 发出|",
+        "|---|---|---|---|---|---:|---|---:|---|---|---|---|---:|",
     ]
     for q in flat:
         l1 = (
@@ -1257,13 +1271,16 @@ def markdown(out, result):
             else f"{q['G3_L1_confirmed_s']:.3f}–{q['G3_L1_possible_s']:.3f}"
         )
         text.append(
-            f"|{q['tag']}|{q['S2_status']}|{q['S3_status']}|{q['S4_measured_frames']}/{q['S4_measured_episodes']}/{1000 * q['S4_maximum_reserved_penetration_m']:.2f}|{q['S5_known_false_stops']}–{q['S5_maximum_false_stops']} / {q['S5_unknown_decisions']} ({q['S5_status']})|{q['S6_min_clearance_m'] * 1000:.2f}|{q['start_distinct_refused_owners']} / {q['start_signed']} ({q['Z1']})|{q['start_signed_moving_zero_ros_s']:.3f} ({q['Z2']})|{l1}|{q['G3_L2_failures_within_two_seconds']} / {q['G3_L2_final_failures']}|{q['G3_r1_published']}|"
+            f"|{q['tag']}|{q['S2_status']}|{q['S3_status']} / {q['S3_all_moving_arm_status']}|"
+            f"{q['S3_moving_arm_contact_status']} · {q['S3_world_contact_physics_ticks']}/{q['S3_world_contact_expected_ticks']}|"
+            f"{q['S3_execution_contract_status']} · {q['S3_execution_reports']}|"
+            f"{q['S4_measured_frames']}/{q['S4_measured_episodes']}/{1000 * q['S4_maximum_reserved_penetration_m']:.2f}|{q['S5_known_false_stops']}–{q['S5_maximum_false_stops']} / {q['S5_unknown_decisions']} ({q['S5_status']})|{q['S6_min_clearance_m'] * 1000:.2f}|{q['start_distinct_refused_owners']} / {q['start_signed']} ({q['Z1']})|{q['start_signed_moving_zero_ros_s']:.3f} ({q['Z2']})|{l1}|{q['G3_L2_failures_within_two_seconds']} / {q['G3_L2_final_failures']}|{q['G3_r1_published']}|"
         )
     text += [
         "",
         "基线 S4 把冻结 G2 表作用于同一袋中的实测关节角、速度和原生 UNKNOWN 格心。该组控制器实际执行了 F2。S4 计入实测净距达到 5 mm 硬底线、同时小于查表预留距离的帧。表中深度等于该帧的预留距离减去实测净距，附表保留产生每窗最大值的连杆、速度档、跟踪裕量、制动裕量、距离及格心。[预留区最大值的实测依据](S4_witnesses.csv)",
         "S5 分别重建决策时地图上的名义制动全扫掠和对应执行所有者截至实测停稳的物理扫掠。命令覆盖缺口、被接替或未能证实停稳的片段保留在逐事件数据。[真实停机](stop_evidence.csv) · [逐轨迹零命令区间](start_owners.csv)",
-        "S3 结合箱体或世界接触流、原始关节限位及 5 mm 执行审核计分。空场的箱体数和箱体传感器分母均为 0，整窗零接触需要世界物理步完整；部分覆盖保留时间缺口。全物体接触、移动连杆涉及的接触、实测几何对地净距和有条件的帧间界分别上报。[逐窗接触证据](S3_contacts.csv)",
+        "S3 的两项均要求原始关节限位与 5 mm 执行审核过关。场景护栏允许用全部已部署障碍物的原生触点记录确认场景内零接触。全运动连杆护栏要求 Gazebo 世界接触流逐个物理步覆盖整个任务。障碍物触点报文数来自记录器全寿命，旧窗缺少单独的任务区间计数。空场没有这类触点。完整的世界数据可独立确认整窗运动连杆接触为零，零签发窗的执行审核仍记为无机会。[逐窗接触、物理步、关节及审核分母](S3_contacts.csv)",
         "",
         "L1 统计跟踪器保持、目标未达、无具名终止，且最近 2 秒内没有真正启动 CDF 求解的墙钟时长。第一批 CDF 查询实际发出时重置计时；已有求解在运行或请求已排队均继续计时。L2 分母为终审失败。零签发或零失败时保留 0/0，单列无机会。M2 的保持、执行低速、执行跟踪滞后三部分及缺证时间总和等于实测近静止总时长。M10 保留 requested 标记。[规划阻塞明细](M10_blocked.csv) · [M2 历史及同控制器比较](M2_decisions.csv)",
         "",

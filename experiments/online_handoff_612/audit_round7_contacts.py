@@ -93,12 +93,20 @@ def world_contact_scope(payload, bounds, fixed, moving):
     if native_moving is not None and not ambiguous and bool(native_moving) != moving_hit:
         raise ValueError('Native pair label and physical URDF link identity disagree')
     valid = payload.get('cross_checks_pass') is True
+    expected = payload['expected_ticks']
+    moving_pairs = [p for p in classified if 'moving' in p['roles']]
+    observed_lower = int(native_moving) if native_moving is not None else max((p.get('physics_frames', 1) for p in moving_pairs), default=0)
+    observed_upper = count if ambiguous else int(native_moving) if native_moving is not None else min(
+        count, sum(p.get('physics_frames', count) for p in moving_pairs))
+    lower = observed_lower if valid else 0
+    upper = min(expected, observed_upper + payload['missing_ticks']) if valid and (full or payload['missing_ticks'] > 0) else expected
     return dict(coverage='all_physics_ticks' if full else 'partial' if payload['observed_ticks'] else 'no_world_frames',
                 all_contacts='observed_contact' if valid and count else 'verified_zero' if full else 'unresolved',
                 moving_contacts='observed_contact' if valid and moving_hit else 'verified_zero' if full and not ambiguous else 'unresolved',
                 expected_ticks=payload['expected_ticks'], observed_ticks=payload['observed_ticks'],
                 missing_ticks=payload['missing_ticks'], max_internal_gap_ns=payload.get('max_internal_gap_ns'),
                 observed_nonempty_frames=count, moving_arm_contact_frames=native_moving,
+                moving_arm_contact_frames_lower=lower, moving_arm_contact_frames_upper=upper,
                 observed_categories=payload.get('observed_contact_frames_by_category', {}),
                 clock_and_source_checks_pass=valid, pairs=classified)
 
