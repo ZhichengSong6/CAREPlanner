@@ -48,7 +48,7 @@ def inspect(optics,body,heads,target):
     return why,rays,pix,obj,hits,self_free
 
 
-def inverse(scene,sid,n,rng,world_guided):
+def inverse(scene,sid,n,rng,world_guided,ground_corner=False):
     optics=scene.optics;robot=optics.robot;head=FRAMES[sid]
     joints=[next(j for j in robot.parents.values() if j.name==k) for k in robot.joints]
     path=set();cursor=head
@@ -59,6 +59,12 @@ def inverse(scene,sid,n,rng,world_guided):
     q[n*3//4:]=rng.uniform(scene.cert.lower,scene.cert.upper,(n-n*3//4,7))
     target=replay.COORDS[TARGET]+rng.uniform(-.023,.023,(n,3))
     px=rng.integers(len(optics.pixels),size=n)
+    if ground_corner:
+        # For a ground return below this high target, only the outer pixel
+        # angles can span 0.725 m between near and far optical-z limits.
+        target[:,2]=rng.uniform(.725001,.742,n)
+        lens=np.sqrt(1.+np.sum(optics.pixels**2,axis=1))
+        px=rng.choice(np.flatnonzero(lens>.725/(optics.far-optics.near)),n)
     local=np.column_stack([optics.pixels[px],np.ones(n)])
     norm=np.linalg.norm(local,axis=1)[:,None]; unit=local/norm
     depth=rng.uniform(.157,.55,(n,1))
@@ -72,7 +78,8 @@ def inverse(scene,sid,n,rng,world_guided):
             size=optics.sizes[optics.nbody+j]
             point=rng.uniform(-1,1,(take.sum(),3))*size
             if j==0:
-                point[:,:2]=target[take,:2]+rng.uniform(-.15,.15,(take.sum(),2));point[:,2]=0
+                span=.045 if ground_corner else .15
+                point[:,:2]=target[take,:2]+rng.uniform(-span,span,(take.sum(),2));point[:,2]=0
             elif optics.kinds[optics.nbody+j]==2:
                 angle=rng.uniform(0,2*np.pi,take.sum());point[:,:2]=size[0]*np.column_stack((np.cos(angle),np.sin(angle)))
             else:
@@ -80,7 +87,8 @@ def inverse(scene,sid,n,rng,world_guided):
             surf[take]=point@optics.env[j,:3,:3].T+optics.env[j,:3,3]
         direction=surf-target;direction/=np.linalg.norm(direction,axis=1)[:,None]
         max_z=.745-np.linalg.norm(surf-target,axis=1)[:,None]/norm
-        depth=.158+rng.uniform(0,.98,(n,1))*np.maximum(0.,max_z-.158)
+        near=.1501 if ground_corner else .158
+        depth=near+rng.uniform(0,.98,(n,1))*np.maximum(0.,max_z-near)
         position=target-direction*depth*norm
     axes=np.array([joints[i].axis for i in active]); children=[joints[i].child for i in active]
     for _ in range(44):
