@@ -55,7 +55,11 @@ def summarize(root, tag):
         (local / "baseline/fixed/runtime").glob("CAREPlanner_C5_RESULT_*.zip"), None
     )
     result = row.get("result", {})
-    w = result.get("benchmark_window", {})
+    runtime_outputs = local / "baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime"
+    goal_path = next(runtime_outputs.glob("*/run/goal_stop_status.json"), None)
+    goal = json.loads(goal_path.read_bytes()) if goal_path else {}
+    # A failing supervisor can omit result after a real, already armed task.
+    w = result.get("benchmark_window") or goal.get("benchmark_window", {})
     record = dict(
         tag=tag,
         scene=row.get("configuration"),
@@ -64,6 +68,7 @@ def summarize(root, tag):
         archive=str(archive) if archive else None,
         archive_sha256=result.get("archive_sha256"),
         status=row["status"],
+        goal_stop_source=str(goal_path) if goal_path else None,
         registered_wall_start_s=w.get("start_wall_unix_s"),
         registered_wall_end_s=w.get("end_wall_unix_s"),
         task_start_ros_ns=w.get("start_ros_ns"),
@@ -74,9 +79,12 @@ def summarize(root, tag):
         return dict(
             record,
             admission="excluded_benchmark_not_armed"
-            if "armed': False" in str(row.get("error", ""))
+            if (
+                not w.get("start_ros_ns")
+                and goal.get("startup_error", "").startswith("benchmark_not_armed:")
+            )
             else "no_verifiable_task_window",
-            source_error=row.get("error"),
+            source_error=goal.get("startup_error") or row.get("error"),
         )
     ready = w.get("actuator_readiness", {})
     record.update(
@@ -84,7 +92,7 @@ def summarize(root, tag):
         actual_receiver_topics=[a["topic"] for a in ready.get("receiver_counts", [])],
     )
     try:
-        verify_calibration_controller(row)
+        verify_calibration_controller({"result": {"benchmark_window": w}})
         matched = True
     except (KeyError, ValueError):
         matched = False
@@ -104,7 +112,8 @@ def summarize(root, tag):
         return dict(record, admission=kind, native_topic=STATE)
     with path.open() as f:
         rows = [native_frame(v) for v in csv.DictReader(f)]
-    lo, hi = w["start_ros_ns"], w["end_ros_ns"]
+    lo = w["start_ros_ns"]
+    hi = w.get("end_ros_ns") or (rows[-1]["ros_ns"] if rows else lo)
     before = next((v for v in reversed(rows) if v["ros_ns"] <= lo), None)
     task = [v for v in rows if lo <= v["ros_ns"] <= hi]
     first = task[0] if task else None

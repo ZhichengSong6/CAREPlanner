@@ -3,6 +3,8 @@
 
 import threading
 import sys
+import json
+import tempfile
 import unittest
 from collections import deque
 from pathlib import Path
@@ -13,7 +15,7 @@ from phase_e_actuator_readiness import ActuatorReadiness
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from audit_round7_startup import decision
+from audit_round7_startup import decision, summarize
 
 
 class NativeStartupTests(unittest.TestCase):
@@ -87,6 +89,49 @@ class NativeStartupTests(unittest.TestCase):
             decision(1_000, dict(now, fault_ns=700), dict(now, fault_ns=700), False),
             "excluded_pre_goal_native_latch",
         )
+
+    def test_error_after_actual_arm_does_not_allow_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / ".runtime_tmp/proof/baseline"
+            runs = local / "runs"
+            runs.mkdir(parents=True)
+            (runs / "proof.json").write_text(
+                json.dumps(
+                    {
+                        "status": "ERROR",
+                        "error": "secondary check reported 'armed': False",
+                    }
+                )
+            )
+            origin = local / "fixed/runtime/outputs/c5_5_vbc_gcdf_regime/x/run"
+            origin.mkdir(parents=True)
+            goal = origin / "goal_stop_status.json"
+            goal.write_text(
+                json.dumps(
+                    {
+                        "benchmark_window": {
+                            "valid": True,
+                            "start_ros_ns": 100,
+                            "end_ros_ns": 900,
+                        }
+                    }
+                )
+            )
+            row = summarize(root, "proof")
+            self.assertTrue(row["armed"])
+            self.assertEqual(row["admission"], "unverified_missing_native_state")
+            goal.write_text(
+                json.dumps(
+                    {
+                        "benchmark_window": {"valid": False},
+                        "startup_error": "benchmark_not_armed: missing recorder",
+                    }
+                )
+            )
+            self.assertEqual(
+                summarize(root, "proof")["admission"], "excluded_benchmark_not_armed"
+            )
 
 
 if __name__ == "__main__":
