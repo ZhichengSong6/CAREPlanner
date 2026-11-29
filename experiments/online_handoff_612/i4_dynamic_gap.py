@@ -84,8 +84,19 @@ class ProfileAudit:
         self.kind = kind
         d = scene.root / STUDY / "612_round9"
         self.model = model
-        library = scene.root / ".runtime_tmp/c619_i2/libcare_certified_reference.so"
         correct = d / "i1/g2_measured_brake_envelope.json"
+        gate = read(d / "i2/gate.json")
+        library = (
+            scene.root / ".runtime_tmp/c619_i2_final/libcare_certified_reference.so"
+        )
+        self.library_sha = sha(library)
+        if (
+            self.library_sha != gate["reference_library_sha256"]
+            or sha(correct) != gate["envelope_sha256"]
+        ):
+            raise ValueError(
+                "The production I2 reference library or G2 table differs from its retained gate"
+            )
         env = dict(
             CARE_UNIFIED_MARGIN="true",
             CARE_SPEED_CAP_FROM_ENVELOPE="true",
@@ -99,7 +110,6 @@ class ProfileAudit:
         )
         os.environ.update(env)
         self.native = NativeReferenceAudit(scene.collision, sha(correct))
-        self.library_sha = sha(library)
         self.c, self.hold = static_contract(scene, model, kind)
         self.table = self.c.table if kind == "g2" else ProjectedMargin(self.c.table)
         self.stamp = int(scene.tick["map_origin_ros_ns"])
@@ -172,35 +182,35 @@ class ProfileAudit:
                 if estimated > max_evaluated_s:
                     return None, "unexpanded_action_duration_s=" + str(estimated)
             parts = parameterize(verts, self.table, self.distances, joint_limit=cap)
-            if self.kind == "g2":
-                for p in parts:
-                    self.native.check_trajectory(wire(p["points"], self.stamp))
-            else:
-                # Distances use the same native map and geometry. Per-key empirical radii
-                # depend on the simultaneous *assumed* measured and planned reference speed.
-                # Hardware admission is unavailable for this candidate and is kept separate.
-                for p in parts:
-                    pts = p["points"]
-                    ts = np.array([v[0] for v in pts])
-                    q = np.array([v[1] for v in pts])
-                    dq = np.array([v[2] for v in pts])
-                    dt = np.diff(ts)
-                    mid = 0.5 * (q[:-1] + q[1:]) - 0.125 * dt[:, None] * (
-                        dq[1:] - dq[:-1]
-                    )
-                    dist = self.native.distances(mid)
-                    for j, l in enumerate(LINKS):
-                        lever = self.table.rows[l][0]
-                        hi = np.maximum(abs(dq[:-1]), abs(dq[1:])) @ lever
-                        radii = np.array(
-                            [self.table.at_speed(l, float(v)).r_m for v in hi]
-                        )
-                        bound = 0.5 * dt * hi
-                        if np.any(dist[:, j] < radii + bound - 1e-10):
-                            raise ValueError("paired_continuous_enclosure:" + l)
+            self.verify_parts(parts, state)
             return parts, None
         except (ValueError, RuntimeError) as exc:
             return None, str(exc)
+
+    def verify_parts(self, parts, state):
+        self.grid(state)
+        if self.kind == "g2":
+            for p in parts:
+                self.native.check_trajectory(wire(p["points"], self.stamp))
+        else:
+            # Distances use the same native map and geometry. Per-key empirical radii
+            # depend on the simultaneous *assumed* measured and planned reference speed.
+            # Hardware admission is unavailable for this candidate and is kept separate.
+            for p in parts:
+                pts = p["points"]
+                ts = np.array([v[0] for v in pts])
+                q = np.array([v[1] for v in pts])
+                dq = np.array([v[2] for v in pts])
+                dt = np.diff(ts)
+                mid = 0.5 * (q[:-1] + q[1:]) - 0.125 * dt[:, None] * (dq[1:] - dq[:-1])
+                dist = self.native.distances(mid)
+                for j, l in enumerate(LINKS):
+                    lever = self.table.rows[l][0]
+                    hi = np.maximum(abs(dq[:-1]), abs(dq[1:])) @ lever
+                    radii = np.array([self.table.at_speed(l, float(v)).r_m for v in hi])
+                    bound = 0.5 * dt * hi
+                    if np.any(dist[:, j] < radii + bound - 1e-10):
+                        raise ValueError("paired_continuous_enclosure:" + l)
 
     def proposal(self, verts, state, cap):
         allu = set()

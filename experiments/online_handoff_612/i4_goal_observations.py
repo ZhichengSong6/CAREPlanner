@@ -30,7 +30,13 @@ def advance(scene, curve, start, states, seen, targets):
     end = scene.clock.settle_until(arrival)
     if end - start > 120.0:
         return None
-    events = scene.clock.events(start, end)
+    lag = max(
+        (r["fused_stamp_ns"] - r["physical_stamp_ns"]) * 1.0e-9
+        for r in scene.clock_identity.values()
+    )
+    events = scene.clock.events(
+        max(0.0, start - lag - 1e-8), end + lag + scene.clock.max_gap
+    )
     frames = []
     for t, heads in events.items():
         cycle = int(t // scene.clock.duration)
@@ -44,15 +50,28 @@ def advance(scene, curve, start, states, seen, targets):
             fused = (
                 t + (identity["fused_stamp_ns"] - identity["physical_stamp_ns"]) * 1e-9
             )
-            frames.append((fused, t, sid, cycle, identity))
+            if fused > start + 1e-10:
+                frames.append((fused, t, sid, cycle, identity))
     if not frames:
         return None
-    frames.sort(key=lambda s: (s[0], s[1], s[2]))
+    frames.sort(key=lambda s: (round(s[0], 9), s[4]["input_sha256"], s[1], s[2]))
+    heads_after = set()
+    boundary = None
+    for fused, t, sid, _, identity in frames:
+        if t >= arrival:
+            heads_after.add(sid)
+        if len(heads_after) == 8:
+            boundary = (round(fused, 9), identity["input_sha256"])
+            break
+    if boundary is None:
+        return None
+    frames = [r for r in frames if (round(r[0], 9), r[4]["input_sha256"]) <= boundary]
     times = np.array([r[1] for r in frames])
     q = curve.sample(times - start)[0]
     new = states.copy()
     last = seen.copy()
     packet_rows = []
+    transitions = []
     exposure_counts = np.zeros(8, int)
     held = [False] * 8
     for off in range(0, len(frames), 128):
@@ -62,10 +81,14 @@ def advance(scene, curve, start, states, seen, targets):
                 held[sid] = True
             exposure_counts[sid] += 1
             old = new[:, targets] == 0
+            before = new[0].copy()
             if fused + scene.tick["map_origin_ros_ns"] * 1e-9 >= scene.max_free_age:
                 new[(new == 1) & (last <= fused - scene.max_free_age)] = 0
             packet, _ = head_image(scene, b[i], h[i, sid], sid)
             np.maximum(new, packet, out=new)
+            changed = np.flatnonzero(before != new[0])
+            if len(changed):
+                transitions.append((fused, changed, new[0, changed].copy()))
             last[(packet == 1) & (new == 1)] = fused
             last[(scene.prior > 0)[None, :].repeat(len(RULES), axis=0)] = np.inf
             gain = np.flatnonzero(old[0] & (new[0, targets] == 1))
@@ -90,6 +113,7 @@ def advance(scene, curve, start, states, seen, targets):
         last,
         max(r[0] for r in frames),
         dict(
+            transitions=transitions,
             first_fused_s=frames[0][0],
             last_fused_s=frames[-1][0],
             held_all_heads=held,
@@ -98,6 +122,36 @@ def advance(scene, curve, start, states, seen, targets):
             first_free_sources_for_original_gaps=packet_rows,
         ),
     )
+
+
+def audit_evidence_timing(au, parts, source_map, start, changes):
+    """Bound every scheduled moving prefix and its contingent brake on the evidence valid during that prefix."""
+    state = source_map.copy()
+    k = 0
+    t = start
+    for i, part in enumerate(parts):
+        while k < len(changes) and changes[k][0] <= t:
+            _, cells, values = changes[k]
+            state[cells] = values
+            k += 1
+        before = state.copy()
+        end = t + part["prefix_s"]
+        # A loss is relevant only when this moving or fallback trajectory could
+        # still be active. Keep the most restrictive state in the closed period.
+        until = t + part["points"][-1][0]
+        j = k
+        while j < len(changes) and changes[j][0] <= until:
+            _, cells, values = changes[j]
+            before[cells[values == 2]] = 2
+            missing = cells[values == 0]
+            before[missing[before[missing] != 2]] = 0
+            j += 1
+        try:
+            au.verify_parts([part], before)
+        except ValueError as exc:
+            raise ValueError("native_or_paired_prefix_" + str(i) + ":" + str(exc))
+        t = end
+    return len(parts)
 
 
 def compare(states, targets):
@@ -139,13 +193,16 @@ def run(scene, directory, model, kind, budget, width, depth):
         )
         with np.load(snap) as f:
             grids = f["endpoint"]
-            first = f["first_known_by_cell_s"]
-        initial = np.broadcast_to(initial, grids.shape).copy()
-        # First seen before departure is a conservative lower bound for the last observation.
-        ranges = np.isfinite(first) & (first <= origin["time"]) & (grids == 1)
-        initial[ranges] = first[ranges]
+            if "endpoint_age" in f.files:
+                initial = f["endpoint_age"].copy()
+            else:
+                first = f["first_known_by_cell_s"]
+                initial = np.broadcast_to(initial, grids.shape).copy()
+                # The first observation is a lower bound for the latest one.
+                ranges = np.isfinite(first) & (first <= origin["time"]) & (grids == 1)
+                initial[ranges] = first[ranges]
         start_t = origin["time"]
-        from_depth = 1
+        from_depth = 1 + origin["profile"].get("num_validated_additional_steps", 0)
     else:
         grids = np.broadcast_to(state, (len(RULES), len(state))).copy()
         initial = np.broadcast_to(initial, grids.shape).copy()
@@ -268,23 +325,18 @@ def run(scene, directory, model, kind, budget, width, depth):
                     checks["outside_action_or_clock_budget"] += 1
                     continue
                 after, ages, ended, sources = res
-                if np.any((after[0] == 2) & (gs[0] != 2)) or np.any(
-                    (after[0] == 0) & (gs[0] == 1)
-                ):
-                    # Recheck the original issued curve with its real phase speeds on the
-                    # final map as a conservative test (a new behind-the-arm obstacle may reject).
-                    au.grid(after[0])
-                    try:
-                        if kind == "g2":
-                            from i4_dynamic_gap import wire
-
-                            for p in dyn:
-                                au.native.check_trajectory(wire(p["points"], au.stamp))
-                        elif au.certificate([source, q], after[0])[0] is None:
-                            raise ValueError("paired_new_evidence")
-                    except ValueError:
-                        checks["new_occupied_or_expired_blocks_motion"] += 1
-                        continue
+                transitions = sources.pop("transitions")
+                try:
+                    sources["causally_checked_prefixes_and_fallbacks"] = (
+                        audit_evidence_timing(au, dyn, gs[0], t, transitions)
+                    )
+                except ValueError as exc:
+                    checks["new_occupied_or_expired_blocks_motion"] += 1
+                    reject_examples.setdefault(
+                        "map_changed_during_reference",
+                        dict(label=label, cause=str(exc), q=q.tolist()),
+                    )
+                    continue
                 key = (i, tuple(np.flatnonzero((after[0] > 0) & pool)))
                 if key in reached:
                     continue
@@ -358,7 +410,8 @@ def run(scene, directory, model, kind, budget, width, depth):
         counters=dict(checks),
         levels=levels,
         pruned_beam_nodes=limit_hits,
-        first_20623_action_included=(from_depth == 1),
+        first_20623_action_included=(from_depth >= 1),
+        initial_observation_depth=from_depth,
         best_additional_steps=best[4],
         additional_elapsed_s=best[3] - start_t,
         total_elapsed_s=best[3],

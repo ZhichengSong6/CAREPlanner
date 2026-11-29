@@ -3,7 +3,6 @@
 import argparse
 from collections import defaultdict
 import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
@@ -13,22 +12,32 @@ from h4_scene import Scene, replay
 from h4_rays import adapt, trace
 from i5_free_grid import head_image, RULES
 from i5_ray_chords import write_rows
-from oracle_exploration import STUDY, read
+from oracle_exploration import read
 from recovery_motion import interpolate_motion
 
 
 def writing_rows(scene, body, head, flat):
-    op=scene.optics
-    rays=op.rays(body,head)
-    rows,a,b,k=adapt(head,op.pixels,rays)
-    _,bits,at=trace(a,b,k,"native25",flat)
-    out=[]
+    op = scene.optics
+    rays = op.rays(body, head)
+    rows, a, b, k = adapt(head, op.pixels, rays)
+    _, bits, at = trace(a, b, k, "native25", flat)
+    out = []
     for j in np.flatnonzero(bits):
-        i=int(rows[j])
-        point=a[j]+(b[j]-a[j])*(at[j]/np.linalg.norm(b[j]-a[j]))
-        out.append(dict(pixel_uv=op.uv[i].tolist(),pixel_index=i,free=bool(bits[j]&1),occupied=bool(bits[j]&2),
-          physical_hit=int(rays[2][i]),surface=op.names[int(rays[1][i])],adapted_start_m=a[j].tolist(),
-          adapted_end_m=b[j].tolist(),first_target_sample_m=point.tolist()))
+        i = int(rows[j])
+        point = a[j] + (b[j] - a[j]) * (at[j] / np.linalg.norm(b[j] - a[j]))
+        out.append(
+            dict(
+                pixel_uv=op.uv[i].tolist(),
+                pixel_index=i,
+                free=bool(bits[j] & 1),
+                occupied=bool(bits[j] & 2),
+                physical_hit=int(rays[2][i]),
+                surface=op.names[int(rays[1][i])],
+                adapted_start_m=a[j].tolist(),
+                adapted_end_m=b[j].tolist(),
+                first_target_sample_m=point.tolist(),
+            )
+        )
     return out
 
 
@@ -39,7 +48,7 @@ class Curve:
         self.segments = data["segments"]
         self.offset = np.r_[0.0, np.cumsum([s["prefix_s"] for s in self.segments])]
         if not self.segments or np.any(np.diff(self.offset) <= 0):
-            raise ValueError("Empty or nonadvancing issued profiles")
+            raise ValueError("Empty or nonadvancing certified motion profiles")
         self.knots = []
         self.breaks = []
         last = None
@@ -160,7 +169,11 @@ def predict(scene, curve, flat, source, stem, limit=20.0):
                         q=q[i].tolist(),
                         states=states[:, target].tolist(),
                         source=sources[target],
-                        native_writing_pixels=writing_rows(scene,bodies[i],heads[i,sid],target) if states[0,target] else [],
+                        native_writing_pixels=writing_rows(
+                            scene, bodies[i], heads[i, sid], target
+                        )
+                        if states[0, target]
+                        else [],
                     )
                 )
         dt = (fused - origin) * 1e-9
@@ -269,18 +282,34 @@ def run(root, profile, tag, flat, scene_name, out):
     if not np.allclose(curve.sample([0.0])[0][0], native["q"], rtol=0, atol=1e-7):
         raise ValueError("Curve starting state differs from the measured source")
     source = {k: doc[k] for k in ("map_ns", "map_sha256", "envelope_sha256", "path_id")}
-    receipt_path=profile.parent.parent/"certificate_results.json"
-    receipt=read(receipt_path)
-    matches=[r for r in receipt["calls"] if r["tag"]==tag and r["target"]==flat and r["certified"] and r["path_id"]==doc["path_id"]]
-    if not matches or receipt["model_sha256"]!=doc["envelope_sha256"]:
-        raise ValueError("No matching native service certification receipt in the source run")
+    receipt_path = profile.parent.parent / "certificate_results.json"
+    receipt = read(receipt_path)
+    matches = [
+        r
+        for r in receipt["calls"]
+        if r["tag"] == tag
+        and r["target"] == flat
+        and r["certified"]
+        and r["path_id"] == doc["path_id"]
+    ]
+    if not matches or receipt["model_sha256"] != doc["envelope_sha256"]:
+        raise ValueError(
+            "No matching native service certification receipt in the source run"
+        )
     source.update(
         file=profile.name,
         sha256=sha(profile),
-        qualification=dict(service_certified=True,calls=len(matches),library_sha256=receipt["native_sha256"],
-            gcdf_checkpoint_sha256=receipt["checkpoint_sha256"],gcdf_margin_m=receipt["gcdf_margin_m"],
-            max_geometry_error_rad=max(float(r["max_geometry_error_rad"]) for r in matches),
-            profile_parent=profile.parent.parent.name),
+        qualification=dict(
+            service_certified=True,
+            calls=len(matches),
+            library_sha256=receipt["native_sha256"],
+            gcdf_checkpoint_sha256=receipt["checkpoint_sha256"],
+            gcdf_margin_m=receipt["gcdf_margin_m"],
+            max_geometry_error_rad=max(
+                float(r["max_geometry_error_rad"]) for r in matches
+            ),
+            profile_parent=profile.parent.parent.name,
+        ),
     )
     return predict(scene, curve, flat, source, out)
 

@@ -12,12 +12,32 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from i4_dynamic_gap import ProjectedMargin, ProfileAudit
-from i4_goal_observations import compare
+from i4_goal_observations import audit_evidence_timing, compare
 from i5_free_grid import RULES
 from unified_margin import Margin, UnsupportedSpeed
 
 
 class GapsTest(unittest.TestCase):
+    def test_brake_tail_uses_earliest_loss_and_respects_later_recovery(self):
+        captured = []
+        audit = SimpleNamespace(verify_parts=lambda parts, g: captured.append(g.copy()))
+        original = np.array([1, 1, 0], dtype=np.uint8)
+        parts = [{"prefix_s": 1.0, "points": [(0.0,), (1.2,)]}] * 2
+        events = [
+            (time, np.array([cell]), np.array([value]))
+            for time, cell, value in [
+                (0.3, 0, 0),
+                (0.5, 0, 1),
+                (1.1, 2, 2),
+                (1.8, 1, 0),
+            ]
+        ]
+        self.assertEqual(audit_evidence_timing(audit, parts, original, 0.0, events), 2)
+        # The first fallback can extend beyond the second prefix start.
+        # Re-observation at 0.5 s cannot erase the first prefix's loss at 0.3 s.
+        np.testing.assert_array_equal(captured, [[0, 1, 2], [1, 0, 2]])
+        np.testing.assert_array_equal(original, [1, 1, 0])
+
     def test_native_fk_is_split_without_changing_any_source_joint_or_order(self):
         checked = []
 
