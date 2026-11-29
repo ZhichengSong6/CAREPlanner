@@ -216,6 +216,14 @@ if __name__=="__main__":
             "Seven individual original L2 failures, including incumbent work and two open replacement triggers",
             "No prior shape or unreviewed path ever signed by this component"])
         data=json.loads(receipt.read_bytes())
+        log=(scratch/"fixture.log").read_text().splitlines()
+        stages=[dict(token.split("=",1) for token in row.split()[1:]) for row in log if row.startswith("LADDER_STAGES ")]
+        if len(stages)!=2 or len(data["observed"])!=9:
+            raise ValueError("incomplete actual-state and tier coverage")
+        cases={row["tag"]+":"+row["seq"] for row in data["observed"]}
+        if cases!={tag+":"+str(seq) for tag,seqs in CASES.items() for seq in seqs}:
+            raise ValueError("wrong incident identity in native receipt")
         data.update(archive_input_sha256=sha((out/"native_case_inputs.txt").read_bytes()),
+            named_and_actual_query_9=len(cases), controlled_later_tiers=stages,
             explicit_scope="Private master, production scheduling and first CDF query, frozen actual inputs. The complete historical GCDF worker replies and internal incumbent were not recorded. No new signature, physical motion or field L2 denominator is asserted.")
         receipt.write_text(json.dumps(data,indent=2)+"\n")

@@ -9,7 +9,8 @@ namespace egocentric_arm_planner {
 struct KnownGroundFixture {
   LocalSparseSCPPlanner p;
   ros::NodeHandle nh;
-  ros::Subscriber listener;
+  ros::Subscriber listener, state_listener;
+  std::vector<std::string> states;
   uint64_t delivered=0;
   static void require(bool ok,const std::string& why) {if(!ok)throw std::runtime_error(why);}
   static ros::Time time(uint64_t ns) {ros::Time t;t.fromNSec(ns);return t;}
@@ -26,6 +27,58 @@ struct KnownGroundFixture {
       point.accelerations.assign(a.data(),a.data()+7);result.push_back(point);
     }
     return result;
+  }
+  bool saw(const std::string& field) const {
+    return std::any_of(states.begin(),states.end(),[&](const std::string& row){return row.find(field)!=std::string::npos;});
+  }
+  void nextQuery(unsigned step) {
+    delivered=0;
+    ros::Time::setNow(ros::Time::now()+ros::Duration(.12));
+    p.timerCallback(ros::TimerEvent());
+    for (int i=0;i<100 && !delivered;++i) {ros::spinOnce();ros::WallDuration(.002).sleep();}
+    require(delivered && delivered==p.current_query_stamp_.toNSec() && unsigned(p.plan_frontier_.ladder_stage)==step &&
+            p.waiting_for_cdf_ && p.plan_running_,"missing changed native query at stage "+std::to_string(step));
+  }
+  void exerciseStages(const std::string& tag,bool has_target) {
+    // The recorded failure and state start the replay. Subsequent aborts are controlled
+    // numerical failures, used only to exercise later scheduling and the certified handoff.
+    p.abortPlan("fixture_unsolved_lower_speed");
+    nextQuery(ReplanLadder::ShortHorizon);
+    const int short_end=p.plan_frontier_.ladder_stop_k;
+    require(short_end>0 && short_end<p.num_intervals_ && p.plan_u_bar_.rightCols(p.num_intervals_-short_end+1).isZero(1e-12),
+            "stage two must change the actual CDF seed and stop beforehand");
+    p.abortPlan("fixture_unsolved_short_horizon");
+    if (has_target) {
+      nextQuery(ReplanLadder::Observation);
+      const int k=p.plan_frontier_.ladder_observation_k;
+      require(k>0 && !p.plan_schedule_.empty(),"no bound R1 at executable prefix");
+      const auto& selected=p.plan_schedule_.front();
+      require((selected.joint_mask.array()*(p.plan_q_ref_.col(k)-selected.q).array()).abs().maxCoeff()<1e-12,
+              "stage three did not use the actual selected R1 joint coordinates");
+      p.abortPlan("fixture_unsolved_real_R1");
+    } else {
+      ros::Time::setNow(ros::Time::now()+ros::Duration(.12));
+      p.timerCallback(ros::TimerEvent());
+      require(!p.plan_running_ && p.replan_ladder_.stage==ReplanLadder::Observation,"missing wait for genuine observation");
+      p.ladder_tracker_ready_=true;p.ladder_arm_ack_ns_=ros::Time::now().toNSec();
+      p.liveness_.tracker_received=ros::SteadyTime::now().toSec();
+      p.replan_ladder_.since-=.501;
+      p.replanLadderTimer(ros::WallTimerEvent());
+    }
+    require(p.replan_ladder_.stage==ReplanLadder::Exhausted && !p.plan_requested_ && !p.replacementTerminalLocked(),
+            "unresolved safety denial must result in reversible exhaustion");
+    for (int i=0;i<20 && !saw(" state=replan_exhausted ");++i){ros::spinOnce();ros::WallDuration(.002).sleep();}
+    require(saw(" state=replan_exhausted ") && saw(" authenticated_path_requested=1"),"certified-path handoff was not published");
+    p.ladder_tracker_ready_=true;p.ladder_arm_ack_ns_=ros::Time::now().toNSec();
+    p.liveness_.tracker_received=ros::SteadyTime::now().toSec();
+    p.replan_ladder_.since-=1.001;
+    p.replanLadderTimer(ros::WallTimerEvent());
+    require(p.replan_ladder_.stage==ReplanLadder::LowerSpeed && p.replan_ladder_.cycle==2 && p.plan_requested_,
+            "exhaustion did not start a full new cycle");
+    nextQuery(ReplanLadder::LowerSpeed);
+    require(!p.ladder_last_signed_ns_,"fixture issued an unreviewed trajectory");
+    std::cout<<"LADDER_STAGES tag="<<tag<<" half_horizon="<<short_end<<" r1_prefix_objective="<<has_target
+             <<" actual_restart_query="<<delivered<<" exhausted_with_terminal=0 signed=0"<<std::endl;
   }
   void run(std::istream& in) {
     std::string tag,token;bool repair,was_running,has_r1;
@@ -77,7 +130,9 @@ struct KnownGroundFixture {
     p.witness_request_pub_=nh.advertise<care_collision_cdf::CollisionCDFWitnessRequest>("witness",4);
     p.query_trajectory_pub_=nh.advertise<trajectory_msgs::JointTrajectory>("query",4);
     listener=nh.subscribe<trajectory_msgs::JointTrajectory>("query",4,[this](const trajectory_msgs::JointTrajectoryConstPtr& m){delivered=m->header.stamp.toNSec();});
-    for(int i=0;i<100 && !p.query_trajectory_pub_.getNumSubscribers();++i)ros::WallDuration(.003).sleep();
+    state_listener=nh.subscribe<std_msgs::String>("disposition",16,[this](const std_msgs::StringConstPtr& m){states.push_back(m->data);});
+    for(int i=0;i<100 && (!p.query_trajectory_pub_.getNumSubscribers() || !p.replacement_task_disposition_pub_.getNumSubscribers());++i)
+      ros::WallDuration(.003).sleep();
     require(p.query_trajectory_pub_.getNumSubscribers(),"private query topic not connected");
     p.ladder_raw_peaks_[raw]=peak;p.final_failure_recovery_.offer(raw,owner,1,epoch);
     MonitorStartRefusal::Q start;std::copy_n(q.data(),7,start.begin());
@@ -102,10 +157,13 @@ struct KnownGroundFixture {
             tag+" #"+std::to_string(seq)+" missing real first CDF, state="+p.plan_request_reason_);
     require(p.plan_frontier_.ladder_speed_limit<=peak*.5+1e-9 && elapsed<(repair?2.:1.),"late or unchanged speed limit");
     require(!p.replacementTerminalLocked() && p.ladder_last_signed_ns_==0,"invented termination or signature");
+    require(saw(" state=replan_lower_speed "),"the initial named recovery state did not reach the consumer");
     std::cout<<"OBSERVED tag="<<tag<<" seq="<<seq<<" source_raw="<<raw<<" source_audit="<<audit
         <<" initial_map_ns="<<p.ladder_recent_map_ns_<<" elapsed_wall_s="<<elapsed<<" query="<<delivered
         <<" step=1 cap_rad_s="<<p.plan_frontier_.ladder_speed_limit<<" plan="<<p.plan_sequence_
         <<" original_trigger_still_owned="<<p.candidate_replacement_trigger_pending_<<" signed=0"<<std::endl;
+    if(tag=="c617g2empty1retry1" || (tag=="c617g2empty2retry1" && seq==81))
+      exerciseStages(tag,has_r1 && repair);
   }
 };
 }
