@@ -66,4 +66,67 @@ def install(runtime):
     temp = dest.with_suffix(".certified")
     temp.write_text(preview_service(dest.read_text()))
     os.replace(temp, dest)
-    return [rel, *(p.relative_to(runtime) for p in parent.rglob("*.py"))]
+    from shutil import copyfile
+    import hashlib
+    import json
+    from oracle_path import load_distance
+
+    directory = Path("experiments/online_handoff_612")
+    kernel = directory / "oracle_clearance.cpp"
+    source_hash = hashlib.sha256((runtime / kernel).read_bytes()).hexdigest()
+    if (
+        source_hash
+        != hashlib.sha256(
+            Path(__file__).with_name(kernel.name).read_bytes()
+        ).hexdigest()
+    ):
+        raise ValueError("Private H3 kernel differs from the frozen study source")
+    library = Path(load_distance()._name)
+    compiled = directory / (source_hash[:20] + ".so")
+    if library.name != compiled.name:
+        raise ValueError("Native clearance kernel identity")
+    copyfile(library, runtime / compiled)
+    kernel_manifest = directory / "certified_kernel.json"
+    (runtime / kernel_manifest).write_text(
+        json.dumps(
+            dict(
+                source_sha256=source_hash,
+                binary_sha256=hashlib.sha256(library.read_bytes()).hexdigest(),
+            ),
+            indent=2,
+        )
+        + "\n"
+    )
+
+    watcher = Path("scripts/wait_for_phase_d_goal.py")
+    helper = Path("scripts/directed_episode_watch.py")
+    copyfile(Path(__file__).with_name(helper.name), runtime / helper)
+    source = (runtime / watcher).read_text()
+    anchor = "    scene_guard_abort = None"
+    if source.count(anchor) != 1 or source.count("        if scene_guard_abort:") != 1:
+        raise ValueError("Missing actual goal watcher/guard")
+    source = source.replace(
+        anchor,
+        "    from directed_episode_watch import DirectedWindow\n    directed_window = DirectedWindow()\n"
+        + anchor,
+    )
+    source = source.replace(
+        "        if scene_guard_abort:",
+        "        if directed_window.finished(window) and not scene_guard_abort:\n            break\n        if scene_guard_abort:",
+    )
+    source = source.replace(
+        "    if scene_guard_abort:\n        reason =",
+        '    if window.get("directed_termination"):\n        reason=window["directed_termination"]\n    if scene_guard_abort:\n        reason =',
+    )
+    tmp = (runtime / watcher).with_suffix(".h5")
+    tmp.write_text(source)
+    tmp.chmod((runtime / watcher).stat().st_mode)
+    os.replace(tmp, runtime / watcher)
+    return [
+        compiled,
+        kernel_manifest,
+        watcher,
+        helper,
+        rel,
+        *(p.relative_to(runtime) for p in parent.rglob("*.py")),
+    ]

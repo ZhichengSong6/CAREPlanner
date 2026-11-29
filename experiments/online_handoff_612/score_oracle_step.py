@@ -191,7 +191,7 @@ def score(root,out,tag,oracle):
             online_new_flat_ids=observed, success=passes,
             physically_arrived_and_settled=bool(len(arrival) and at_view_stop)))
     result=dict(tag=tag,archive_sha256=sha(path),g4_sha256=sha(oracle),
-        oracle_selection="Shortest G4 first motion plus endpoint exposure among the three height_clutter seeds",
+        oracle_selection=spec.get("selection_source","Shortest G4 first motion plus endpoint exposure among the three height_clutter seeds"),
         q1=spec["q1_star"],cell=spec["suggested_cell"],whole_window_d_min_m=safe["d_min_m"],
         max_50mm_cube_depth_m=safe["max_cell_penetration_m"],strict_task_goal_reached=record["result"]["strict_success"],
         execution_audit_unsafe=record["result"]["execution_vbc"]["unsafe"],sessions=sessions,

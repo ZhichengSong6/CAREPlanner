@@ -115,7 +115,21 @@ class PathSearch:
             self.table = UnifiedMargin.load(envelope, urdf, body.robot.joints)
         previous = json.loads(Path(occupied_table).read_bytes())["links"]
         prior = {link: previous[link]["tracking_inflation_m"] for link in LINKS}
-        self.cert = self.geom.Certificates(body, self.table, prior)
+        geom_dir = Path(self.geom.__file__).resolve().parent
+        manifest = geom_dir / "certified_kernel.json"
+        prebuilt = None
+        if manifest.is_file():
+            record = json.loads(manifest.read_bytes())
+            prebuilt = geom_dir / (record["source_sha256"][:20] + ".so")
+            source = geom_dir / "oracle_clearance.cpp"
+            if (
+                hashlib.sha256(source.read_bytes()).hexdigest()
+                != record["source_sha256"]
+                or hashlib.sha256(prebuilt.read_bytes()).hexdigest()
+                != record["binary_sha256"]
+            ):
+                raise ValueError("certified_geometry_deployment_mismatch")
+        self.cert = self.geom.Certificates(body, self.table, prior, prebuilt=prebuilt)
         self.margins = np.zeros((8, 2))
         for i, link in enumerate(LINKS, 1):
             if phase_path:

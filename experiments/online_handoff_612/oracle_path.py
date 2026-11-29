@@ -94,12 +94,14 @@ def motion_samples(a, b, start_time, exposure_times):
     return poses, times, sensors
 
 
-def load_distance():
+def load_distance(prebuilt=None):
     path = Path(__file__).with_name("oracle_clearance.cpp")
     soname = digest(path.read_bytes())[:20] + ".so"
     place = Path(tempfile.gettempdir()) / ("care_geometry_oracle_" + str(os.getuid()))
     place.mkdir(mode=0o700, exist_ok=True)
-    compiled = place / soname
+    compiled = Path(prebuilt) if prebuilt else place / soname
+    if prebuilt and (compiled.name != soname or not compiled.is_file()):
+        raise ValueError("Certified geometry binary does not match the kernel source")
     if not compiled.exists():
         fd, filename = tempfile.mkstemp(suffix=".so", dir=place)
         os.close(fd)
@@ -152,7 +154,7 @@ def load_distance():
 
 
 class Certificates:
-    def __init__(self, optics, g2, original_occupied):
+    def __init__(self, optics, g2, original_occupied, prebuilt=None):
         self.optics = optics
         self.g2 = g2
         self.old = original_occupied
@@ -160,7 +162,7 @@ class Certificates:
         self.sizes = np.ascontiguousarray(optics.sizes[: optics.nbody], float)
         self.owners = np.asarray([LINKS.index(name) for name in optics.links], np.int32)
         self.dims = np.asarray(replay.SHAPE, np.int32)
-        self.lib = load_distance()
+        self.lib = load_distance(prebuilt)
         js = {j.name: j for j in optics.robot.parents.values()}
         self.lower = np.array([js[name].limit.lower for name in optics.robot.joints])
         self.upper = np.array([js[name].limit.upper for name in optics.robot.joints])
