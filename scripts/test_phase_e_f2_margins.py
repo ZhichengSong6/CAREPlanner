@@ -53,8 +53,8 @@ class Margins(unittest.TestCase):
             urdf_sha256=g.sha,
             speed_edges_mps=list(EDGES),
             links={
-                l: dict(margin_m=[0.002, 0.004, 0.005, 0.006, 0.007, 0.009])
-                for l in links
+                link: dict(margin_m=[0.002, 0.004, 0.005, 0.006, 0.007, 0.009])
+                for link in links
             },
         )
         view = three_mm(g, cfg)

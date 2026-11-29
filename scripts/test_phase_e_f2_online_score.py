@@ -17,6 +17,14 @@ from score_f2_window import causal_states, score_clearance
 
 
 class Window(unittest.TestCase):
+    def test_contiguous_bad_frames_preserve_disjoint_episodes(self):
+        from report_f2_prospective import episodes
+
+        first, last = episodes([-0.01, -0.001, 0.1, -0.02, 0.03, -0.03, -0.02])
+        np.testing.assert_array_equal(first, [0, 3, 5])
+        np.testing.assert_array_equal(last, [1, 3, 6])
+        self.assertEqual(sum(last - first + 1), 5)
+
     def test_early_ray_is_only_a_lower_bound_on_the_native_insert_clock(self):
         times = np.array([4, 7, 9, 11])
         cid = np.array([0, 0])
@@ -64,8 +72,8 @@ class Window(unittest.TestCase):
         art = dict(
             schema=SCHEMA,
             links={
-                l: dict(margin_m=[0.001, 0.002, 0.003, 0.004, 0.005, 0.006])
-                for l in sorted(set(g.geometry_by_link) - set(g.fixed_links))
+                link: dict(margin_m=[0.001, 0.002, 0.003, 0.004, 0.005, 0.006])
+                for link in sorted(set(g.geometry_by_link) - set(g.fixed_links))
             },
         )
         t = np.array([7, 8])

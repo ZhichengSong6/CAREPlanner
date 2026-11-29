@@ -53,7 +53,7 @@ def three_mm(g, art):
     states = {}
     for name, vel in (("static", np.zeros(7)), ("moving", dq * 0.03 / v)):
         speed, bin_num, margin = margin_at_state(g, art, q, vel, endpoint=kin)
-        net = {l: per[l] - m for l, m in margin.items()}
+        net = {link: per[link] - m for link, m in margin.items()}
         states[name] = dict(
             speed_mps=speed,
             bin=bin_num,
@@ -187,11 +187,11 @@ def study(root, out):
     }
     old = read(root / STUDY / "612_round5/e1/tracking_envelope.json")
     legacy = {
-        l: dict(
-            old_e1_m=old["links"][l]["tracking_inflation_m"],
+        link: dict(
+            old_e1_m=old["links"][link]["tracking_inflation_m"],
             new_fallback_m=v["fallback_m"],
         )
-        for l, v in art["links"].items()
+        for link, v in art["links"].items()
     }
     if not all(v["new_fallback_m"] > v["old_e1_m"] for v in legacy.values()):
         raise ValueError(
@@ -249,10 +249,10 @@ def study(root, out):
         "| 运动连杆 | 静止 | 至 0.02 | 至 0.05 | 至 0.10 | 至 0.20 | 超过 0.20 的回退 |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
-    for l, row in art["links"].items():
+    for link, row in art["links"].items():
         lines.append(
             "| "
-            + l
+            + link
             + " | "
             + " | ".join(f"{x * 1000:.3f}" for x in row["margin_m"])
             + " |"
@@ -261,7 +261,7 @@ def study(root, out):
         "",
         "表内裕量单位为 mm，分档速度单位为 m/s。静止上限 10⁻⁶ m/s，各档包含其右端点。每个同步样本分别按已下发参考速度、当时已到达跟踪器的最新实测状态速度检验。关节转动而 EE 平移速度接近零，以及进入保持后的残余误差均保留。",
         "",
-        f"历史实测覆盖的最高 EE 平移速度为 {detail['maximum_unrounded_speed_mps']:.6f} m/s。高于 0.20 m/s 的档没有训练、校准或盲检样本，使用各连杆的全速保守回退值；该速度域的覆盖性仍待实测。",
+        f"历史实测覆盖的最高 EE 平移速度为 {detail['maximum_unrounded_speed_mps']:.6f} m/s。高于 0.20 m/s 的档没有训练、校准或盲检样本，使用各连杆的全速保守回退值。该速度域的覆盖性仍待实测。",
         "",
         f"3 mm 几何判例使用 link1 的真实法兰模型，且给出独立平移的测试地图格心。静止裕量 {fixture['static']['link_margin_m'] * 1000:.3f} mm，有效净距 {fixture['static']['min_clearance_m'] * 1000:.3f} mm。相同姿态以 0.03 m/s 通过时，裕量 {fixture['moving']['link_margin_m'] * 1000:.3f} mm，有效净距 {fixture['moving']['min_clearance_m'] * 1000:.3f} mm。其余六连杆的静止裕量均超过 3 mm。",
         "",

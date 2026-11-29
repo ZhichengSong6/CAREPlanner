@@ -178,8 +178,9 @@ def score_clearance(
         def episodes(mask):
             return int(np.sum(mask & ~np.r_[False, mask[:-1]]))
 
-        def witness(k):
-            j = int(np.argmin(gap[level, k]))
+        def witness(k, j=None):
+            if j is None:
+                j = int(np.argmin(gap[level, k]))
             link = links[nearest_link[level, k, j]]
             center = nearest_xyz[level, k, j]
             return dict(
@@ -191,6 +192,10 @@ def score_clearance(
                 margin_m=float(per_link[link][level, j]),
                 net_signed_clearance_m=float(gap[level, k, j]),
             )
+
+        def first(k, mask):
+            matched = np.flatnonzero(mask)
+            return None if not len(matched) else witness(k, matched[0])
 
         return dict(
             samples=n,
@@ -204,6 +209,14 @@ def score_clearance(
             if np.isclose(upper.min(), lower.min(), rtol=0, atol=1e-10)
             else None,
             minimum_clearance_interval_m=[float(lower.min()), float(upper.min())],
+            first_definite_unknown_violation=first(0, yes),
+            first_possible_unknown_violation=first(1, can),
+            confirmed_violating_frames_by_actual_speed_bin=np.bincount(
+                bands[yes], minlength=6
+            ).tolist(),
+            possible_violating_frames_by_actual_speed_bin=np.bincount(
+                bands[can], minlength=6
+            ).tolist(),
             worst_definite_unknown=witness(0),
             worst_possible_unknown=witness(1),
             identical_clearance_bounds_frames=int(exact.sum()),
@@ -270,7 +283,7 @@ def run(root, stage, tag, dst, s5_only=False):
     fixed = (
         None
         if active
-        else {l: r["tracking_inflation_m"] for l, r in read(old)["links"].items()}
+        else {link: r["tracking_inflation_m"] for link, r in read(old)["links"].items()}
     )
     with ZipFile(archive) as z:
         data, times, q, speeds, align, bhash = aligned_tracking(g, z, lo, hi)
@@ -304,7 +317,11 @@ def run(root, stage, tag, dst, s5_only=False):
                     "Whole measured-state stream and baseline provenance do not match"
                 )
             initial = int(c0["unknown_distance"]["source"]["initial_snapshot_ros_ns"])
-            if hi - initial >= LIFETIME * 1e9:
+            if (
+                hi - initial >= LIFETIME * 1e9
+                or c0["unknown_distance"]["source"]["longest_possible_free_age_s"]
+                >= LIFETIME
+            ):
                 raise ValueError(
                     "Monotone historical bound would exceed confidence lifetime"
                 )
