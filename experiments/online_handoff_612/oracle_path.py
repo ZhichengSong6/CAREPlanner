@@ -166,6 +166,7 @@ class Certificates:
         self.upper = np.array([js[name].limit.upper for name in optics.robot.joints])
         self.node_evaluations = 0
         self.edge_evaluations = 0
+        self.rejected_domain_edges = 0
 
     @lru_cache(maxsize=16384)
     def margins(self, speed):
@@ -241,6 +242,7 @@ class Certificates:
         try:
             margin = self.margins(tuple(peak))
         except (ValueError, KeyError) as err:
+            self.rejected_domain_edges += 1
             return dict(reason="calibration_domain", detail=str(err))
         samples = lattice(a, b)
         for q, parts in zip(samples, self.body_pose(samples)):

@@ -203,6 +203,11 @@ class Window:
             collision_sha256=source["collision_sha256"],
             g1_file=str(table),
             g1_sha256=digest(Path(table).read_bytes()),
+            link_speed_task_and_measured_domain_mps={
+                link: dict(task_upper_mps=SPEED * sum(row[0]), measured_upper_mps=row[1])
+                for link, row in self.g2.rows.items()
+            },
+            domain_policy="Every moving-link G2 lookup at zero and at the actual per-edge peak rejects unsupported speeds. All e, s, tau values share each link's measured domain. This case014 study does not qualify the full G1 envelope.",
             E1_occupied_floor=previous,
             unknown_margin="0.005 + G2 e(link,v)+s(link,v)",
             occupied_margin="max(0.005,E1 original tracking_inflation(link)) + G2 e(link,v)+s(link,v)",
@@ -667,6 +672,7 @@ class Window:
             rrt_outcomes=dict(self.rrt_counts),
             path_certification_nodes=self.cert.node_evaluations,
             edges=self.cert.edge_evaluations,
+            domain_rejected_edges=self.cert.rejected_domain_edges,
             gpu_sampled=len(self.endpoint_candidates),
             gpu_static_collision_witnesses=self.gpu_rejected,
             compute_wall_s=time.monotonic() - started,

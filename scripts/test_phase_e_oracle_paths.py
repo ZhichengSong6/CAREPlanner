@@ -86,6 +86,20 @@ class PathTests(unittest.TestCase):
             self.assertIsNone(edge(x, y))
         self.assertGreater(len(checked), 3)
 
+    def test_unsupported_peak_rejects_before_geometry_and_is_counted(self):
+        cert = Certificates.__new__(Certificates)
+        cert.lower, cert.upper = -np.ones(7), np.ones(7)
+        cert.edge_evaluations = cert.rejected_domain_edges = 0
+
+        def outside(_):
+            raise ValueError("wrist_link1 exceeds measured support")
+
+        cert.margins = outside
+        issue = cert.edge(np.zeros(7), np.full(7, 0.1), None)
+        self.assertEqual(issue["reason"], "calibration_domain")
+        self.assertIn("wrist_link1", issue["detail"])
+        self.assertEqual((cert.edge_evaluations, cert.rejected_domain_edges), (1, 1))
+
     def test_optical_classifications_include_unknown_return_and_safe_but_unconnected(
         self,
     ):
