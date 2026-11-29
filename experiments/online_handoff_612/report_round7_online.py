@@ -587,7 +587,7 @@ def g3(folder, tag, signature):
     )
 
 
-def compile_window(root, d, dest, chosen, tablefile, speed_model):
+def compile_window(root, d, dest, chosen, tablefile, speed_model, world_record=None):
     from audit_round7_contacts import contact_audit
     from audit_round7_execution_floor import audit as audit_exec
     from audit_round7_state_event import reconcile
@@ -670,7 +670,7 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         stage, case, tag, ar, win, signature, speed_model, dest, s4["table_sha256"]
     )
     audit = reconcile(stage, audit, dest)
-    contact_scope = contact_audit(root, case, tag, ar, win, receipt, phys, dest)
+    contact_scope = contact_audit(root, case, tag, ar, win, receipt, phys, dest, world_record)
     l1 = g3(d / "g3", tag, signature)
     n = hard["physical_frames"]
     s2 = dict(

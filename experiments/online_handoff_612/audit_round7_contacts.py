@@ -111,13 +111,13 @@ def world_contact_scope(payload, bounds, fixed, moving):
                 clock_and_source_checks_pass=valid, pairs=classified)
 
 
-def contact_audit(root, case, tag, ar, bounds, receipt, physical, dest):
+def contact_audit(root, case, tag, ar, bounds, receipt, physical, dest, world_record=None):
     folder = dest / 'contacts' / tag
     folder.mkdir(parents=True, exist_ok=True)
     result_file = folder / 'contact_scope.json'
     signature = receipt['result']['archive_sha256']
     method = METHOD_SHA256
-    world_record = dest.parent / 'startup/world_contacts' / tag / 'window.json'
+    world_record = world_record or dest.parent / 'startup/world_contacts' / tag / 'window.json'
     world_sha = sha(world_record) if world_record.is_file() else None
     if result_file.exists():
         previous = json.loads(result_file.read_bytes())
