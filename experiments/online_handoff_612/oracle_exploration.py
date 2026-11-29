@@ -349,6 +349,7 @@ def receipt_bounds(packets, native_summaries, prior, hi):
 
 def compare(bagdata, first, first_occ, prior, roi, lo, hi, possible, guaranteed):
     snapshots = []
+    packed_native = []
     ever_fp = np.zeros(replay.N, bool)
     ever_fn = np.zeros_like(ever_fp)
     first_native = np.full(replay.N, INF, np.int64)
@@ -371,6 +372,7 @@ def compare(bagdata, first, first_occ, prior, roi, lo, hi, possible, guaranteed)
                     "Native map lost known cells; timestamp-only ledger not applicable"
                 )
             native = state > 0
+            packed_native.append(np.packbits(native))
             first_native[native & (first_native == INF)] = t
             pred = first <= t
             false_pos = pred & ~native
@@ -415,6 +417,7 @@ def compare(bagdata, first, first_occ, prior, roi, lo, hi, possible, guaranteed)
         fn_count,
         fp_time,
         fn_time,
+        packed_native,
     )
 
 
@@ -458,8 +461,8 @@ def validate(workspace, out, tag):
         model, tm, q, poses, packets, prior
     )
     possible, guaranteed = receipt_bounds(support, accepted[2], prior, hi)
-    snaps, native, start_state, first_native, nfp, nfn, tfp, tfn = compare(
-        data, first, first_occ, prior, roi, lo, hi, possible, guaranteed
+    snaps, native, start_state, first_native, nfp, nfn, tfp, tfn, native_frames = (
+        compare(data, first, first_occ, prior, roi, lo, hi, possible, guaranteed)
     )
     t = snaps[-1]["stamp_ns"]
     pred = (first <= t).astype(np.uint8)
@@ -478,6 +481,14 @@ def validate(workspace, out, tag):
     directory = out / tag
     directory.mkdir(parents=True, exist_ok=True)
     csv_file(directory / "snapshots.csv", snaps)
+    np.savez_compressed(
+        directory / "causal_inputs.npz",
+        source_header=np.asarray([x[0] for x in support], np.int64),
+        offsets=np.cumsum([0] + [len(x[1]) for x in support]),
+        predicted_cells=np.concatenate([x[1] for x in support]).astype(np.int32),
+        native_counter=np.array(accepted[2], np.int64),
+        native_snapshots=np.stack(native_frames),
+    )
     rows = []
     for idx in np.flatnonzero(nfp + nfn):
         a, b, c = np.unravel_index(idx, replay.SHAPE)

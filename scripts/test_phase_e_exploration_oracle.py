@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "experiments/online_handoff_612"))
 from audit_mount_envelope import replay
 from oracle_exploration import metrics, receipt_bounds, INF
 from oracle_ray_model import load_native
+from oracle_native_sync import aggregate_by_revision
 
 
 class OracleRasterTests(unittest.TestCase):
@@ -107,6 +108,14 @@ class OracleRasterTests(unittest.TestCase):
         np.testing.assert_array_equal(guaranteed, [0, 12, 15, 15])
         _, incomplete = receipt_bounds(arrivals, [(12, 1)], prior, 20)
         self.assertEqual(incomplete[2], INF)
+
+    def test_same_revision_has_one_count_and_can_add_at_most_one_per_write(self):
+        counts = aggregate_by_revision([7, 7, 8, 9], [1, 2, 2, 4], [6, 5, 5, 5])
+        self.assertEqual(counts[7], (2, 5))
+        with self.assertRaises(ValueError):
+            aggregate_by_revision([7, 7], [3, 0], [3, 0])
+        with self.assertRaises(ValueError):
+            aggregate_by_revision([7, 8], [2, 4], [2, 4])
 
     def test_clean_confusion_counts_keep_cell_denominators(self):
         pred = np.array([1, 2, 0, 0])
