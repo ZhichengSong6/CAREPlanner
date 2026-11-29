@@ -66,6 +66,22 @@ def measure(root):
             groups["gap_observation_views"].extend(
                 x["q"] for x in read(fp)["best_views"]
             )
+        for fp in f.glob("*/*/cross_checked_search.json"):
+            for variant in read(fp)["trials"]:
+                groups["retimed_observation_endpoints"].extend(
+                    x["q"] for x in variant["checked_steps"]
+                )
+        if name == "baseline":
+            groups["explicit_empty_ground_ray_poses"] = [
+                read(fp)["input"]["q"]
+                for fp in (d / "i4/empty_directed_geometry").glob("*.json")
+            ]
+        else:
+            alt = d / "i4/post_observation_reroute/target_reselection.json"
+            if alt.is_file():
+                groups["post_observation_requalified_goal_poses"] = [
+                    x["q"] for x in read(alt)["best_new_candidates"]
+                ]
         per = {}
         dmins = np.full(4, np.inf)
         for k, qs in groups.items():
