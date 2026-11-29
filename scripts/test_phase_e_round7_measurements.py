@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612"))
 from audit_mount_envelope import replay
 from run_baseline import verify_calibration_controller
+from replay_floor_stops import nominal_stop, stop_verdict
 from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown
 from score_start_motion import command_owners
 
@@ -56,6 +57,19 @@ class MeasuredHardFloor(unittest.TestCase):
         conn["receiver"] = "/recorder"
         with self.assertRaises(ValueError):
             verify_calibration_controller(receipt)
+
+    def test_nominal_full_grid_stop_interval_and_incomplete_response(self):
+        state = np.ones(replay.SHAPE, dtype=np.uint8)
+        state[12, 14, 10] = 0
+        center = replay.LO + replay.RES * np.array([12, 14, 10])
+        result = nominal_stop(FakeGeometry(), ["link1"], {"link1": [1., 1., 1.]},
+                              state.ravel(), center + [.032, 0, 0], np.array([-.1, 0., 0.]),
+                              np.full(3, .5), .02)
+        # 2 mm reaction travel plus 10 mm braking travel, then a 10 mm radius.
+        self.assertLessEqual(result["lower_m"], .0100000001)
+        self.assertAlmostEqual(result["sampled_upper_m"], .010)
+        self.assertEqual(stop_verdict("unknown", result["lower_m"], .010, .010, False), "unresolved")
+        self.assertEqual(stop_verdict("map_stale", None, None, .010, True), "other_safety_reason")
 
     def test_disjoint_owner_zero_motion_and_unknown_recorder_coverage(self):
         path = np.zeros((2, 22))
