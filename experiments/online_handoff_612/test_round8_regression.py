@@ -3,8 +3,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
 from run_round8_regression import immutable, save, verify_window
 from score_round8_regression import accepted, group_table
+from score_round8_gates import closure_spans, concrete_decision, speed_evidence
 
 
 class RegressionControlTest(unittest.TestCase):
@@ -36,6 +39,24 @@ class RegressionControlTest(unittest.TestCase):
         base=dict(stage="g2",scene="empty")
         rows=group_table([dict(base,M1=.75,M2=2),dict(base,M1=None,M2=4)])
         self.assertEqual([(1,.75),(2,3)],[(r["observed"],r["median"]) for r in rows])
+
+    def test_subthreshold_speed_overruns_are_counted_only_with_executing_owner(self):
+        speed={"links":{"arm":{"max_calibrated_speed_mps":1.,"lever_m":[1.,0,0,0,0,0,0]}}}
+        physical={"t_ns":np.array([1,2,3,4]),"dq":np.zeros((4,7))}
+        physical["dq"][:,0]=[1.,1.03,1.07,1.8]
+        tracking={"execution_stamp_ns":"42","execution_state":"EXECUTING","complete":"0"}
+        data=speed_evidence(physical,[(1,tracking),(4,dict(tracking,execution_state="HOLD"))],speed)
+        self.assertEqual((data["over_coverage"],data["over_coverage_through_105"],data["above_105"]),(2,1,1))
+        self.assertEqual(data["maximum"]["execution_stamp_ns"],42)
+
+    def test_state_evidence_requires_its_own_failed_predicate(self):
+        generic={"unified_check":"state_evidence","reason":"no_low_confidence_sweep_candidates"}
+        self.assertIsNone(concrete_decision(generic,True))
+        self.assertEqual(concrete_decision(dict(generic,native_state_subcondition="measured_future"),True),"measured_future")
+        candidate={"safety_gate":"state_evidence","wrist_evidence":'{"reason":"snapshot_stale","snapshot_age_s":-0.003}'}
+        self.assertEqual(concrete_decision(candidate),"wrist_snapshot_future")
+        self.assertEqual(closure_spans([(1.3,True),(2.,False),(4.,True)],type("Clock",(),{"duration":6.})()),
+                         [(1.3,2.),(4.,6.)])
 
 
 if __name__=="__main__":

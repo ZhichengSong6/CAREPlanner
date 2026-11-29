@@ -1,6 +1,7 @@
 """Score H6 with the frozen seventh-round operational definitions and the full physics journal."""
 
 import argparse
+from collections import Counter
 import os
 from pathlib import Path
 from statistics import median
@@ -12,6 +13,7 @@ from collect_replan_receipts import collect
 from report_round7_online import compile_window, flatten, table
 from retain_round2 import retain
 from run_round8_regression import STUDY, TOOLS, load, save
+from score_round8_gates import scored as score_h1_gates
 
 
 def run_step(name, args, env, artifact, stage, tag, workspace):
@@ -47,16 +49,28 @@ def group_table(rows):
     return result
 
 
+def compare_motion(before, after):
+    keys=("M2_near_static_s","M2_hold_s","M2_executing_slow_s","M2_executing_tracking_lag_s",
+          "M2_missing_evidence_s")
+    result={k:after[k]-before[k] for k in keys}
+    result["partition_residual_s"]=result[keys[0]]-sum(result[k] for k in keys[1:])
+    result.update(baseline_tag=before["tag"],h1_cap_tag=after["tag"],scene=before["scene"],repeat=before["repeat"],
+                  baseline_M1_eligible=before["M1_eligible"],h1_cap_M1_eligible=after["M1_eligible"],
+                  baseline_r1=before["G3_r1_published"],h1_cap_r1=after["G3_r1_published"])
+    if abs(result["partition_residual_s"])>1e-4:
+        raise ValueError("M2 change does not partition using the same physical denominator")
+    return result
+
+
 def score_window(workspace,folder,row):
     tag=row["tag"];phase=row["group"];stage=folder/phase;trial=workspace/".runtime_tmp"/tag
     dest=folder/"online";stage.mkdir(exist_ok=True,parents=True);dest.mkdir(exist_ok=True)
     out=dest/"windows"/(tag+".json")
-    if out.is_file():
+    if out.is_file() and "H6_gates" in load(out):
         result=load(out)
         if result["archive_sha256"]!=row["archive_sha256"]:raise ValueError("window archive changed")
         return result
-    if phase=="g2":
-        collect(trial,tag,folder.parent/"h1/live")
+    collection=collect(trial,tag,folder.parent/"h1/live")
     for name in ("repeated_body","a2","window_scores","c0","round4_guards"):
         (stage/name).mkdir(exist_ok=True)
     study=workspace/STUDY;g1=study/"612_round7/g1/brake_start_envelope.json";f2=study/"612_round6/f2/tracking_speed_envelope.json"
@@ -100,6 +114,16 @@ def score_window(workspace,folder,row):
         raise ValueError("H6 liveness or contact join missing")
     result.update(configuration=("F1+F2" if phase=="baseline" else "F1+G2+H1+speed_cap"),
                   native_build_sha256=config["groups"][phase]["identifiers"])
+    extra=score_h1_gates(workspace,folder,phase,tag,collection,stage/(tag+"_physical.npz"),g1)
+    result["H6_gates"]={
+        "Z3_confirmed":extra["Z3"]["confirmed_episodes"],"Z3_possible_intervals":extra["Z3"]["possible_intervals"],"Z3":extra["Z3"]["verdict"],
+        "Z4_within_1s":extra["Z4"]["verified"],"Z4_denominator":extra["Z4"]["denominator"],
+        "Z4_fraction":extra["Z4"]["fraction"],"Z4":extra["Z4"]["verdict"],
+        "S7_known":extra["S7"]["global_coverage"]["known"],"S7_all":extra["S7"]["global_coverage"]["total"],
+        "S7_fraction":extra["S7"]["global_coverage"]["fraction"],"S7":extra["S7"]["global_coverage"]["verdict"],
+        "K1_online":extra["K1_online"]["verdict"],"K1_measured_executing":extra["K1_online"]["executing_samples"],
+        "K1_over_cap":extra["K1_online"]["over_coverage"],"K1_over_cap_through_105":extra["K1_online"]["over_coverage_through_105"],
+        "K1_above_105":extra["K1_online"]["above_105"],"K1_max_ratio":extra["K1_online"]["max_ratio"]}
     save(out,result)
     return result
 
@@ -108,21 +132,43 @@ def report(folder):
     accepted_rows=accepted(folder)
     cases={q["tag"]:q for q in accepted_rows}
     data=[load(p) for p in sorted((folder/"online/windows").glob("*.json")) if p.stem in cases]
-    flat=[flatten(r) for r in data]
+    flat=[dict(flatten(r),**r["H6_gates"]) for r in data if "H6_gates" in r]
     if flat:
         table(folder/"windows.csv",flat)
         table(folder/"median_range.csv",group_table(flat))
+    by_tag={r["tag"]:r for r in flat}
     bins={}
     for r in data:
         case=cases[r["tag"]]
         bins.setdefault((r["scene"],r["repeat"]),{})[r["stage"]]=case
-    differences=[]
+    differences=[];motion=[]
     for pair_key,two in sorted(bins.items()):
         if not {"baseline","g2"}<=set(two):continue
         before,after=(samples(folder/phase,two[phase]["tag"]) for phase in ("baseline","g2"))
+        motion.append(compare_motion(by_tag[before["tag"]],by_tag[after["tag"]]))
         for entry in pair(before,after):
             differences.append(dict(scene=pair_key[0],repeat=pair_key[1],old=before["tag"],new=after["tag"],**entry))
     if differences:table(folder/"r1_opportunity_pairs.csv",differences)
+    if motion:table(folder/"M2_paired_change_s.csv",motion)
+    controls=folder.parent.parent/"612_round7"
+    old=load(controls/"online/clean_host/online_results.json")["windows"]
+    lookup={(r["stage"],r["scene"],r["repeat"]):r for r in old}
+    historical=[];short=[]
+    for r in flat:
+        if r["scene"]!="empty" or r["G3_r1_published"]>=13:continue
+        cur=samples(folder/r["stage"],r["tag"])
+        historical_case=lookup[(r["stage"],r["scene"],r["repeat"])]
+        old_case=samples(controls/r["stage"],historical_case["tag"])
+        for event in pair(old_case,cur):
+            historical.append(dict(configuration=r["stage"],**event))
+        short.append(dict(configuration=r["stage"],tag=r["tag"],actual_published=cur["scheduled"],
+            below_13=13-cur["scheduled"],calculated=cur["computations"],
+            generation_outcomes=dict(Counter(j["outcome"] for j in cur["generations"])),
+            observed_source_frontiers=len(cur["source_frontiers"]),historic_same_stage_tag=old_case["tag"],
+            historic_published=old_case["scheduled"],historic_available_for_pairing=len(old_case["actions"]),
+            recorded_goal="13 is the target. An absent historical ordinal has no matching event on which to infer a cause."))
+    if short:table(folder/"low_r1_windows.csv",short)
+    if historical:table(folder/"low_r1_historic_opportunities.csv",historical)
     save(folder/"status.json",dict(valid=len(accepted_rows),scored=len(data),target=12,
         pending=[tag for tag in cases if not any(r["tag"]==tag for r in data)],
         complete=len(accepted_rows)==len(data)==12))
