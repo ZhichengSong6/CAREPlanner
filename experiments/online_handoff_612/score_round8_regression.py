@@ -49,6 +49,45 @@ def group_table(rows):
     return result
 
 
+def write_report(folder,flat,signed):
+    def num(v,places=2):
+        return "—" if v is None else f"{v:.{places}f}"
+    def spread(rows,k,factor=1.):
+        v=[r[k]*factor for r in rows if r.get(k) is not None]
+        return f"{num(median(v))} [{num(min(v))}, {num(max(v))}]" if v else "无机会"
+    naming={"baseline":"F1+F2","g2":"F1+G2+H1+限速"}
+    historic={"clutter":(.4949,36.48),"empty":(.4962,35.68)}
+    text=["# H6 同种子在线回归","",f"当前有 {len(signed)} 个完整接触来源的有效窗口，{len(flat)} 个已完成计分。案例 014，种子 2026112620。M2 和 L1 使用墙钟，几何距离使用实测位置与原生证据。每个窗口的起跑由实际控制器确认。","",
+          "|配置|场景|有效且已计分|60 秒任务合格|M1 % 中位 [范围]|M2 s 中位 [范围]|M11 终点误差 m 中位 [范围]|",
+          "|---|---|---:|---:|---|---|---|"]
+    for gr in naming:
+        for sc in historic:
+            a=[r for r in flat if r["stage"]==gr and r["scene"]==sc]
+            if a:text.append(f"|{naming[gr]}|{sc}|{len(a)}|{sum(bool(r['M0_60s_qualified']) for r in a)}/{len(a)}|{spread(a,'M1_on_time_fraction',100)}|{spread(a,'M2_near_static_s')}|{spread(a,'M11_final_position_m')}|")
+    text+=["","|场景|新组 M1 ≥ 本轮 F2|新组 M2 ≤ 本轮 F2|新组 M1 ≥ 上轮 F2|新组 M2 ≤ 上轮 F2|","|---|---|---|---|---|"]
+    for sc,(old_m1,old_m2) in historic.items():
+        before=[r for r in flat if r["stage"]=="baseline" and r["scene"]==sc]
+        after=[r for r in flat if r["stage"]=="g2" and r["scene"]==sc]
+        def verdict(g,k,base,up):
+            vals=[r[k] for r in g if r.get(k) is not None]
+            if len(g)!=3 or base is None:return "待整组"
+            if not vals:return "无有效交接分母" if k.startswith("M1_") else "缺测"
+            return ("通过" if (median(vals)>=base if up else median(vals)<=base) else "未通过")+f"（{len(vals)}/3 可测）"
+        m1=[r["M1_on_time_fraction"] for r in before if r["M1_on_time_fraction"] is not None]
+        b1=median(m1) if m1 and len(before)==3 else None
+        b2=median([r["M2_near_static_s"] for r in before]) if len(before)==3 else None
+        text.append(f"|{sc}|{verdict(after,'M1_on_time_fraction',b1,True)}|{verdict(after,'M2_near_static_s',b2,False)}|{verdict(after,'M1_on_time_fraction',old_m1,True)}|{verdict(after,'M2_near_static_s',old_m2,False)}|")
+    text+=["","|窗口|接触流实收/应有物理步|运动机体接触帧|保持 / 执行慢 / 滞后（s）|R1 指令|L1 下–上（s）|L2 两秒内/失败|Z1 拒起/签发|Z2 零命令（ROS s）|Z3 确认段数|Z4 一秒内/被拦|S7 有具体原因/拒绝|K1 实测超覆盖/执行帧|",
+           "|---|---:|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for r in sorted(flat,key=lambda row:(row["repeat"],row["scene"],row["stage"])):
+        text.append(f"|{r['tag']}|{r['S3_world_contact_physics_ticks']}/{r['S3_world_contact_expected_ticks']}|{r['S3_world_moving_arm_contact_frames']}|{num(r['M2_hold_s'])} / {num(r['M2_executing_slow_s'])} / {num(r['M2_executing_tracking_lag_s'])}|{r['G3_r1_published']}|{num(r['G3_L1_confirmed_s'])}–{num(r['G3_L1_possible_s'])}|{r['G3_L2_failures_within_two_seconds']}/{r['G3_L2_final_failures']}|{r['start_distinct_refused_owners']}/{r['start_signed']}|{num(r['start_signed_moving_zero_ros_s'])}|{r['Z3_confirmed']}|{r['Z4_within_1s']}/{r['Z4_denominator']}|{r['S7_known']}/{r['S7_all']}|{r['K1_over_cap']}/{r['K1_measured_executing']}|")
+    text+=["","未经签发或没有终审失败时，相关分母保留为 0/0。Z4 只认可数值输入改变后真实启动的 CDF、明确的安全等待或终止。S7 同时覆盖候选和执行审核的拒绝。K1 把超过实测校准上限但未到 1.05 倍制动线的帧计入超限。独立物理留出集的 K1 由 H2 单独报告。","",
+           "S1 复算历史 c614d2empty3 在轨迹起点即拒绝。S2–S6、Z1/Z2、三类 M2、缺录量和所有 M0–M11 指标均有逐窗数值。[S1 历史事件](S1_incident.json) · [全部指标与护栏](windows.csv) · [各场景中位数及范围](median_range.csv) · [数值输入、拒绝与源身份](../h1/live/) · [Z3、Z4、S7、K1 逐事件](gates/)"]
+    if (folder/"M2_paired_change_s.csv").exists():text+=["","每个重复号按同场景基线计算新组的近静止时间差，正值表示增加。[三类 M2 的配对变化](M2_paired_change_s.csv) · [第七轮障碍场对应变化](round7_clutter_component_changes.csv)"]
+    if (folder/"low_r1_windows.csv").exists():text+=["","低于 13 条的空场保留生成事件、真实来源前沿和配对基线的真实观测时刻。[低计数窗口](low_r1_windows.csv) · [历史实际指令机会](low_r1_historic_opportunities.csv)"]
+    (folder/"results.md").write_text("\n".join(text)+"\n")
+
+
 def compare_motion(before, after):
     keys=("M2_near_static_s","M2_hold_s","M2_executing_slow_s","M2_executing_tracking_lag_s",
           "M2_missing_evidence_s")
@@ -169,9 +208,23 @@ def report(folder):
             recorded_goal="13 is the target. An absent historical ordinal has no matching event on which to infer a cause."))
     if short:table(folder/"low_r1_windows.csv",short)
     if historical:table(folder/"low_r1_historic_opportunities.csv",historical)
+    guard=[]
+    for t in flat:
+        if t["stage"]!="g2":continue
+        guard.append(dict(tag=t["tag"],L1=t["G3_L1"],L2=t["G3_L2"],
+            Z1=t["Z1"],Z2_report_ros_s=t["start_signed_moving_zero_ros_s"],Z3=t["Z3"],Z4=t["Z4"],
+            S2=t["S2_status"],S3=t["S3_all_moving_arm_status"],
+            full_contact=bool(t["S3_world_contact_expected_ticks"] and t["S3_world_contact_expected_ticks"]==t["S3_world_contact_physics_ticks"]),
+            S4_reported_reserve_frames=t["S4_measured_frames"],S5=t["S5_status"],
+            S5_ceiling_1_satisfied=t["S5_maximum_false_stops"]<=1,S6=t["S6_status"],S7=t["S7"],
+            K1_online=t["K1_online"],R1_actual=t["G3_r1_published"],
+            R1_empty_criterion=("not_applicable" if t["scene"]!="empty" else
+                "reached_13" if t["G3_r1_published"]>=13 else "window_attribution_recorded")))
+    if guard:table(folder/"release_gates.csv",guard)
     save(folder/"status.json",dict(valid=len(accepted_rows),scored=len(data),target=12,
         pending=[tag for tag in cases if not any(r["tag"]==tag for r in data)],
         complete=len(accepted_rows)==len(data)==12))
+    write_report(folder,flat,accepted_rows)
 
 
 if __name__=="__main__":
