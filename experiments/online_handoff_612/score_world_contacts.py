@@ -116,6 +116,12 @@ def score(workspace, root, tag, message_type, schema_sha):
     receipt_path = trial / "baseline/runs" / f"{tag}.json"
     receipt = json.loads(receipt_path.read_bytes())
     official = receipt.get("result", {}).get("benchmark_window", {})
+    timing_source = receipt_path
+    if not official.get("valid"):
+        timing_source = next((trial / "baseline/fixed/runtime/outputs").glob(
+            "c5_5_vbc_gcdf_regime/*/run/goal_stop_status.json"), None)
+        if timing_source:
+            official = json.loads(timing_source.read_bytes()).get("benchmark_window", {})
     if not official.get("valid"):
         raise ValueError(f"No completed official task interval for {tag}")
     start, end = official["start_ros_ns"], official["end_ros_ns"]
@@ -200,16 +206,21 @@ def score(workspace, root, tag, message_type, schema_sha):
                   and not repeated["conflicting"]
                   and all(not x["binary_csv_mismatches"] and not x["truncated"]
                           and not x["extra_csv_rows"] for x in sources))
-    counts, roles_by_tick, moving_ticks = [], {}, set()
+    counts, roles_by_tick, moving_ticks, unresolved_links = [], {}, set(), set()
     for (left, right), times in sorted(groups.items()):
         kind = pair_kind(left, right, roles)
         roles_by_tick.setdefault(kind, set()).update(times)
         if "robot_moving" in kind:
             moving_ticks.update(times)
+        if "unclassified" in kind:
+            unresolved_links.update(times)
         counts.append(dict(collision1=left, collision2=right, category=kind,
                            physics_frames=len(times), first_ros_ns=min(times), last_ros_ns=max(times)))
     return dict(
         tag=tag, receipt_source=str(receipt_path), physics_step_ns=step,
+        benchmark_window_source=str(timing_source),
+        capture_scope=("full" if coverage["whole_physics_window_observed"]
+                       else "partial" if coverage["observed_ticks"] else "no_window_physics_frames"),
         window_start_ros_ns=start, window_end_ros_ns=end, **coverage,
         whole_window_source_verified=bool(sources) and bool(stats_timing)
                                      and coverage["whole_physics_window_observed"] and consistent,
@@ -219,6 +230,11 @@ def score(workspace, root, tag, message_type, schema_sha):
         urdf_source=str(urdf), urdf_sha256=hashlib.sha256(urdf_bytes).hexdigest(),
         observed_contact_frames_by_category={k:len(v) for k,v in sorted(roles_by_tick.items())},
         moving_robot_contact_frames=len(moving_ticks),
+        moving_robot_contact_frames_bounds=[
+            len(moving_ticks),
+            (len(moving_ticks | unresolved_links) + coverage["missing_ticks"]
+             if consistent else coverage["expected_ticks"]),
+        ],
         world_stats_frames=stats_timing, physics_clock_mismatches=stats_mismatch,
         contact_time_or_world_mismatches=pair_identity_errors,
         invalid_or_off_lattice_stamps=bad_times, unnamed_pairs=anonymous,
