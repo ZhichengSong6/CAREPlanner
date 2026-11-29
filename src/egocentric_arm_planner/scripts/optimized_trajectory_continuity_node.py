@@ -80,6 +80,12 @@ def _as_bool(value):
 class OptimizedTrajectoryContinuityNode:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._unified_verification = None
+        if os.environ.get("CARE_UNIFIED_MARGIN") == "true":
+            from unified_verification import UnifiedVerification
+            self._unified_verification = UnifiedVerification.load(
+                os.environ["CARE_BRAKE_START_ENVELOPE_FILE"], os.environ["CARE_UNIFIED_COLLISION_URDF"])
+            rospy.loginfo("[UNIFIED_VERIFICATION] table_sha256=%s", self._unified_verification.table_sha)
         self._wrist_diagnostics = os.environ.get('CARE_STATE_EVIDENCE_DIAGNOSTICS') == 'true'
         self._timeline = None
         if os.environ.get('ROOT_OUT'):
@@ -117,7 +123,6 @@ class OptimizedTrajectoryContinuityNode:
         if os.environ.get('CARE_KNOWN_GROUND_ENABLED','false')=='true':
             from known_ground import KnownGround
             geometry_file=os.environ['CARE_KNOWN_GROUND_FILE']
-            from pathlib import Path
             urdf=Path(__file__).resolve().parents[2]/'arm_description/urdf/Arm.urdf'
             self._known_ground=KnownGround(str(urdf),geometry_file,backend=os.environ.get('CARE_GROUND_BACKEND','python'))
             if os.environ.get('ROOT_OUT'):
@@ -588,6 +593,9 @@ class OptimizedTrajectoryContinuityNode:
                 self.verification_topic + '/protocol_status', String,
                 self._verification_protocol_cb, queue_size=8,
                 tcp_nodelay=verification_tcp_nodelay)
+        if self._unified_verification is not None:
+            self._monitor_start_refusal_sub = rospy.Subscriber("/care_planner/execution/start_refused",
+                String, self._monitor_start_refused, queue_size=32)
         self.final_gcdf_batch_sub = rospy.Subscriber(
             self.final_gcdf_batch_topic, CollisionCDFConstraintBatch,
             self._final_gcdf_batch_cb, queue_size=2, tcp_nodelay=verification_tcp_nodelay)
@@ -1157,6 +1165,12 @@ class OptimizedTrajectoryContinuityNode:
             if arrival is not None:
                 self._wrist_callback_applied = dict(arrival,applied_wall_s=time.monotonic())
         self._resume_preflight()
+
+    def _monitor_start_refused(self, msg):
+        if not msg or self._unified_verification is None:
+            return
+        with self._state_guard("_monitor_start_refused"):
+            self._unified_verification.execution_refused(_tokens(msg.data))
 
     def _publish_verification(self, candidate):
         if getattr(self, 'initial_shell_recovery_enabled', False):
@@ -2519,6 +2533,17 @@ class OptimizedTrajectoryContinuityNode:
         self._next_verification_seq += 1
         candidate.header.seq = seq
         candidate.header.stamp = self._admission_audit_stamp_locked(now) if self.admission_enabled else now
+        if getattr(self, "_unified_verification", None) is not None:
+            diag["audited_trajectory_stamp_ns"] = candidate.header.stamp.to_nsec()
+            measured_ns = self._latest_measured_stamp_ns
+            age_ns = now.to_nsec() - measured_ns
+            measured = self._measured_positions_locked(candidate.joint_names) if 0 <= age_ns <= 50000000 else None
+            try:
+                hint = self._point_at_time(candidate, .10).positions
+                diag.update(self._unified_verification.prepare(candidate, measured, hint, measured_ns))
+            except (ValueError, AttributeError, IndexError, TypeError, OverflowError):
+                # The exact native report is still required; it cannot authorize a malformed path.
+                diag["unified_path_issue"] = "missing_or_malformed_executable_trajectory"
 
         if self.final_gcdf_enabled:
             # C5.7/C5.8: audit the exact executable view against learned GCDF
@@ -2716,6 +2741,13 @@ class OptimizedTrajectoryContinuityNode:
             (diag or {}).get('task_reference_duration_s', 0.),
             (diag or {}).get('task_execution_prefix_s', 0.),
             entry.get('continuation_attempts', 0), entry.get('continuation_handoff_rebuilds', 0))
+        if getattr(self, "_unified_verification", None) is not None:
+            details = diag or {}
+            for name in ("path_signature", "start_q", "audited_start_q", "path_hint_q", "measured_stamp_ns",
+                         "unified_check", "unified_envelope_sha256", "unified_h_m",
+                         "blocker", "blocker_cell", "blocker_point_m", "map_stamp_ns",
+                         "previous_rejection_map_ns"):
+                msg.data += " {}={}".format(name, details.get(name, "none"))
         msg.data += " rejection_snapshot=disabled"
         msg.data += " vbc_protocol_reason={}".format((diag or {}).get('vbc_protocol_reason', 'none'))
         msg.data += " path_counterexample_evidence={}".format(
@@ -2992,6 +3024,8 @@ class OptimizedTrajectoryContinuityNode:
                 # GCDF certifies the q-trajectory geometry; refresh only the
                 # epoch before exact VBC so its temporal audit starts now.
                 candidate.header.stamp = self._admission_audit_stamp_locked(now) if self.admission_enabled else now
+                if getattr(self, "_unified_verification", None) is not None:
+                    diag["audited_trajectory_stamp_ns"] = candidate.header.stamp.to_nsec()
                 self._outstanding = candidate
                 self._outstanding_sent = now
                 self._outstanding_seq = seq
@@ -3263,8 +3297,12 @@ class OptimizedTrajectoryContinuityNode:
         except Exception:
             trajectory_stamp_ns = 0
         violation = _as_bool(fields.get("has_violation"))
-        if violation is None:
-            return
+        unified = getattr(self, "_unified_verification", None)
+        missing_vbc = violation is None
+        if missing_vbc:
+            if unified is None or source != "predicted":
+                return
+            violation = True
 
         # The verifier echoes explicit business identity after exact content
         # binding. A reply from another admission session cannot decide this
@@ -3294,6 +3332,19 @@ class OptimizedTrajectoryContinuityNode:
                 self._verification_protocol_cb(String(data='trajectory_stamp_ns={} state=invalid '
                     'reason=summary_business_identity_mismatch'.format(trajectory_stamp_ns)))
                 return
+
+        unified_gate = None
+        unified_details = None
+        if unified is not None and source == "predicted":
+            with self._state_guard("_global_summary_cb"):
+                if self._outstanding is not None and self._outstanding.header.stamp.to_nsec() == trajectory_stamp_ns:
+                    unified_details = dict(self._outstanding_diag or {})
+                    unified_gate = unified.check(fields, unified_details, trajectory_stamp_ns, rospy.Time.now().to_nsec())
+                    if missing_vbc:
+                        unified_gate = "state_evidence"
+                        unified_details.update(unified_gate=unified_gate, failure_kind="missing_exact_vbc_result")
+                    if unified_gate != "pass":
+                        violation = True
 
         now = rospy.Time.now()
         received_now = now
@@ -3400,6 +3451,11 @@ class OptimizedTrajectoryContinuityNode:
                     diag = copy.deepcopy(self._outstanding_diag)
                     if diag is None:
                         diag = {}
+                    if unified is not None:
+                        if unified_details is None:
+                            # No verdict from an earlier lock acquisition owns this newly outstanding path.
+                            return
+                        diag.update(unified_details)
                     # Carry the exact accepted summary, not the latest periodic
                     # refresh for this trajectory or a nearby raw candidate.
                     diag["audited_trajectory_stamp_ns"] = expected_stamp_ns
@@ -3453,7 +3509,18 @@ class OptimizedTrajectoryContinuityNode:
                     self._last_verification_view = view
                     self._verification_outcome_count += 1
 
-                    if violation and self._retry_uncommitted_curve_locked(
+                    if unified_gate is not None and unified_gate != "pass":
+                        state_failure = unified_gate == "state_evidence"
+                        result = "timeout" if state_failure else "unsafe"
+                        if state_failure:
+                            self._verification_timeout_count += 1
+                        else:
+                            self._verification_unsafe_count += 1
+                        self._last_verification_result = result
+                        self._last_source = "unified_" + unified_gate + "_replan"
+                        event_to_publish = self._make_verification_event(
+                            seq, result, False, verification_age, view, safety_gate=unified_gate, diag=diag)
+                    elif violation and self._retry_uncommitted_curve_locked(
                             diag, raw_received, was_repair, was_probe):
                         # The failed view never executes. The next dispatch
                         # rebuilds from fresh q/v, runs ground/occupied/GCDF,
@@ -3570,6 +3637,9 @@ class OptimizedTrajectoryContinuityNode:
                             tracker_stopping = getattr(self, '_handoff_tracker_fields', {}).get('execution_state') == 'STOPPING'
                             if tracker_stopping:
                                 start_gate_source = 'tracker_stopping_before_commit'
+                            # Shell, wrist and state callbacks can age the map before final handoff.
+                            signed_now = rospy.Time.now() if unified is not None else now
+                            map_issue = unified.map_issue(diag, signed_now.to_nsec()) if unified is not None else ""
                             if tracker_stopping or (start_gate_limit is not None and
                                     (not math.isfinite(commit_start_mismatch) or
                                      commit_start_mismatch >
@@ -3587,7 +3657,16 @@ class OptimizedTrajectoryContinuityNode:
                                     view, safety_gate="start_continuity",
                                     diag=diag)
                                 committed = None
+                            elif map_issue:
+                                self._verification_timeout_count += 1
+                                self._last_verification_result = "timeout"
+                                self._last_source = "unified_map_unavailable_at_commit"
+                                diag.update(unified_gate="state_evidence", failure_kind=map_issue)
+                                event_to_publish = self._make_verification_event(seq, "timeout", False,
+                                    verification_age, view, safety_gate="state_evidence", diag=diag)
+                                committed = None
                             else:
+                                now = signed_now
                                 self._verification_safe_count += 1
                             if committed is not None:
                                 if was_repair and view == "repair_prefix_brake_hold":
@@ -3605,6 +3684,8 @@ class OptimizedTrajectoryContinuityNode:
                                 execution_stamp_ns = int(
                                     committed.header.stamp.to_nsec())
                                 self._last_execution_stamp_ns = execution_stamp_ns
+                                if unified is not None:
+                                    unified.committed(diag, execution_stamp_ns)
                                 self._committed_master = copy.deepcopy(committed)
                                 self._committed_received = now
                                 self._commit_count += 1
@@ -3757,7 +3838,7 @@ class OptimizedTrajectoryContinuityNode:
                 execution_audit_token = (
                     self._committed_master.header.stamp.to_nsec())
 
-            if (self.continuation_enabled and
+            if (self.continuation_enabled and getattr(self, "_unified_verification", None) is None and
                     self._committed_master is not None and
                     self._committed_received is not None):
                 continuation_age = (now - self._committed_received).to_sec()
