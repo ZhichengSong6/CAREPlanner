@@ -12,18 +12,22 @@ from calibrate_tracking_envelope import save_json
 from slow_motion_attribution import read
 
 
-def score(store, library, revision):
+def score(store, library, revision, service_capture=None):
     checkout = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(checkout / "src/egocentric_arm_planner/scripts"))
     from certified_path_runtime import message
     from certified_path_contract import trajectory_digest
 
     base = store / "final"
-    service = read(base / "certificate_results.json")
+    capture = service_capture or base
+    result_dir = capture if service_capture else store
+    service = read(capture / "certificate_results.json")
     if hashlib.sha256(library.read_bytes()).hexdigest() != service["native_sha256"]:
         raise ValueError("Native preview library changed since service replay")
     groups = {}
     for path in sorted((base / "profiles").glob("*.json")):
+        if (capture / "profiles" / path.name).read_bytes() != path.read_bytes():
+            raise ValueError("Service returned a different curve from the signed replay")
         rec = read(path)
         parts = rec["segments"]
         if any(part["index"] != i for i, part in enumerate(parts)):
@@ -94,7 +98,7 @@ def score(store, library, revision):
         raise ValueError(
             "The 36 registered source/target/repeat calls were not all evaluated"
         )
-    table = store / "service_vs_signing.csv"
+    table = result_dir / "service_vs_signing.csv"
     with table.open("w", newline="") as out:
         w = csv.DictWriter(out, fieldnames=paired[0].keys())
         w.writeheader()
@@ -128,7 +132,13 @@ def score(store, library, revision):
         ).tolist(),
         scope="Read-only historical snapshots. Native final GCDF, exact VBC, measured-wrist sweep and unified audit; later handoffs use the planned state. No actuator was connected.",
     )
-    save_json(store / "gate.json", gate)
+    if service_capture:
+        gate.update(
+            service_capture=str(capture / "certificate_results.json"),
+            signed_receipts=str(base / "native_signing"),
+            byte_identical_registered_profiles=len(groups),
+        )
+    save_json(result_dir / "gate.json", gate)
     return gate
 
 
@@ -137,9 +147,11 @@ if __name__ == "__main__":
     p.add_argument("--i2", type=Path, required=True)
     p.add_argument("--library", type=Path, required=True)
     p.add_argument("--source-revision", required=True)
+    p.add_argument("--service-capture", type=Path)
     a = p.parse_args()
     print(
         json.dumps(
-            score(a.i2.resolve(), a.library.resolve(), a.source_revision), indent=2
+            score(a.i2.resolve(), a.library.resolve(), a.source_revision,
+                  a.service_capture.resolve() if a.service_capture else None), indent=2
         )
     )
