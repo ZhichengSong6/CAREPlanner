@@ -112,7 +112,7 @@ def compare_motion(before, after):
     return result
 
 
-def score_window(workspace,folder,row):
+def score_window(workspace,folder,row,*,unified_file=None,evidence_dir=None):
     tag=row["tag"];phase=row["group"];stage=folder/phase;trial=workspace/".runtime_tmp"/tag
     dest=folder/"online";stage.mkdir(exist_ok=True,parents=True);dest.mkdir(exist_ok=True)
     out=dest/"windows"/(tag+".json")
@@ -120,10 +120,10 @@ def score_window(workspace,folder,row):
         result=load(out)
         if result["archive_sha256"]!=row["archive_sha256"]:raise ValueError("window archive changed")
         return result
-    collection=collect(trial,tag,folder.parent/"h1/live")
+    collection=collect(trial,tag,evidence_dir or folder.parent/"h1/live")
     for name in ("repeated_body","a2","window_scores","c0","round4_guards"):
         (stage/name).mkdir(exist_ok=True)
-    study=workspace/STUDY;g1=study/"612_round7/g1/brake_start_envelope.json";f2=study/"612_round6/f2/tracking_speed_envelope.json"
+    study=workspace/STUDY;g1=unified_file or study/"612_round7/g1/brake_start_envelope.json";f2=study/"612_round6/f2/tracking_speed_envelope.json"
     config=load(folder/"deployment.json")
     contact=folder.parent/"contacts"/tag/"window.json";full=load(contact)
     if full["whole_window_source_verified"] is not True or full["missing_ticks"] or row["physics_ticks"]!=full["expected_ticks"]:

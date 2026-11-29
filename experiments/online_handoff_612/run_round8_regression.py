@@ -143,19 +143,22 @@ def verify_window(workspace,output,config,group,tag):
         moving_contact_frames=record["moving_robot_contact_frames"],source_world_receipt_sha256=digest(contact/tag/"window.json"))
 
 
-def run_pair(workspace,group,scene,repeat):
-    output=workspace/STUDY/"612_round8/h6";config=load(output/"deployment.json")
+def run_pair(workspace,group,scene,repeat,*,output=None,tag_prefix="c618h6",unified_file=None):
+    output=output or workspace/STUDY/"612_round8/h6"
+    config=load(output/"deployment.json")
     settings=config["groups"][group]
     record_path=output/"attempts"/(group+"_"+scene+str(repeat)+".json")
     attempts=load(record_path) if record_path.exists() else []
     if attempts and attempts[-1]["valid"]:return attempts[-1]
     attempt=len(attempts)+1
-    tag="c618h6"+("b" if group=="baseline" else "g")+scene+str(repeat)+("retry"+str(attempt-1) if attempt>1 else "")
-    study=workspace/STUDY;unified=study/"612_round7/g1/brake_start_envelope.json"
+    tag=tag_prefix+("b" if group=="baseline" else "g")+scene+str(repeat)+("retry"+str(attempt-1) if attempt>1 else "")
+    study=workspace/STUDY
+    calibration=study/"612_round7/g1/brake_start_envelope.json"
+    unified=unified_file or calibration
     env=os.environ.copy()
     env.update({k:"false" for k in OTHER_STAGES})
     env.update({k:str(v).lower() for k,v in settings["stage_switches"].items()})
-    env.update(CARE_CALIBRATION_CONTROLLER="true",CARE_CALIBRATION_CONTROLLER_RECORD=str(unified),
+    env.update(CARE_CALIBRATION_CONTROLLER="true",CARE_CALIBRATION_CONTROLLER_RECORD=str(unified if group=="g2" else calibration),
         CARE_FULL_WORLD_CONTACTS="true",CARE_WORLD_CONTACT_ROOT=str(output.parent/"contacts"),
         CARE_WORLD_CONTACT_PLUGIN=str(workspace/".runtime_tmp/libc618_contact_journal.so"),OPENBLAS_NUM_THREADS="1")
     control=load(output/"runner.json");source=Path(control["root"])
