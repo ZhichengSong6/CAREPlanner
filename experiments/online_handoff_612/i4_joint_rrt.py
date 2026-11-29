@@ -16,7 +16,7 @@ from oracle_exploration import read
 from oracle_path import connect
 
 
-def search(scene, directory, table, kind, iterations, seed, creep=0.0):
+def search(scene, directory, table, kind, iterations, seed, creep=0.0, all_ends=False):
     base = read(directory / "static_union.json")
     with np.load(directory / "state.npz") as f:
         state, anchor = f["state"], f["anchor"]
@@ -98,7 +98,7 @@ def search(scene, directory, table, kind, iterations, seed, creep=0.0):
             dist += np.linalg.norm(np.array(b) - a)
         return (len(cells), float(dist)), cells
 
-    for e in ends[: min(16, len(ends))]:
+    for e in ends if all_ends else ends[: min(16, len(ends))]:
         b = np.array(e["q"])
         term = set(x[0] for x in e["terminal"]["unknown_cells_and_link_bits"])
         for a in start_options:
@@ -158,7 +158,7 @@ def search(scene, directory, table, kind, iterations, seed, creep=0.0):
                         initial_unknowns=initial[0][0],
                     )
             records.append(record)
-        if costs and len(records) >= 8:
+        if not all_ends and costs and len(records) >= 8:
             break
     if base["winner"] and not creep:
         w = base["winner"]
@@ -168,6 +168,7 @@ def search(scene, directory, table, kind, iterations, seed, creep=0.0):
         static_union_sha256=sha(directory / "static_union.json"),
         seed=seed,
         iterations_per_tree_pair=iterations,
+        explored_all_admissible_goal_branches=all_ends,
         geometric_rejections=dict(stats),
         num_eligible_goal_IK=len(ends),
         unique_edges=lookup.cache_info().misses,
@@ -201,6 +202,7 @@ if __name__ == "__main__":
     p.add_argument("--iterations", type=int, default=320)
     p.add_argument("--seed", type=int, default=6191942)
     p.add_argument("--creep", type=float, default=0.0)
+    p.add_argument("--all-ends", action="store_true")
     a = p.parse_args()
     search(
         Scene(a.workspace, a.scene),
@@ -210,4 +212,5 @@ if __name__ == "__main__":
         a.iterations,
         a.seed,
         a.creep,
+        a.all_ends,
     )

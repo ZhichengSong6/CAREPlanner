@@ -61,10 +61,12 @@ def input_map(scene, path, rule):
     profile = read(path.with_name(path.name[: -len(".maps.npz")] + ".json"))
     if not profile["complete_endpoint_view"]:
         raise ValueError("No eight-head endpoint reached on source timeline")
-    if (
-        profile["source_curve"].get("kind")
-        == "conditional_measured_reference_prediction"
-    ):
+    endpoint_type = profile["source_curve"].get("kind")
+    if endpoint_type == "validated_observation_endpoint":
+        if profile["source_curve"]["map_sha256"] != sha(path):
+            raise ValueError("Validated observation endpoint map differs")
+        q = np.asarray(profile["source_curve"]["q_end"])
+    elif endpoint_type == "conditional_measured_reference_prediction":
         q = np.asarray(profile["source_curve"]["q_end"])
     elif "file" in profile["source_curve"]:
         service = scene.out.parent.parent / "612_round9/i2"
@@ -96,7 +98,9 @@ def input_map(scene, path, rule):
         grid,
         q,
         dict(
-            origin="after_20623_endpoint_and_eight_head_fusion",
+            origin="after_additional_validated_observations"
+            if endpoint_type == "validated_observation_endpoint"
+            else "after_20623_endpoint_and_eight_head_fusion",
             source=sha(path),
             map_file=str(path.resolve()),
             profile=profile["source_curve"],
@@ -107,12 +111,26 @@ def input_map(scene, path, rule):
     )
 
 
-def rank(scene, source, kind, profile, rule, output, step=0.012, budget=72):
+def rank(
+    scene, source, kind, profile, rule, output, step=0.012, budget=72, extra_goals=None
+):
     c, margin = static_contract(scene, source, kind)
     s, gq, origin = input_map(scene, profile, rule)
     h = scene.out / scene.scene
     extra = np.load(h / "additional_goal_ik.npy")
     both = np.vstack([scene.branches, extra])
+    stored_count = len(both)
+    if extra_goals is not None:
+        record = read(extra_goals)
+        if record["graph_endpoint_sha256"] != sha(profile) or record[
+            "source_table_sha256"
+        ] != sha(source):
+            raise ValueError(
+                "Additional goal proposals refer to another endpoint map or table"
+            )
+        added = [x["q"] for x in record["best_new_candidates"]]
+        if added:
+            both = np.vstack([both, added])
     goals = np.unique(np.round(both, 11), axis=0)
     ep, ea = goal_errors(scene, goals)
     if (
@@ -258,7 +276,9 @@ def rank(scene, source, kind, profile, rule, output, step=0.012, budget=72):
         source_map=origin,
         source_known=int(np.count_nonzero(s)),
         tested_unique_IK=len(goals),
-        original_stored_IK=len(both),
+        original_stored_IK=stored_count,
+        additional_independently_screened_goals=len(both) - stored_count,
+        additional_goals_sha256=sha(extra_goals) if extra_goals is not None else None,
         admissible_IK_ignoring_only_UNKNOWN=len(term),
         best_held_IK_missing=len(term[0][2]) if term else None,
         original_goal=scene.goal["goal_xyz"],
@@ -299,6 +319,7 @@ if __name__ == "__main__":
     p.add_argument("--rule", choices=RULES, default="native25")
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--budget", type=int, default=72)
+    p.add_argument("--extra-goals", type=Path)
     a = p.parse_args()
     rank(
         Scene(a.workspace, a.scene),
@@ -308,4 +329,5 @@ if __name__ == "__main__":
         a.rule,
         a.output,
         budget=a.budget,
+        extra_goals=a.extra_goals,
     )
