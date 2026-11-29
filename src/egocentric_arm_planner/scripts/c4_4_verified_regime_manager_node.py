@@ -570,6 +570,10 @@ class C44VerifiedRegimeManager:
         self.replan_request_pub.publish(Bool(data=True))
 
     def _transition_locked(self, new_state, reason, now):
+        if (getattr(self, '_certified_view_token', None) and self.state in (self.NORMAL,self.REPAIR)
+                and new_state in (self.NORMAL,self.REPAIR) and self.state != new_state):
+            self.last_transition_reason = 'certified_path_owns_motion'
+            return
         if (self.task_sweep_handoff and self.task_sweep_blocker is not None
                 and self.state == self.REPAIR and new_state == self.PROBE_NORMAL
                 and reason in ("actual_visibility_acquisition_complete",
@@ -931,6 +935,14 @@ class C44VerifiedRegimeManager:
 
     def _viewpoint_event(self,msg):
         fields=dict(f.split("=",1) for f in msg.data.split() if "=" in f)
+        if os.getenv("CARE_CERTIFIED_PATH_EXEC") == "true":
+            token = fields.get("observation_token")
+            with self._lock:
+                if fields.get("event")=="started" and token and fields.get("id","").isdigit():
+                    self._certified_view_token = token
+                elif (getattr(self, '_certified_view_token', None)==token and
+                      fields.get("event") not in ("request_normal","at_view","started")):
+                    self._certified_view_token = None
         if fields.get("event")!="request_normal":
             return
         now=rospy.Time.now()
@@ -940,6 +952,9 @@ class C44VerifiedRegimeManager:
                 return
             token="care_viewpoint_v1_"+"_".join(identity)
             stamp=int(fields.get("ros_ns",0))
+            path_token = fields.get("observation_token","")
+            if os.getenv("CARE_CERTIFIED_PATH_EXEC") == "true" and re.fullmatch(r"care_path_v1_[0-9a-f]{64}",path_token):
+                token = path_token
             if (self.execution_ready and self.state==self.REPAIR and token==fields.get("observation_token")
                     and 0<=now.to_nsec()-stamp<=200000000):
                 # Only change the scheduling regime. The task sensor evidence,

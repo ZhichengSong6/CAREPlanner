@@ -43,11 +43,11 @@ struct ViewpointGoal {
   bool waiting_normal=false,reached=false;
   std::string token;
   Eigen::VectorXd q;
-  double start=0.,last_progress=0.,best=0.;
+  double start=0.,last_progress=0.,best=0.,timeout_s=8.;
   void startAt(double now,double distance) { start=last_progress=now;best=distance; }
   std::string update(double now,double distance,bool token_current) {
     if(!token_current) return "token_invalid";
-    if(now-start>=8.) return "timeout";
+    if(now-start>=timeout_s) return "timeout";
     if(distance<best-.0001) { best=distance; last_progress=now; }
     if(now-last_progress>=2.) return "no_progress";
     return {};

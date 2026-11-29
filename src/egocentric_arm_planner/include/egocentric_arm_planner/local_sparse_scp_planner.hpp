@@ -392,6 +392,7 @@ private:
   ros::Subscriber joint_state_sub_;
   bool viewpoint_enabled_=false;
   OracleStep oracle_step_;
+  bool certified_path_exec_enabled_ = false;
   ros::Subscriber oracle_step_map_sub_;
   ViewpointGoal viewpoint_;
   uint64_t last_viewpoint_id_=0, plan_viewpoint_id_=0;

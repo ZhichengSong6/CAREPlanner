@@ -238,6 +238,11 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         for switch in ("CARE_REPLAN_LADDER", "CARE_LIVENESS_WATCHDOG", "CARE_SPEED_CAP_FROM_ENVELOPE"):
             if os.getenv(switch) == "true":
                 changes[switch] = "true"
+    certified = unified and os.getenv("CARE_CERTIFIED_PATH_EXEC") == "true"
+    if certified:
+        changes.update(CARE_CERTIFIED_PATH_EXEC="true",
+             CARE_CERTIFIED_SRV_ROOT=str(folder/"baseline/fixed/runtime/certified_python"),
+             CARE_CERTIFIED_GEOMETRY_ROOT=str(folder/"baseline/fixed/runtime/experiments/online_handoff_612"))
     if stage == "oracle_step":
         spec = Path(os.environ["CARE_ORACLE_STEP_FILE"])
         spec_sha = os.environ["CARE_ORACLE_STEP_SHA256"]
@@ -417,6 +422,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 if content.count(anchor)!=1:
                     raise ValueError("Missing calibrated task evidence recorder")
                 content=content.replace(anchor,anchor+"/care_planner/execution/start_refused /care_arm/arm_group_velocity_controller/state ")
+            if certified:
+                anchor=" /care_planner/viewpoint/request "
+                if content.count(anchor)!=1:raise ValueError("Missing H3 event recorder")
+                content=content.replace(anchor,anchor+"/care_planner/certified_path/events ")
             temp.write_text(content)
             shutil.copymode(script, temp)
             os.replace(temp, script)
@@ -437,6 +446,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 extra.extend(Path(p) for p in snapshot["additional_files"])
             for relative in dict.fromkeys(extra):
                 dest = runtime / relative
+                dest.parent.mkdir(parents=True,exist_ok=True)
                 # The frozen launcher starts the R1 Python entry from this private source tree.
                 tmp = dest.with_suffix(".new")
                 shutil.copy2(checkout / relative, tmp)
@@ -444,6 +454,9 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 if digest(dest) != digest(checkout / relative):
                     raise ValueError("Private runtime source differs: " + str(relative))
                 changed.append(relative)
+        if certified:
+            from install_certified_path import install as install_certified
+            changed.extend(install_certified(runtime))
         if stage in VIEW_STAGES:
             # Existing catkin relays contain an absolute path to the frozen 611
             # manager. Route both executable lookups to this specific window.

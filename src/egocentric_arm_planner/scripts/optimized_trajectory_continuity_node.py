@@ -80,6 +80,7 @@ def _as_bool(value):
 class OptimizedTrajectoryContinuityNode:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._certified_executor = None
         self._unified_verification = None
         if os.environ.get("CARE_UNIFIED_MARGIN") == "true":
             from unified_verification import UnifiedVerification
@@ -615,6 +616,12 @@ class OptimizedTrajectoryContinuityNode:
         self.execution_tracker_sub = rospy.Subscriber(
             '/care_planner/execution/tracker_summary', String,
             self._execution_tracker_cb, queue_size=20)
+        if os.getenv("CARE_CERTIFIED_PATH_EXEC") == "true":
+            if (self._unified_verification is None or not self.admission_enabled or
+                    not self.execution_audit_enabled or not self.final_gcdf_enabled):
+                raise RuntimeError("Certified paths require G2, bound candidate admission and execution auditing")
+            from certified_path_runtime import Executor
+            self._certified_executor = Executor(self)
         self.blocker_stack_sub = rospy.Subscriber(
             self.blocker_stack_summary_topic, String,
             self._blocker_stack_summary_cb, queue_size=1)
@@ -1027,6 +1034,21 @@ class OptimizedTrajectoryContinuityNode:
 
     def _offer_prefix_valid_locked(self, entry, raw_context):
         entry['context_error'] = 'offer_prefix_context_invalid'
+        executor = getattr(self, '_certified_executor', None)
+        if executor is not None and raw_context:
+            try:
+                descriptor = json.loads(raw_context)
+            except (ValueError, TypeError):
+                return False
+            if isinstance(descriptor, dict) and descriptor.get('kind') == 'care_certified_path_v1':
+                entry['context_error'] = 'certified_path_owner_or_mode_changed'
+                if entry['view'] != 'full_horizon' or not executor.offer_valid(descriptor, entry['raw_stamp']):
+                    return False
+                entry['certified_path'] = descriptor
+                return True
+        if executor is not None and executor.owns_other_candidate(None):
+            entry['context_error'] = 'certified_path_owns_motion'
+            return False
         if not getattr(self, 'prefix_binding_enabled', False):
             return not raw_context
         if entry['view'] != 'repair_prefix_brake_hold':
@@ -2269,7 +2291,18 @@ class OptimizedTrajectoryContinuityNode:
             "residual_inf": math.nan,
             "joint_state_age_ms": self._joint_state_age_ms_locked(now),
         }
-        if pending_probe:
+        certificate = (entry or {}).get('certified_path')
+        if certificate:
+            try:
+                error = self._certified_executor.geometry_error(certificate, raw)
+                if pending_probe or pending_repair:
+                    raise ValueError('certified_path_mode_changed')
+            except (ValueError, KeyError, TypeError) as exc:
+                self._admission_cancel_locked(transfer_key, 'rejected', str(exc))
+                return None, 'none'
+            candidate = copy.deepcopy(raw)
+            dispatch_suffix_phase_s = 0.
+        elif pending_probe:
             # A candidate is NOT being executed while it waits for admission.
             # Do not advance it by wall-clock age. Rebase its q-origin to the
             # latest measured state, then slow its time parameterization before
@@ -2382,7 +2415,13 @@ class OptimizedTrajectoryContinuityNode:
                 diag['geometric_restore']=copy.deepcopy(restore)
         view = "full_horizon"
         prefix_mode = bool(pending_repair or pending_probe)
-        if self.repair_prefix_verification_enabled and prefix_mode:
+        if certificate:
+            diag.update(certified_path=certificate, certified_path_error_rad=error,
+                        task_reference_duration_s=self._duration(candidate),
+                        task_execution_prefix_s=certificate['prefix_s'],
+                        brake_duration_s=certificate['brake_end_s']-certificate['prefix_s'],
+                        constructed_executable_duration_s=self._duration(candidate))
+        elif self.repair_prefix_verification_enabled and prefix_mode:
             cycle_prefix_s, cycle_prefix_active = (
                 self._cycle_recovery_prefix_locked()
                 if pending_repair and not pending_probe
@@ -2998,7 +3037,7 @@ class OptimizedTrajectoryContinuityNode:
                     geometry_request=False
             wrist_points = []
             wrist_evidence = {}
-            moving_prefix = was_probe or (was_repair and view == 'repair_prefix_brake_hold')
+            moving_prefix = bool(diag.get('certified_path')) or was_probe or (was_repair and view == 'repair_prefix_brake_hold')
             if (native_gcdf_safe or geometry_request) and self._occupied_veto is not None and moving_prefix:
                 if getattr(self,'_wrist_diagnostics',False):
                     wrist_points = self._occupied_veto.approaching_measured_wrist(candidate,wrist_evidence)
@@ -3229,7 +3268,7 @@ class OptimizedTrajectoryContinuityNode:
         A retry is not a safe verdict or a new lease. Mode/goal cancellation,
         source identity, physical checks and both audits remain in force.
         """
-        if (os.environ.get('CARE_CONTINUATION_RESEARCH') != 'true' or
+        if ((diag or {}).get('certified_path') or os.environ.get('CARE_CONTINUATION_RESEARCH') != 'true' or
                 not self.admission_enabled or was_probe or
                 self._pending_raw is not None or self._probe_active or
                 bool(self._repair_active) != was_repair):
@@ -3470,6 +3509,30 @@ class OptimizedTrajectoryContinuityNode:
                             # No verdict from an earlier lock acquisition owns this newly outstanding path.
                             return
                         diag.update(unified_details)
+                    descriptor = diag.get('certified_path')
+                    executor = getattr(self, '_certified_executor', None)
+                    if executor is not None and executor.owns_other_candidate(descriptor):
+                        violation = True
+                        diag['failure_kind'] = 'certified_path_owns_motion'
+                    if descriptor and not violation and unified_gate == 'pass':
+                        current = self._outstanding
+                        current_now = rospy.Time.now()
+                        mismatch = self._measured_mismatch_inf_locked(current.joint_names, current.points[0].positions)
+                        ok = (math.isfinite(mismatch) and mismatch <= self.normal_commit_start_mismatch_max and
+                              self._handoff_tracker_fields.get('execution_state') != 'STOPPING' and
+                              not unified.map_issue(diag, current_now.to_nsec()) and
+                              executor.no_new_hazards(int(diag.get("map_stamp_ns",0))) and
+                              (self._occupied_veto is None or self._occupied_veto.permits_commit(current)))
+                        try:
+                            status = self._certified_executor.handoff(descriptor, current, current_now, ok,
+                                lambda: self._global_summary_cb(msg))
+                        except (ValueError, TypeError, KeyError) as exc:
+                            status = str(exc)
+                        if status == 'waiting':
+                            return
+                        if status:
+                            violation = True
+                            diag['failure_kind'] = status
                     # Carry the exact accepted summary, not the latest periodic
                     # refresh for this trajectory or a nearby raw candidate.
                     diag["audited_trajectory_stamp_ns"] = expected_stamp_ns
@@ -3534,7 +3597,7 @@ class OptimizedTrajectoryContinuityNode:
                         self._last_source = "unified_" + unified_gate + "_replan"
                         event_to_publish = self._make_verification_event(
                             seq, result, False, verification_age, view, safety_gate=unified_gate, diag=diag)
-                    elif violation and self._retry_uncommitted_curve_locked(
+                    elif violation and not diag.get('certified_path') and self._retry_uncommitted_curve_locked(
                             diag, raw_received, was_repair, was_probe):
                         # The failed view never executes. The next dispatch
                         # rebuilds from fresh q/v, runs ground/occupied/GCDF,

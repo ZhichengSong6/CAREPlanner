@@ -39,7 +39,8 @@ def read_oracle_step(path, expected):
             or not sources or not .05 <= sources[0]["finite_depth_m"] <= 1.5):
         raise ValueError("Incomplete G4 reachable viewpoint or optical witness")
     return dict(cell=cell, center=selected["center_m"], q=q.tolist(),
-                sha=expected, sensor=int(sources[0]["head"]))
+                sha=expected, sensor=int(sources[0]["head"]), experiment=record.get("experiment"),
+                speed=float(record.get("certified_joint_speed",.1)))
 
 
 def stationary_oracle_start(state, now_ns):
@@ -285,6 +286,9 @@ class ViewpointRuntime:
         request = dict(action="offer", id=ident, token=token, epoch=self.epoch, q=spec["q"],
                        center=spec["center"], cell=list(cell), frontier_stamp_ns=source,
                        oracle_sha=spec["sha"], oracle_map_state="unknown")
+        if os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" and self.oracle.get("experiment")=="target_sequence":
+            request["experiment"]="target_sequence"
+            request["certified_joint_speed"]=self.oracle["speed"]
         self.request.publish(json.dumps(request))
         self.log("offered", **request, measured_q=actual[0], measured_dq=actual[1],
                  measured_stamp_ns=round(actual[2]*1e9), source_known_count=int((self.grid["state"]!=0).sum()),
@@ -311,7 +315,7 @@ class ViewpointRuntime:
                     self.log("offer_unacknowledged",id=self.active["id"])
                     self.active=None
                     return
-                if self.active and time.monotonic()-self.active["wall"]>9.:
+                if self.active and time.monotonic()-self.active["wall"]>(21. if self.oracle and self.oracle.get("experiment")=="target_sequence" and os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" else 9.):
                     self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
                     self.active=None
                 return

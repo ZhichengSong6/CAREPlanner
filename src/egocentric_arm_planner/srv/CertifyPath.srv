@@ -1,0 +1,12 @@
+float64[7] q_start
+# One or more joint goals, in the same joint order, seven values per goal.
+float64[] goal_set
+time map_snapshot_stamp
+---
+bool certified
+string reason
+time map_snapshot_stamp
+string map_sha256
+string path_id
+trajectory_msgs/JointTrajectory path
+float64 elapsed_wall_s

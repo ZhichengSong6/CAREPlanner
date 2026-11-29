@@ -671,6 +671,7 @@
         name="c5_4_local_scp_cdf_selector"
         launch-prefix="/usr/bin/python3 -B /home/zhicheng/Project/CAREPlanner/outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime/scripts/deployment_launch.py --role client --"
         output="screen">
+    <env if="$(eval optenv('CARE_CERTIFIED_PATH_EXEC', 'false') == 'true')" name="CARE_NATIVE_VIEW_SELECTION" value="true" />
     <param name="anchor_topic" value="$(arg local_scp_body_anchor_topic)" />
     <param name="geometry_backend" value="$(arg gcdf_geometry_backend)" />
     <param name="final_anchor_topic"

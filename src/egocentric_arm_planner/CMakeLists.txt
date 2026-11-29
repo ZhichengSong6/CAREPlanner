@@ -28,6 +28,7 @@ find_package(Eigen3 REQUIRED)
 find_package(Threads REQUIRED)
 
 add_message_files(FILES CandidateTransfer.msg RepairPrefixSelection.msg VisibilityGuidance.msg)
+add_service_files(FILES CertifyPath.srv)
 generate_messages(DEPENDENCIES trajectory_msgs)
 
 set(PIQP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/piqp/include")
@@ -218,6 +219,20 @@ target_link_libraries(ee_interactive_marker_node
 )
 
 install(FILES scripts/known_ground.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(FILES scripts/certified_path_runtime.py scripts/certified_path_contract.py
+  scripts/certified_path_search.py scripts/unified_margin.py scripts/phase_envelope.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+set(CERTIFIED_GEOMETRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../experiments/online_handoff_612")
+install(FILES
+  ${CERTIFIED_GEOMETRY_DIR}/oracle_path.py ${CERTIFIED_GEOMETRY_DIR}/oracle_ray_model.py
+  ${CERTIFIED_GEOMETRY_DIR}/oracle_clearance.cpp ${CERTIFIED_GEOMETRY_DIR}/monitor_grid_replay.py
+  ${CERTIFIED_GEOMETRY_DIR}/compute_fixed_mount_mask.py ${CERTIFIED_GEOMETRY_DIR}/audit_mount_envelope.py
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/certified_geometry/experiments/online_handoff_612)
+install(FILES ../../scripts/path_seed_geometry.py DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/certified_geometry/scripts)
+install(FILES ../care_visibility_cdf/scripts/validate_visibility_oracle.py
+  ../care_visibility_cdf/scripts/check_visibility_self_occlusion.py
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/certified_geometry/src/care_visibility_cdf/scripts)
+
 catkin_install_python(PROGRAMS
   scripts/phase_b2_controlled_trial_node.py
   scripts/phase_c4_3_continuous_trial_node.py

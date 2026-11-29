@@ -537,6 +537,9 @@ bool LocalSparseSCPPlanner::initialize(
   const char* view_flag=std::getenv("CARE_VIEWPOINT_GOAL");
   const char* tracking=std::getenv("CARE_TRACKING_SAFETY_MARGIN");
   viewpoint_enabled_=view_flag && std::string(view_flag)=="true";
+  const char* certified=std::getenv("CARE_CERTIFIED_PATH_EXEC");
+  certified_path_exec_enabled_=certified && std::string(certified)=="true";
+  viewpoint_enabled_=viewpoint_enabled_ || certified_path_exec_enabled_;
   const char* directed=std::getenv("CARE_ORACLE_STEP");
   if (directed && std::string(directed)=="true") {
     const char* unified=std::getenv("CARE_UNIFIED_MARGIN");
@@ -1737,9 +1740,36 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
     if(action=="end") {
       if (id==viewpoint_.id && token==viewpoint_.token) {
         const auto reason=data.get<std::string>("reason");
-        if(reason=="observed" || reason=="token_invalid" || reason=="map_known_without_provenance")
+        if(reason=="observed" || reason=="token_invalid" || reason=="map_known_without_provenance" ||
+           (certified_path_exec_enabled_ && (reason=="certified_path_complete" || reason=="certified_path_invalidated")))
           finishViewpointLocked(reason);
       }
+      return;
+    }
+    if (action=="certified_task_offer" && certified_path_exec_enabled_) {
+      const auto path=data.get<std::string>("path_id");
+      const auto epoch=data.get<uint64_t>("epoch");
+      if (viewpoint_.id || !id || id<=last_viewpoint_id_ || probe_mode_ ||
+          !terminal_goal_valid_ || path.size()!=64 ||
+          path.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+          token!="care_path_v1_"+path || mode_epoch_!=epoch ||
+          finalFailureGoalLocked()!=data.get<uint64_t>("goal") ||
+          replan_ladder_.stage!=ReplanLadder::Exhausted) return;
+      Eigen::VectorXd target(dof_),measured;
+      const auto& row=data.get_child("q");
+      if (row.size()!=size_t(dof_) || !has_joint_state_ ||
+          !extractMeasuredQ(latest_joint_state_,measured)) return;
+      int j=0; for (const auto& item:row) target[j++]=item.second.get_value<double>();
+      const auto age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
+      if (!target.allFinite() || (target.array()<q_min_.array()).any() ||
+          (target.array()>q_max_.array()).any() || !(age>=0 && age<=.05) ||
+          !terminalPoseInsideLocked(target)) return;
+      last_viewpoint_id_=id;viewpoint_.id=id;viewpoint_.token=token;viewpoint_.q=target;
+      viewpoint_.epoch=epoch;viewpoint_.token_epoch=epoch;
+      viewpoint_.source_stamp=data.get<uint64_t>("frontier_stamp_ns");
+      viewpoint_.waiting_normal=repair_mode_;viewpoint_.timeout_s=20.;
+      viewpoint_.startAt(ros::SteadyTime::now().toSec(),(target-measured).norm());
+      viewpointEventLocked(repair_mode_?"request_normal":"started");
       return;
     }
     if(action!="offer") return;
@@ -1781,6 +1811,8 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
     if (!replacement_budget_.beginViewpoint(lineage,id)) {reject("viewpoint_budget");return;}
     last_viewpoint_id_=id; viewpoint_.id=id;viewpoint_.epoch=mode_epoch_;viewpoint_.token=token;viewpoint_.q=goal;
     viewpoint_.source_stamp=source;viewpoint_.token_epoch=epoch;
+    if (certified_path_exec_enabled_ && data.get<std::string>("experiment","")=="target_sequence")
+      viewpoint_.timeout_s=20.;
     viewpoint_.waiting_normal=repair_mode_;viewpoint_.startAt(ros::SteadyTime::now().toSec(),(goal-measured).norm());
     if (oracle_step_.enabled()) {
       const auto& k=oracle_step_.index();
@@ -1792,7 +1824,7 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
     ROS_INFO_STREAM("[VIEWPOINT_BUDGET] id="<<id<<" lineage="<<lineage<<" remaining="<<replacement_budget_.remaining(lineage));
     if(plan_running_) { ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset(); }
     viewpointEventLocked(repair_mode_?"request_normal":"started");
-    if(!repair_mode_) requestPlanLocked("viewpoint_goal");
+    if(!repair_mode_ && !certified_path_exec_enabled_) requestPlanLocked("viewpoint_goal");
   } catch(const std::exception& e) {ROS_WARN_STREAM("[VIEWPOINT_GOAL] invalid request: "<<e.what());}
 }
 
@@ -1810,7 +1842,9 @@ void LocalSparseSCPPlanner::recoveryCallback(
       if (viewpoint_.id) {
         if (viewpoint_.waiting_normal && !repair_mode_) {
           viewpoint_.waiting_normal=false; viewpoint_.epoch=mode_epoch_; viewpointEventLocked("started");
-        } else finishViewpointLocked("mode_changed");
+        } else if (!certified_path_exec_enabled_) {
+          finishViewpointLocked("mode_changed");
+        }
       }
       if(goal_handoff) {
         // Same audited motion and goal; only its scheduling owner changes.
@@ -3101,7 +3135,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
       const bool got=has_joint_state_ && extractMeasuredQ(latest_joint_state_,measured);
       const auto distance=got?(viewpoint_.q-measured).norm():std::numeric_limits<double>::infinity();
       const auto end=viewpoint_.update(ros::SteadyTime::now().toSec(),distance,
-          viewpoint_.epoch==mode_epoch_ && !probe_mode_ && terminal_goal_valid_);
+          (certified_path_exec_enabled_ || viewpoint_.epoch==mode_epoch_) && !probe_mode_ && terminal_goal_valid_);
       if (!end.empty()) finishViewpointLocked(end);
       else if(!viewpoint_.reached && distance<=.02) { viewpoint_.reached=true;viewpointEventLocked("at_view"); }
     }
@@ -5692,6 +5726,11 @@ bool LocalSparseSCPPlanner::startPlan() {
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (certified_path_exec_enabled_ && viewpoint_.id) {
+      // The exact path has its own candidate source. A goal change or a terminal
+      // path receipt releases it through finishViewpointLocked.
+      return false;
+    }
     if (replacementTerminalLocked() ||
         execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
         candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !ladderSolverLocked()) ||
