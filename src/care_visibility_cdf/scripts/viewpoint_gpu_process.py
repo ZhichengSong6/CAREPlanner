@@ -50,8 +50,11 @@ def serve(read,write):
             config=json.loads(requests.recv_bytes())
             if not torch.cuda.is_available():raise RuntimeError("GPU geometry worker cannot access CUDA")
             solver=ViewpointSearch(load_geometry(config["geometry"]),config["envelope"],**config["options"])
-            replies.send_bytes(json.dumps(dict(ready=True,pid=os.getpid(),device=torch.cuda.get_device_name(0),
-                                  torch=torch.__version__,python=sys.executable)).encode())
+            receipt=dict(ready=True,pid=os.getpid(),device=torch.cuda.get_device_name(0),
+                         torch=torch.__version__,python=sys.executable)
+            if solver.stationary_contract:
+                receipt["stationary_contract"]=solver.stationary_contract
+            replies.send_bytes(json.dumps(receipt).encode())
         except Exception as error:
             replies.send_bytes(json.dumps(dict(ready=False,error=repr(error))).encode())
             return
@@ -88,6 +91,7 @@ class GPUViewpointProcess:
             if not self.recv.poll(30.):raise RuntimeError("GPU geometry startup deadline expired")
             self.receipt=json.loads(self.recv.recv_bytes())
             if not self.receipt.get("ready"):raise RuntimeError(str(self.receipt))
+            self.stationary_contract=self.receipt.get("stationary_contract")
         except BaseException:
             self.close();raise
         atexit.register(self.close)

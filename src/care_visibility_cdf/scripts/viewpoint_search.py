@@ -24,6 +24,14 @@ def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _scheduled_candidate_floor(launch_value, registered_value):
+    # The perception node can be ready before roslaunch registers the selector's parameters.
+    values = [float(v) for v in (launch_value, registered_value) if v is not None]
+    if any(not math.isfinite(v) or v < 0 for v in values):
+        raise ValueError("Invalid candidate VBC clearance floor")
+    return max(values) if values else 0.025
+
+
 def _pixels(urdf, stride):
     result = []
     for frame in DEFAULT_SENSOR_FRAMES:
@@ -339,6 +347,7 @@ class ViewpointSearch:
             raise ValueError("Invalid clearance contract")
         self.occupied_margin = float(occupied_margin_m)
         self.occupied_floors = {}
+        self.stationary_contract = None
         if speed_envelope is not None:
             speed = (json.loads(Path(speed_envelope).read_text())
                      if isinstance(speed_envelope,(str,Path)) else speed_envelope)
@@ -354,6 +363,11 @@ class ViewpointSearch:
                     raise ValueError("Invalid viewpoint speed calibration for "+link)
                 self.margins[link]=max(float(original_unknown_m),float(values[0]))
                 self.occupied_floors[link]=max(old,self.margins[link],self.occupied_margin)
+            self.stationary_contract = dict(
+                native_base_floor_m=float(original_unknown_m),
+                unknown_m=self.margins.copy(),
+                occupied_m=self.occupied_floors.copy(),
+            )
         self.ground = known_ground_z
         self.pixels = _pixels(runtime.reference_urdf_path, pixel_stride)
         self.radii = []
@@ -437,14 +451,19 @@ class ViewpointSearch:
         runtime = getattr(node, "_per_sensor_runtime", node)
         if runtime is None:raise ValueError("The per-sensor geometry is required for viewpoint search")
         stride = rospy.get_param("/tof_fusion_self_filter/ray_pixel_stride", 8)
-        floor = rospy.get_param(
-            "/trajectory_vbc_selector_node/trajectory_vbc/swept_volume_margin_m", 0.025
-        )
+        scheduled = os.getenv("CARE_SPEED_SCHEDULED_MARGIN") == "true"
+        floor_key = "/trajectory_vbc_selector_node/trajectory_vbc/swept_volume_margin_m"
+        if scheduled:
+            floor = _scheduled_candidate_floor(
+                os.getenv("VBC_SWEPT_VOLUME_MARGIN_M"), rospy.get_param(floor_key, None)
+            )
+        else:
+            floor = rospy.get_param(floor_key, 0.025)
         occ = rospy.get_param(
             "/optimized_trajectory_continuity/final_occupied_hard_margin_m", 0.0
         )
         options=dict(pixel_stride=int(stride),original_unknown_m=float(floor),occupied_margin_m=float(occ))
-        if os.getenv("CARE_SPEED_SCHEDULED_MARGIN")=="true":
+        if scheduled:
             options["speed_envelope"]=os.environ["CARE_SPEED_ENVELOPE_FILE"]
         if torch.device(runtime.device).type=="cuda":
             return cls(runtime,envelope,**options)

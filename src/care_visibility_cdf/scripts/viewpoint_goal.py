@@ -226,6 +226,8 @@ class ViewpointRuntime:
             self.tried.add(cells)
             q=state[0].copy()
         answer=self.searcher.search(grid,q,cells,deadline_monotonic=time.monotonic()+.300)
+        if self.searcher.stationary_contract:
+            answer["stationary_contract"]=self.searcher.stationary_contract
         if self.input_writer is not None:
             receipt=self.input_writer.submit(save_search_input,self.trace.parent/"viewpoint_search_inputs",token,
                                              grid,q,cells,answer)

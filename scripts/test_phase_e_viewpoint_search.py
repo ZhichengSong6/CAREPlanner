@@ -21,6 +21,7 @@ from viewpoint_search import (
     _BatchRobot,
     _axis_extent,
     _pixels,
+    _scheduled_candidate_floor,
     _slabs,
 )
 from evaluate_viewpoint_search import offline_runtime
@@ -50,6 +51,14 @@ def cast(grid, solids=(), frames=()):
 
 
 class ViewpointTests(unittest.TestCase):
+    def test_f5_reads_native_floor_before_or_after_ros_registers_it(self):
+        self.assertEqual(_scheduled_candidate_floor("0.00075", None), 0.00075)
+        self.assertEqual(_scheduled_candidate_floor(None, 0.00075), 0.00075)
+        self.assertEqual(_scheduled_candidate_floor("0.00075", 0.005), 0.005)
+        self.assertEqual(_scheduled_candidate_floor(None, None), 0.025)
+        with self.assertRaises(ValueError):
+            _scheduled_candidate_floor("nan", 0.00075)
+
     def test_regular_lattice_query_matches_dense_centers(self):
         source=np.zeros((12,13,15),np.uint8);source[2::3,1::4,0::3]=1
         snap=_Snapshot(dict(state=source,origin=[-.3,-.2,0.],resolution=.05,stamp_ns=2,frame="base_link"))
