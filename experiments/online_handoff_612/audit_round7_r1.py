@@ -400,6 +400,9 @@ def release_timing(root, stage, case, out):
         details = score(root, stage, case["tag"], out)
     if details["archive_sha256"] != case["archive_sha256"]:
         raise ValueError("Independent liveness and observation archives differ")
+    from audit_late_recovery import write_chains
+
+    write_chains(root, stage, case, details, out)
     delayed = [
         (r["seq"], r["gate"], r["outcome"], r["wait_wall_s"], r["censor_lower_wall_s"])
         for r in details["final_failures"]
@@ -504,7 +507,7 @@ def summary(out, table, generations, pairs, liveness):
             result.append(
                 f"| {r['tag']} | {r['L1_confirmed_s']:.3f}–{r['L1_possible_s']:.3f} | {l2} |"
             )
-        result.append("\n[逐窗分母、晚到与截尾](liveness_by_window.csv)")
+        result.append("\n[逐窗分母、晚到与截尾](liveness_by_window.csv) · [每次超时的真实审核格、R1 身份、替代请求和保持原因](late_recovery_chains/)")
         if any(r["physical_start_refusals"] is not None for r in liveness):
             result.append(
                 "\nG2 另按记录包中的执行起步拒绝、同一签发轨迹的规划器回执及后续实际起算做关联。"

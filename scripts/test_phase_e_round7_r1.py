@@ -10,6 +10,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 from audit_round7_r1 import generation_outcomes, pair, source_frontiers
+from audit_late_recovery import owned_replacements
 
 
 def action(t, when, q=0.1):
@@ -29,6 +30,19 @@ def action(t, when, q=0.1):
 
 
 class Comparison(unittest.TestCase):
+    def test_late_failure_only_takes_the_owning_replacement_identity(self):
+        same = dict(request_id="15", mode_epoch="3", query_stamp_ns="10",
+                    observation_token="token", obligation_id="8")
+        reserve = dict(same, action="reserve", trigger_raw_candidate_stamp_ns="42")
+        good = dict(same, action="finish", generation_result="direction_no_progress")
+        other = dict(same, action="finish", observation_token="foreign")
+        grant = dict(same, granted="1")
+        rows = [(21, reserve), (22, other), (23, good), (24,dict(good,request_id="16"))]
+        (matched,) = owned_replacements(42, rows, [(21,grant),(21,dict(grant,query_stamp_ns="9"))])
+        self.assertEqual(matched["finish"], [(23,good)])
+        self.assertEqual(matched["grant"], [(21,grant)])
+        self.assertEqual(owned_replacements(45,rows,[]),[])
+
     def test_obsolete_requires_the_same_real_source_and_bundle(self):
         class Archive:
             def open(self, name):
