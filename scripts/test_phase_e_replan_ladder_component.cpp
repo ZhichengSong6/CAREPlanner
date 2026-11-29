@@ -80,6 +80,32 @@ struct KnownGroundFixture {
     std::cout<<"LADDER_STAGES tag="<<tag<<" half_horizon="<<short_end<<" r1_prefix_objective="<<has_target
              <<" actual_restart_query="<<delivered<<" exhausted_with_terminal=0 signed=0"<<std::endl;
   }
+  void exerciseWatchdog(const std::string& tag) {
+    // This independent controlled idle episode starts from the archived receiver's
+    // q and goal. No CDF worker or measured/signed successor is supplied.
+    p.replan_ladder_.served();p.plan_running_=p.plan_requested_=p.waiting_for_cdf_=false;
+    const double now=ros::SteadyTime::now().toSec();
+    p.ladder_tracker_ready_=true;p.liveness_.tracker_received=now;
+    p.ladder_arm_ack_ns_=ros::Time::now().toNSec()-151000000;
+    p.replanLadderTimer(ros::WallTimerEvent());
+    require(p.replan_ladder_.unserved<0.,"stale physical ACK affected watchdog");
+    p.ladder_arm_ack_ns_=ros::Time::now().toNSec();
+    p.ladder_tracker_executing_=true;p.replanLadderTimer(ros::WallTimerEvent());
+    require(p.replan_ladder_.unserved<0.,"certified execution counted as unsigned idle");
+    p.ladder_tracker_executing_=false;p.replanLadderTimer(ros::WallTimerEvent());
+    require(p.replan_ladder_.unserved>=0. && !p.replan_ladder_.named,"watchdog did not arm on physical idle");
+    p.replan_ladder_.unserved-=1.001;p.replan_ladder_.forced-=1.001;
+    p.replanLadderTimer(ros::WallTimerEvent());
+    for (int i=0;i<50 && !saw(" state=waiting_for_signed_trajectory ");++i){ros::spinOnce();ros::WallDuration(.002).sleep();}
+    require(saw(" state=waiting_for_signed_trajectory ") && !p.plan_running_ && !p.plan_requested_,
+            "one-second genuine named idle requires no invented solver");
+    p.replan_ladder_.forced-=2.001;p.replanLadderTimer(ros::WallTimerEvent());
+    require(p.replan_ladder_.stage==ReplanLadder::LowerSpeed && p.plan_requested_,"three-second watchdog did not escalate");
+    nextQuery(ReplanLadder::LowerSpeed);
+    require(!p.ladder_last_signed_ns_,"watchdog supplied an unreviewed motion");
+    std::cout<<"LADDER_WATCHDOG tag="<<tag<<" stale_ack_rejected=1 existing_execution_excluded=1"
+             <<" one_second_named=1 three_second_actual_query="<<delivered<<" signed=0"<<std::endl;
+  }
   void run(std::istream& in) {
     std::string tag,token;bool repair,was_running,has_r1;
     uint64_t seq,stamp,raw,audit,owner,epoch,measurement,reference;
@@ -164,6 +190,7 @@ struct KnownGroundFixture {
         <<" original_trigger_still_owned="<<p.candidate_replacement_trigger_pending_<<" signed=0"<<std::endl;
     if(tag=="c617g2empty1retry1" || (tag=="c617g2empty2retry1" && seq==81))
       exerciseStages(tag,has_r1 && repair);
+    if(tag=="c617g2empty3retry2") exerciseWatchdog(tag);
   }
 };
 }
