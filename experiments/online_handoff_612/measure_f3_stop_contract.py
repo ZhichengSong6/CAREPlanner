@@ -382,9 +382,70 @@ def collect(root):
     allrows = []
     nt = nf = 0
     window_tags = []
+    brake = read(d / "braking_response.json")
+    names = list(brake["links"])
+    fit = np.array([brake["links"][k]["reserve_m"] for k in names])
+    schedule = read(d.parent / "f2/tracking_speed_envelope.json")
+    fallback = np.maximum(
+        fit, np.array([schedule["links"][k]["fallback_m"] for k in names])
+    )
+    cross = {
+        k: dict(
+            trained_reserve_m=float(v),
+            applied_confirmed_frames=0,
+            applied_upper_frames=0,
+            fit_only_confirmed_frames=0,
+            fit_only_upper_frames=0,
+            max_measured_material_upper_m=None,
+            max_over_fitted_reserve_m=None,
+        )
+        for k, v in zip(names, fit)
+    }
+    fit_over = Counter()
     for f in sorted((held / "original_contract").glob("*.json")):
         j = read(f)
         window_tags.append(j["tag"])
+        with np.load(held / "frames" / (j["tag"] + ".npz")) as ff:
+            tokens = ff["token_ns"]
+            low = np.array(ff["lower_m"])
+            high = np.array(ff["upper_m"])
+        for event in j["events"]:
+            if not event["included"]:
+                continue
+            chosen = tokens == event["token_ns"]
+            fixed_lower = low[chosen] - fit
+            fixed_upper = high[chosen] - fit
+            in_domain = event["domain"] == "inside"
+            applied = fit if in_domain else fallback
+            fit_over[("inside" if in_domain else "outside") + "_confirmed_frames"] += (
+                int((fixed_lower > 1e-12).any(axis=1).sum())
+            )
+            fit_over[("inside" if in_domain else "outside") + "_possible_frames"] += (
+                int((fixed_upper > 1e-12).any(axis=1).sum())
+            )
+            for idx, name in enumerate(names):
+                z = cross[name]
+                z["fit_only_confirmed_frames"] += int(
+                    (fixed_lower[:, idx] > 1e-12).sum()
+                )
+                z["fit_only_upper_frames"] += int((fixed_upper[:, idx] > 1e-12).sum())
+                z["applied_confirmed_frames"] += int(
+                    (low[chosen, idx] > applied[idx] + 1e-12).sum()
+                )
+                z["applied_upper_frames"] += int(
+                    (high[chosen, idx] > applied[idx] + 1e-12).sum()
+                )
+                mx = float(high[chosen, idx].max())
+                if (
+                    z["max_measured_material_upper_m"] is None
+                    or mx > z["max_measured_material_upper_m"]
+                ):
+                    z["max_measured_material_upper_m"] = mx
+                    z["max_over_fitted_reserve_m"] = mx - fit[idx]
+                    z["peak_tag"] = j["tag"]
+                    z["peak_token_ns"] = event["token_ns"]
+                    z["peak_domain"] = event["domain"]
+
         nt += j["distinct_executions"]
         nf += j["unique_physical_stopping_header_frames"]
         for e in j["events"]:
@@ -449,6 +510,11 @@ def collect(root):
             e["material_reserve_confirmed_frames"] for e in good
         ),
         bound_only_frames=sum(e["material_reserve_upper_only_frames"] for e in good),
+        by_link_material_residual=cross,
+        training_reserve_without_fallback=fit_over,
+        marginal_exceeding_links_without_fallback=[
+            link_name for link_name, q in cross.items() if q["fit_only_upper_frames"]
+        ],
         frozen_ee_speed_error_mps=brake["max_ee_speed_error_mps"],
         max_measured_ee_error_mps=max(
             (e["ee_speed_error_mps"] for e in good), default=None
