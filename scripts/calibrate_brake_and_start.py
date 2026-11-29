@@ -290,6 +290,9 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
         + os.getenv("ROS_PACKAGE_PATH", "/opt/ros/noetic/share"),
     )
     env.pop("ROS_HOSTNAME", None)
+    # This plant removes all rendering observers. Gazebo can run ODE headless
+    # even if a shared desktop GLX drawable expires before the trial starts.
+    env.pop("DISPLAY", None)
     session_ids = session / "trial_indexes.json"
     save_json(session_ids, ids)
     launch_cfg = ET.Element("launch")
@@ -346,6 +349,7 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
         physics_reader_source_sha256=sha(source),
         physics_reader_so_sha256=sha(library),
         simulation_rate=1.0,
+        rendering_display=env.get("DISPLAY"),
         physics_step_s=0.001,
         ground="ground_plane",
         native_control_path=[INPUT, DESIRED, STAMPED, "Gazebo ros_control"],
@@ -878,6 +882,20 @@ def main():
             if (freeze["model_sha256"] != sha(out / "phase_envelope.json") or
                     freeze["registered_sha256"][args.cohort] != sha(path)):
                 raise ValueError("The independent trial set requires the original frozen model and enrollment")
+            split = read(out / "physical_training_split.json")
+            if split["prospective"][args.cohort]["design_sha256"] != sha(path):
+                raise ValueError("Independent enrollment differs from the sealed pre-exposure split")
+            receipt = out / (args.cohort + "_pre_exposure.json")
+            identities = dict(training_split_sha256=sha(out / "physical_training_split.json"),
+                              freeze_sha256=sha(out / "freeze.json"), model_sha256=freeze["model_sha256"],
+                              holdout_design_sha256=sha(path), seed=d["seed"])
+            if receipt.exists():
+                if read(receipt)["inputs"]!=identities:
+                    raise ValueError("Independent restart would change its original evidence contract")
+            else:
+                if any((out / args.cohort / "trials").glob("*.json")):
+                    raise ValueError("Missing original holdout pre-exposure evidence")
+                save_json(receipt,dict(inputs=identities,utc_ns=time.time_ns(),prior_live_trials=0))
         ids = [
             r["index"]
             for r in d["rows"]
