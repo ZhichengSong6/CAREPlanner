@@ -134,7 +134,10 @@ def main():
          possible_only_trials=sum(r['possible_only']>0 and r['confirmed']==0 for r in brief),
          fit_uses_these_227='i1_physical_refit' in model,domain_contract='Unchanged per-link calibrated cap. Numerical pass only covers supported indexed roles. The historical test stand did not enable the task speed cap. An out-of-domain sample is a required veto, not a successful execution.',
          domains={l:model['links'][l]['max_calibrated_speed_mps'] for l in LINKS},per_trial=brief)
-    save_json(out/'gate.json',gate)
+    # Publishing a deployment gate additionally requires the full start replay.
+    # A later rerun of the original benchmark cannot replace that final gate.
+    assessment='gate.json' if 'i1_physical_refit' in model else 'original_gate.json'
+    save_json(out/assessment,gate)
     with (out/'trial_review.csv').open('w',newline='') as fp:
         w=csv.DictWriter(fp,fieldnames=list(brief[0]));w.writeheader();w.writerows(brief)
     print({k:v for k,v in gate.items() if k not in ('per_trial','domains','domain_contract')},flush=True)

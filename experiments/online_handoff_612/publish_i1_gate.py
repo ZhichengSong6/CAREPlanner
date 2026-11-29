@@ -7,10 +7,12 @@ from calibrate_tracking_envelope import save_json,sha
 
 
 def publish(d):
-    original=read(d/'gate.json')
-    if not (d/'original_gate.json').exists():
+    original_file=d/'original_gate.json'
+    if not original_file.exists():
+        original=read(d/'gate.json')
         if original['fit_uses_these_227']:raise ValueError('Missing initial physical audit')
-        save_json(d/'original_gate.json',original)
+        save_json(original_file,original)
+    if read(original_file)['fit_uses_these_227']:raise ValueError('An initial physical audit is required')
     result=read(d/'corrected/gate.json');replay=read(d/'c616f3empty1_replay.json');table=d/'g2_measured_brake_envelope.json'
     if (result['sha256']!=sha(table) or replay['table_sha256']!=sha(table) or len(replay['records'])!=43
             or result['trial_count']!=227):raise ValueError('Different replay or model identity')
