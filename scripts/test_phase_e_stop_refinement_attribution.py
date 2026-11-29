@@ -12,7 +12,7 @@ from actual_f2_stop_sweeps import measured_stop_verdict, owner_interval
 from replay_f3_braking_decision import result as native_replay_result
 from replay_f2_gate_on_f3 import stationary_owners
 from score_tracking_stops import s4_decision
-from score_refined_stop_proofs import decisions, group_by_owner
+from score_refined_stop_proofs import decisions, group_by_owner, receipt_timing
 
 
 def receipt(owner, t):
@@ -25,6 +25,27 @@ def receipt(owner, t):
 
 
 class Tests(unittest.TestCase):
+    def test_counterfactual_identical_ros_time_does_not_drop_distinct_physical_callback(
+        self,
+    ):
+        a = receipt(11, 20)
+        b = a.replace("0.0012", "0.0017")
+        self.assertEqual(len(decisions(a + "\n" + b + "\n" + a)), 2)
+        self.assertEqual(
+            len(decisions(a + "\n" + b + "\n" + a, canonical_single_writer=True)), 3
+        )
+
+    def test_reported_timing_retains_overruns_after_the_last_native_clock_check(self):
+        actual = decisions(
+            receipt(11, 20) + "\n" + receipt(12, 30).replace("0.0012", "0.00298525")
+        )
+        t = receipt_timing(actual)
+        self.assertEqual(t["native_signed_rows_over_2ms"], 1)
+        self.assertEqual(
+            t["long_rows"], [dict(owner=12, decision_ns=30, elapsed_wall_s=0.00298525)]
+        )
+        self.assertIsNone(receipt_timing([])["longest_proof_wall_s"])
+
     def test_stationary_buffer_stops_distinguish_consecutive_accepted_owners_and_domain(
         self,
     ):

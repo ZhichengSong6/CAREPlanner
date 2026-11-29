@@ -23,8 +23,10 @@ from slow_motion_attribution import write_csv
 KEY = "[STOP_SWEEP_REFINED]"
 
 
-def decisions(text):
+def decisions(text, canonical_single_writer=False):
     by_key = {}
+    geometry_by_inputs = {}
+    native_rows = []
     for line in text.splitlines():
         if KEY not in line:
             continue
@@ -82,10 +84,19 @@ def decisions(text):
             row["grid_seq"],
             row["joint_stamp_ns"],
         )
-        if key in by_key and by_key[key] != row:
+        exact_geometry = {k: v for k, v in row.items() if k != "elapsed_wall_s"}
+        if key in geometry_by_inputs and geometry_by_inputs[key] != exact_geometry:
             raise ValueError("Non-unique or contradictory physical F3 certificate")
-        by_key[key] = row
-    return sorted(by_key.values(), key=lambda q: q["decision_ns"])
+        geometry_by_inputs[key] = exact_geometry
+        # A stalled simulation clock can produce multiple real callbacks on identical
+        # inputs. Canonical ROSOUT line occurrences preserve each. Text-only mirror
+        # merges retain separately timed native receipts but collapse exact copies.
+        native_rows.append(row)
+        by_key[key + (row["elapsed_wall_s"],)] = row
+    return sorted(
+        native_rows if canonical_single_writer else by_key.values(),
+        key=lambda q: q["decision_ns"],
+    )
 
 
 def group_by_owner(proved, actual_stops):
@@ -116,6 +127,24 @@ def group_by_owner(proved, actual_stops):
     return out
 
 
+def receipt_timing(receipts):
+    late = [
+        dict(
+            owner=r["execution_stamp_ns"],
+            decision_ns=r["decision_ns"],
+            elapsed_wall_s=r["elapsed_wall_s"],
+        )
+        for r in receipts
+        if r["elapsed_wall_s"] > 0.002
+    ]
+    return dict(
+        longest_proof_wall_s=max((r["elapsed_wall_s"] for r in receipts), default=None),
+        native_signed_rows_over_2ms=len(late),
+        long_rows=late,
+        timing_scope="Elapsed wall time is sampled after the last two-clock budget and map/state recheck. Proof computation, logging and scheduling after that recheck cannot be separated from this record.",
+    )
+
+
 def verify(root, phase, tag):
     stage = root / STUDY / "612_round6" / phase
     d = stage.parent
@@ -134,13 +163,20 @@ def verify(root, phase, tag):
     if sha(ar.read_bytes()) != actual["archive_sha256"]:
         raise ValueError("Signed stop and issued proof windows differ")
     raw = []
-    for p in sorted(
-        (live / "outputs/cdf_model_ab" / (tag + "_ros_logs")).glob("*/rosout.log*")
-    ):
+    canonical = sorted(
+        {
+            p.resolve()
+            for p in (live / "outputs/cdf_model_ab" / (tag + "_ros_logs")).glob(
+                "*/rosout.log*"
+            )
+        }
+    )
+    for p in canonical:
         with p.open(errors="replace") as stream:
             raw.extend(
                 line[line.index(KEY) :].rstrip() for line in stream if KEY in line
             )
+    recorded_by_rosout = bool(raw)
     with ZipFile(ar) as arc:
         tracker = arc.read("logs/low_level_tracker.log").decode(errors="replace")
         if not raw:
@@ -151,7 +187,7 @@ def verify(root, phase, tag):
     if sha(payload) != actual["bag_sha256"]:
         raise ValueError("Different physical states or native map packets")
     signed_text = "\n".join(raw) + "\n"
-    receipt = decisions(signed_text)
+    receipt = decisions(signed_text, canonical_single_writer=recorded_by_rosout)
     in_window = [
         x for x in receipt if w["start_ros_ns"] <= x["decision_ns"] <= w["end_ros_ns"]
     ]
@@ -337,9 +373,7 @@ def verify(root, phase, tag):
         minimum_native_proved_gap_m=min(
             (r["min_proved_gap_m"] for r in in_window), default=None
         ),
-        longest_proof_wall_s=max(
-            (r["elapsed_wall_s"] for r in in_window), default=None
-        ),
+        **receipt_timing(in_window),
         window_receipts=in_window,
         out_of_window=[x for x in receipt if x not in in_window],
         owners=original_owners,
@@ -359,6 +393,8 @@ def verify(root, phase, tag):
                     "window_receipts",
                     "owners",
                     "all_proof_owners",
+                    "long_rows",
+                    "timing_scope",
                     "out_of_window",
                     "window_ros_ns",
                 )

@@ -383,4 +383,4 @@ if __name__ == "__main__":
     for tag in a.tags:
         x = calc(a.workspace.resolve(), a.stage, tag, a.live)
         if x:
-            print(tag, x["sources"], x["classified"], x["timing"], flush=True)
+            print(tag, x["sources"], x["classified"], x.get("timing", {}), flush=True)
