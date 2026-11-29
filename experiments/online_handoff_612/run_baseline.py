@@ -209,6 +209,11 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         "CARE_REPLACEMENT_GRANT_DISPATCH": "true" if stage == "dispatch" else "false",
     }
     calibrated_controller = os.getenv("CARE_CALIBRATION_CONTROLLER") == "true"
+    record_world = os.getenv("CARE_FULL_WORLD_CONTACTS") == "true"
+    contact_metadata = None
+    if record_world:
+        contact_dir = Path(os.environ["CARE_WORLD_CONTACT_ROOT"]).resolve() / tag / "attempt_1"
+        changes.update(CARE_FULL_WORLD_CONTACTS="true", CARE_WORLD_CONTACT_DIRECTORY=str(contact_dir))
     if calibrated_controller:
         changes["CARE_CALIBRATION_CONTROLLER"] = "true"
         changes["ACTUATOR_COMMAND_WATCHDOG"] = "true"
@@ -230,6 +235,9 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             CARE_UNIFIED_COLLISION_URDF=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"))
         if os.getenv("CARE_MONITOR_DUPLICATE_REPLAN") == "true":
             changes["CARE_MONITOR_DUPLICATE_REPLAN"] = "true"
+        for switch in ("CARE_REPLAN_LADDER", "CARE_LIVENESS_WATCHDOG", "CARE_SPEED_CAP_FROM_ENVELOPE"):
+            if os.getenv(switch) == "true":
+                changes[switch] = "true"
     if stage == "oracle_step":
         spec = Path(os.environ["CARE_ORACLE_STEP_FILE"])
         spec_sha = os.environ["CARE_ORACLE_STEP_SHA256"]
@@ -449,6 +457,12 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 temp.chmod(0o755)
                 os.replace(temp,entry)
                 changed.append(Path(directory)/name)
+        if record_world:
+            from install_contact_journal import install as install_contacts
+            entry, contact_metadata = install_contacts(
+                runtime, os.environ["CARE_WORLD_CONTACT_PLUGIN"], contact_dir, actual_world, tag)
+            changed.append(entry)
+            deployment["native_physics_contact_source"] = str(contact_metadata)
         base = Path("outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime")
         for group in ("files", "entry_files", "binaries"):
             records = deployment.get(group, [])
@@ -472,7 +486,12 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if round3:
             deployment["round3_source_revision"] = snapshot["revision"]
         save(folder / "deployment.json", deployment)
-    receipt = launch_diagnostic(folder, window, changes)
+    try:
+        receipt = launch_diagnostic(folder, window, changes)
+    finally:
+        if contact_metadata is not None:
+            from install_contact_journal import close as close_contacts
+            close_contacts(contact_metadata)
     if calibrated_controller:
         verify_calibration_controller(read(receipt))
     return receipt

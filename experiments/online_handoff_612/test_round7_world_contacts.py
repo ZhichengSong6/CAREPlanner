@@ -1,4 +1,5 @@
 import io
+import json
 import struct
 import tempfile
 import unittest
@@ -6,9 +7,31 @@ from pathlib import Path
 
 from score_world_contacts import clock_coverage, packets, pair_kind, robot_roles
 from watch_world_contacts import awaiting_first_packet
+from install_contact_journal import install, close
 
 
 class PhysicsJournalTest(unittest.TestCase):
+    def test_plugin_deployment_preserves_source_world_and_shared_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary, world = root / "plugin.so", root / "world.sdf"
+            binary.write_bytes(b"plugin")
+            original_world = b'<sdf><world name="case014"/></sdf>'
+            world.write_bytes(original_world)
+            original = root / "original.launch"
+            original.write_text('<arg name="extra_gazebo_args" value="--seed $(optenv CARE_SIM_SEED 0)"/>')
+            launch = root / "src/arm_description/launch/gazebo_maixsense_world.launch"
+            launch.parent.mkdir(parents=True)
+            launch.symlink_to(original)
+            _, meta = install(root, binary, root / "raw", world, "test")
+            self.assertIn("-s " + str(binary), launch.read_text())
+            self.assertNotIn("-s " + str(binary), original.read_text())
+            self.assertEqual(world.read_bytes(), original_world)
+            self.assertEqual(json.loads(meta.read_bytes())["world"], "case014")
+            close(meta)
+            record = json.loads(meta.read_bytes())
+            self.assertGreaterEqual(record["end_wall_ns"], record["start_wall_ns"])
+
     def test_subscriber_acknowledgement_alone_triggers_reconnection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
