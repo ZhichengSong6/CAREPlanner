@@ -181,7 +181,7 @@ def scored(root,folder,phase,tag,collection,phys,table):
             blocked[key]=dict(scope=kind,raw=raw,audit=audit,at=witness,plan=observed,source=f,
                               raw_plan_receipts=identities)
     for t,f in final:
-        if f.get("result") not in ("unsafe","timeout","reject","rejected"):continue
+        if f.get("result") not in ("unsafe","timeout","protocol_invalid","reject","rejected"):continue
         raw,audit=_owner(f,("raw_candidate_stamp_ns",)),_owner(f,("audited_trajectory_stamp_ns",))
         final_s7.append(dict(ros_ns=t,raw=raw,audit=audit,gate=f.get("safety_gate"),condition=concrete_decision(f)))
         # A native queue receipt uses the planner's actual callback wall time.

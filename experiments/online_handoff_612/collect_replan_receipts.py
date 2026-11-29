@@ -8,7 +8,7 @@ from run_round8_regression import digest, load, save
 from slow_motion_attribution import messages
 
 
-MARK=re.compile(r"\] \[(REPLAN_INPUT|REPLAN_QP_INPUT|REPLAN_OUTPUT|REPLAN_LADDER|REPLAN_REJECTION|REPLAN_SUPERSEDED|F1_PLAN_STARTED|F1_FINAL_FAILURE|REPLACEMENT_DIRECTION_RAW|SLOW_MOTION_RAW|OBSERVATION_WAIT_TASK|MONITOR_REFUSAL|MONITOR_ALTERNATE|SPEED_CAP_PLAN|SPEED_CAP_TRACKER|SPEED_CAP_EXCEEDED|SPEED_CAP_FAULT|TASK_DISPOSITION)\] (.*)")
+MARK=re.compile(r"\] \[(REPLAN_INPUT|REPLAN_QP_INPUT|REPLAN_OUTPUT|REPLAN_LADDER|REPLAN_REJECTION|REPLAN_SUPERSEDED|F1_PLAN_STARTED|F1_FINAL_FAILURE|F1_FINAL_RESOLVED|REPLACEMENT_DIRECTION_RAW|SLOW_MOTION_RAW|OBSERVATION_WAIT_TASK|MONITOR_REFUSAL|MONITOR_ALTERNATE|SPEED_CAP_PLAN|SPEED_CAP_TRACKER|SPEED_CAP_EXCEEDED|SPEED_CAP_FAULT|TASK_DISPOSITION)\] (.*)")
 KV=re.compile(r"(\w+)=([^\s]+)")
 
 
@@ -38,7 +38,7 @@ def collect(trial,tag,dest):
     decisions=[]
     with ZipFile(archive) as z:
         for stamp,record in messages(z,"verification_outcome"):
-            if not lo<=stamp<=hi or record.get("result") not in ("unsafe","timeout","reject","rejected"):continue
+            if not lo<=stamp<=hi or record.get("result") not in ("unsafe","timeout","protocol_invalid","reject","rejected"):continue
             fields=("seq","raw_candidate_stamp_ns","audited_trajectory_stamp_ns","execution_stamp_ns","result","safety_gate",
                     "failure_kind","failure_subcondition","native_state_check_ns","native_joint_stamp_ns","native_grid_stamp_ns",
                     "unified_check","blocker","blocker_cell","map_stamp_ns","path_signature")
