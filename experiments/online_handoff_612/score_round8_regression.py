@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from audit_round7_r1 import pair, release_timing, samples
+from collect_replan_receipts import collect
 from report_round7_online import compile_window, flatten, table
 from retain_round2 import retain
 from run_round8_regression import STUDY, TOOLS, load, save
@@ -54,6 +55,8 @@ def score_window(workspace,folder,row):
         result=load(out)
         if result["archive_sha256"]!=row["archive_sha256"]:raise ValueError("window archive changed")
         return result
+    if phase=="g2":
+        collect(trial,tag,folder.parent/"h1/live")
     for name in ("repeated_body","a2","window_scores","c0","round4_guards"):
         (stage/name).mkdir(exist_ok=True)
     study=workspace/STUDY;g1=study/"612_round7/g1/brake_start_envelope.json";f2=study/"612_round6/f2/tracking_speed_envelope.json"
