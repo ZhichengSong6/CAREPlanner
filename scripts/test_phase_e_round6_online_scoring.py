@@ -43,6 +43,30 @@ class ScoringTests(unittest.TestCase):
         )
         self.assertEqual(r["native_swept_frames"], 2)
         self.assertEqual(r["status"], "far")
+        with patch.object(
+            sweep,
+            "interval_margins",
+            return_value=(np.zeros(2), np.ones(2), {"link2": np.array([0.001, 0.002])}),
+        ), patch.object(
+            sweep, "margin_at_state", return_value=(0.001, 1, {"link2": 0.008})
+        ):
+            wrong = sweep.speed_stop_bounds(
+                None,
+                signed,
+                path,
+                typed,
+                {"link2": 0.01},
+                {},
+                observe,
+                native_trigger=dict(
+                    reason="unknown",
+                    link="link2",
+                    native_stop_t_s=0.0,
+                    native_margin_m=0.02,
+                ),
+            )
+            self.assertIsNone(wrong["lower_extra_m"])
+            self.assertEqual(wrong["status"], "unresolved")
 
     def test_native_grid_receipt_sets_one_state_only(self):
         far = 999999

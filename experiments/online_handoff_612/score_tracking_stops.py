@@ -503,6 +503,8 @@ def stop_result(
             margins,
             speed_artifact,
             stop_bounds,
+            brake_accel=accel,
+            native_trigger=event if observed and "native_stop_t_s" in event else None,
         )
 
     times = np.array(sorted(samples), np.int64)
@@ -628,7 +630,9 @@ def stop_result(
     statuses = set(a["status"] for a in trials)
     r.update(
         spatial_status=next(iter(statuses)) if len(statuses) == 1 else "unresolved",
-        lower_extra_m=min(b["lower_extra_m"] for b in trials),
+        lower_extra_m=min(b["lower_extra_m"] for b in trials)
+        if all(b["lower_extra_m"] is not None for b in trials)
+        else None,
         upper_extra_m=max(b["upper_extra_m"] for b in trials)
         if all(b["upper_extra_m"] is not None for b in trials)
         else None,

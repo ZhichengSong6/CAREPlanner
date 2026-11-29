@@ -32,9 +32,21 @@ def masks_at_stamp(t, knowledge, certified_unknown, certified_known, observed_st
     )
 
 
-def native_segments(q, v, t, lever):
+def native_segments(q, v, t, lever, braking_accel=None):
     delta = np.diff(q, axis=0)
-    curvature = center_curve(q, v, t)
+    if braking_accel is None:
+        curvature = center_curve(q, v, t)
+    else:
+        mid = (0.5 * (t[:-1] + t[1:]))[:, None]
+        reaction = t[1]
+        brake = np.minimum(np.maximum(mid - reaction, 0), abs(v[0]) / braking_accel)
+        midpoint = (
+            q[0]
+            + v[0] * np.minimum(mid, reaction)
+            + v[0] * brake
+            - 0.5 * np.sign(v[0]) * braking_accel * brake**2
+        )
+        curvature = midpoint - 0.5 * (q[:-1] + q[1:])
     counts = np.maximum(
         1, np.ceil(((abs(delta) + 4 * abs(curvature)) @ lever.T).max(axis=1) / 0.01)
     ).astype(int)
@@ -48,7 +60,17 @@ def native_segments(q, v, t, lever):
     return knot, curvature[knot], begin, end
 
 
-def speed_stop_bounds(robot, signed, path, typed, fixed, artifact, bound):
+def speed_stop_bounds(
+    robot,
+    signed,
+    path,
+    typed,
+    fixed,
+    artifact,
+    bound,
+    brake_accel=None,
+    native_trigger=None,
+):
     # The generic replay adds one stationary sample for reporting. The native detector ends
     # exactly when its last joint reaches zero speed. That final observed velocity may retain
     # roundoff, so follow the same terminal time contract rather than testing equality to zero.
@@ -56,7 +78,7 @@ def speed_stop_bounds(robot, signed, path, typed, fixed, artifact, bound):
     v = path[:-1, 7:14]
     t = path[:-1, -1] * 1e-9
     moving = np.array([p["link"] in fixed for p in signed.primitives])
-    knot, c, a, b = native_segments(q, v, t, signed.lever[moving])
+    knot, c, a, b = native_segments(q, v, t, signed.lever[moving], brake_accel)
     h = np.diff(t)[knot]
     lo, hi, margins = interval_margins(
         robot, artifact, q[knot], q[knot + 1], c, h, a, b
@@ -72,6 +94,7 @@ def speed_stop_bounds(robot, signed, path, typed, fixed, artifact, bound):
 
     qa, va = at(a)
     qb, vb = at(b)
+    trigger_candidates = []
     checks = []
     for n in range(len(knot)):
         curve = np.zeros((2, 22))
@@ -87,6 +110,15 @@ def speed_stop_bounds(robot, signed, path, typed, fixed, artifact, bound):
                 if kind == "unknown"
                 else {ln: max(value, fixed[ln]) for ln, value in scheduled.items()}
             )
+            first_t = t[knot[n]] + a[n] * h[n]
+            if (
+                native_trigger
+                and kind == native_trigger["reason"]
+                and np.isclose(
+                    first_t, native_trigger["native_stop_t_s"], rtol=5e-6, atol=1e-10
+                )
+            ):
+                trigger_candidates.append(applied[native_trigger["link"]])
             result = bound(
                 robot,
                 signed,
@@ -106,7 +138,27 @@ def speed_stop_bounds(robot, signed, path, typed, fixed, artifact, bound):
     low = min(checks, key=lambda x: x["lower_extra_m"])
     witnessed = [x for x in checks if x["upper_extra_m"] is not None]
     top = min(witnessed, key=lambda x: x["upper_extra_m"]) if witnessed else None
+    verified = (
+        None
+        if not native_trigger
+        else any(
+            np.isclose(v, native_trigger["native_margin_m"], rtol=5e-6, atol=1e-12)
+            for v in trigger_candidates
+        )
+    )
+    if verified is False:
+        return dict(
+            status="unresolved",
+            lower_extra_m=None,
+            upper_extra_m=None,
+            native_trigger_margin_verified=False,
+            native_observed_margin_m=native_trigger["native_margin_m"],
+            native_observed_time_s=native_trigger["native_stop_t_s"],
+            reconstructed_margin_candidates_m=trigger_candidates,
+            cause="The archived signed native link/time/margin does not match this sweep schedule.",
+        )
     return dict(
+        native_trigger_margin_verified=verified,
         lower_extra_m=low["lower_extra_m"],
         upper_extra_m=top["upper_extra_m"] if top else None,
         status="far"
