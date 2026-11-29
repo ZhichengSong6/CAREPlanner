@@ -1,6 +1,7 @@
 """Report physically measured stopping residuals and out-of-domain exposure for the frozen F3 reserve."""
 
 import argparse
+from collections import Counter
 from pathlib import Path
 from calibrate_tracking_envelope import save_json, sha
 from directional_guards import STUDY, read
@@ -33,6 +34,91 @@ def window_rows(result, training):
     return rows
 
 
+def stationary_scope(windows):
+    grouped = []
+    pool = []
+    for w in windows:
+        used = [r for r in w["events"] if "physical_samples" in r]
+        static = [e for e in used if e["seed_ee_mps"] <= 1e-6]
+        centers = Counter(
+            (
+                e["native_event"].get("link"),
+                tuple(e["native_event"].get("center_m", [])),
+            )
+            for e in used
+            if e["native_event"].get("center_m")
+        )
+        top, n = (centers.most_common(1) or [((None, ()), 0)])[0]
+        s = dict(
+            tag=w["tag"],
+            stage=w["stage"],
+            native_triggered_stops=len(w["events"]),
+            replayable_stops=len(used),
+            stationary_ee_seed=len(static),
+            stationary_joint_speed_at_most_0p001=sum(
+                e["max_abs_joint_speed_rad_s"] <= 0.001 for e in used
+            ),
+            both_static_seed_definitions=sum(
+                e["max_abs_joint_speed_rad_s"] <= 0.001 for e in static
+            ),
+            stationary_physical_stop_frames=sum(e["physical_samples"] for e in static),
+            highest_ee_speed_within_stationary_mps=max(
+                (e["seed_ee_mps"] for e in static), default=None
+            ),
+            highest_joint_speed_within_stationary_rad_s=max(
+                (e["max_abs_joint_speed_rad_s"] for e in static), default=None
+            ),
+            stationary_peak_ee_speed_error_mps=max(
+                (e["max_ee_speed_error_mps"] for e in static), default=None
+            ),
+            stationary_peak_material_point_error_m=max(
+                (max(e["max_by_link_m"].values()) for e in static), default=None
+            ),
+            most_frequent_link=top[0],
+            most_frequent_center_m=list(top[1]),
+            stops_at_this_target=n,
+            stationary_events_at_this_target=sum(
+                (
+                    e["native_event"].get("link"),
+                    tuple(e["native_event"].get("center_m", [])),
+                )
+                == top
+                for e in static
+            ),
+        )
+        grouped.append(s)
+        pool.extend(used)
+    static = [e for e in pool if e["seed_ee_mps"] <= 1e-6]
+    return grouped, dict(
+        replayable_stops=len(pool),
+        distinct_window_token_starts=len(
+            {
+                (w["tag"], e["tracker_token_ns"])
+                for w in windows
+                for e in w["events"]
+                if "physical_samples" in e
+            }
+        ),
+        stationary_seeds=len(static),
+        actual_physical_frames=sum(e["physical_samples"] for e in static),
+        all_usable_seed_ee_mps_range=[
+            min(e["seed_ee_mps"] for e in pool),
+            max(e["seed_ee_mps"] for e in pool),
+        ]
+        if pool
+        else None,
+        maximum_start_joint_speed_in_stationary_rad_s=max(
+            (e["max_abs_joint_speed_rad_s"] for e in static), default=None
+        ),
+        max_physical_minus_ideal_ee_speed_in_stationary_mps=max(
+            (e["max_ee_speed_error_mps"] for e in static), default=None
+        ),
+        max_stationary_solid_residual_m=max(
+            (max(e["max_by_link_m"].values()) for e in static), default=None
+        ),
+    )
+
+
 def report(root):
     base = root / STUDY / "612_round6"
     out = base / "f3"
@@ -55,6 +141,23 @@ def report(root):
         rows.extend(window_rows(read(src), False))
         checks.append(x)
     save_csv(out / "braking_response_all_decisions.csv", rows)
+    pools = {}
+    statics = []
+    for key, folder in (
+        ("training", out / "braking_training/windows"),
+        ("held_out", out / "braking_held_out/windows"),
+    ):
+        sc, ph = stationary_scope([read(f) for f in sorted(folder.glob("*.json"))])
+        statics += sc
+        pools[key] = ph
+    save_csv(out / "braking_stationary_by_window.csv", statics)
+    save_json(
+        out / "braking_stationary_summary.json",
+        dict(
+            stages=pools,
+            interpretation="Stationary uses an actual measured EE translation speed <=1e-6 m/s. The independently reported joint criterion is <=1e-3 rad/s. Distinct native stop tokens are the denominator. Measured stopping response is conditional on the stop having actually been applied. It does not measure how a controller would have moved if a new command had continued instead.",
+        ),
+    )
     sg = [e for c in checks for e in c["events"]]
     summary = dict(
         frozen_artifact_sha256=sha(f),
@@ -99,7 +202,7 @@ def report(root):
     txt = [
         "# F3 制动响应裕量",
         "",
-        f"6个F2窗内有{a['total_stops']}次原生停机。{a['used_stops']}次决策能从记录的q、dq、控制周期和限幅参数重建理想制动，与{a['measured_frames']}帧真实状态匹配，全部观测到跟踪器进入停稳。其余1次关节状态龄为57ms，超过原生有效期限。",
+        f"6个F2窗内有{a['total_stops']}次原生停止扫掠触发。{a['used_stops']}次决策能从记录的q、dq、控制周期和限幅参数重建理想制动，与{a['measured_frames']}帧真实状态匹配，全部观测到跟踪器进入停稳。其余1次关节状态龄为57ms，超过原生有效期限。",
         "",
         "| 运动连杆 | 最大实测材料点残差上界（mm） | 部署的额外制动裕量（mm） |",
         "|---|---:|---:|",
