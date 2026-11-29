@@ -16,6 +16,7 @@ from score_world_contacts import contacts_reader, score as score_contacts
 STUDY=Path("outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff")
 TOOLS=Path(__file__).resolve().parent
 REVISION="65337ed"
+RUNNER_REVISION="b0f7a45"
 SWITCHES=("CARE_REPLAN_LADDER","CARE_LIVENESS_WATCHDOG","CARE_SPEED_CAP_FROM_ENVELOPE")
 OTHER_STAGES=("CARE_PHASE_ENVELOPE","CARE_CERTIFIED_PATH_EXEC","CARE_ORACLE_STEP","CARE_MONITOR_DUPLICATE_REPLAN")
 PLANNER="local_sparse_scp_planner_node"
@@ -91,6 +92,18 @@ def freeze(workspace):
             identifiers=dict(source_manifest=digest(source/"round3_sources.json"),planner=digest(plan),
                              safety_build=digest(safe/"build.json"),**load(safe/"build.json")["binaries"]))
     immutable(output/"deployment.json",dict(**common,groups=roles))
+    # Keep later H3/G5 deployment work out of both H6 arms. The benchmark's
+    # prepare_control function still verifies every file of the archived 611.
+    runner=tmp/"c618_h6_runner"
+    runner_files=["scripts/phase_e_actuator_readiness.py"]+["experiments/online_handoff_612/"+f for f in
+        ("run_baseline.py","private_runtime.py","tracking_deployment.py","install_contact_journal.py","check_live_ros_node.py")]
+    for rel in runner_files:
+        blob=subprocess.check_output(["git","show",RUNNER_REVISION+":"+rel],cwd=code)
+        target=runner/rel
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if target.exists() and target.read_bytes()!=blob:raise ValueError("Frozen H6 launcher changed: "+rel)
+        target.write_bytes(blob)
+    immutable(output/"runner.json",dict(revision=RUNNER_REVISION,root=str(runner),files={p:digest(runner/p) for p in runner_files}))
     return load(output/"deployment.json")
 
 
@@ -145,7 +158,9 @@ def run_pair(workspace,group,scene,repeat):
     env.update(CARE_CALIBRATION_CONTROLLER="true",CARE_CALIBRATION_CONTROLLER_RECORD=str(unified),
         CARE_FULL_WORLD_CONTACTS="true",CARE_WORLD_CONTACT_ROOT=str(output.parent/"contacts"),
         CARE_WORLD_CONTACT_PLUGIN=str(workspace/".runtime_tmp/libc618_contact_journal.so"),OPENBLAS_NUM_THREADS="1")
-    args=[sys.executable,"-B",str(TOOLS/"run_baseline.py"),"--workspace",str(workspace),"--scene",scene,"--tag",tag,
+    control=load(output/"runner.json");source=Path(control["root"])
+    if any(digest(source/p)!=v for p,v in control["files"].items()):raise ValueError("Frozen H6 launcher changed")
+    args=[sys.executable,"-B",str(source/"experiments/online_handoff_612/run_baseline.py"),"--workspace",str(workspace),"--scene",scene,"--tag",tag,
           "--stage",settings["stage"],"--source-tree",settings["source"],"--native",settings["native"],
           "--safety-native",settings["safety_native"],"--tracking-envelope",str(study/"612_round5/e1/tracking_envelope.json")]
     args+=["--speed-envelope",str(study/"612_round6/f2/tracking_speed_envelope.json")] if group=="baseline" else ["--unified-envelope",str(unified)]
