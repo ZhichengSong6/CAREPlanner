@@ -40,6 +40,9 @@ class Comparison(unittest.TestCase):
         self.assertEqual(configuration_of("g5", "c617g5rclutter1"), "g5r")
         self.assertEqual(configuration_of("g5","c617g5rcclutter1",
              "0718ff3ed0d825f506f0c7c7ab51623b1f4079a238fdf3b1961c14f4c385c58f"),"g5r")
+        self.assertEqual(configuration_of("g5","c617g5rcclutter1",
+             "0718ff3ed0d825f506f0c7c7ab51623b1f4079a238fdf3b1961c14f4c385c58f",
+             "4cefb0a2dcbee10c74d98bf2b27d374c43542907ce64f37b40a91ac993af616e"),"g5r_bounded")
         self.assertEqual(configuration_of("g2", "c617g2dupclutter1"), "g2_duplicate_replan")
 
     def test_late_failure_only_takes_the_owning_replacement_identity(self):

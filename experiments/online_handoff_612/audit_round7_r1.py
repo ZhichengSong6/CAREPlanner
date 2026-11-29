@@ -458,7 +458,7 @@ def summary(out, table, generations, pairs, liveness):
     result.extend(
         [
             "",
-            "baseline_loaded 和 g2_loaded 是后台仍有 13 个旧 Gazebo 进程的物理有效窗。baseline 和 g2 采用清理后的同种子对照，三个旧窗各自保留配对。G5 按真实运行的视角节点源码哈希归组。[两套各十二窗的逐窗分母](load_cohorts.csv)",
+            "baseline_loaded 和 g2_loaded 是后台仍有 13 个旧 Gazebo 进程的物理有效窗。baseline 和 g2 采用清理后的同种子对照，三个旧窗各自保留配对。G5 按真实运行的视角节点源码与原生规划器二进制哈希归组。[两套各十二窗的逐窗分母](load_cohorts.csv)",
             "",
             "[逐窗分母与文件哈希](r1_by_window.csv) · [每条已发指令、时刻、目标格和关节目标](actual_publications.csv)",
             "",
@@ -523,7 +523,7 @@ def case_repeat(tag):
     return int(re.search(r"(?:clutter|empty)(\d+)(?:retry\d+)?$", tag)[1])
 
 
-def configuration_of(stage, tag, source_digest=None):
+def configuration_of(stage, tag, source_digest=None, planner_digest=None):
     # Physical receiver proof validates these three windows; the controlled load differs from their repeats.
     if tag in {"c617btclutter1", "c617btempty1", "c617g2clutter1"}:
         return stage + "_loaded"
@@ -533,7 +533,12 @@ def configuration_of(stage, tag, source_digest=None):
             "0718ff3ed0d825f506f0c7c7ab51623b1f4079a238fdf3b1961c14f4c385c58f": "g5r",
         }
         if source_digest is not None:
-            return configured.get(source_digest, "g5_source_" + source_digest[:12])
+            group = configured.get(source_digest, "g5_source_" + source_digest[:12])
+            if planner_digest == "4cefb0a2dcbee10c74d98bf2b27d374c43542907ce64f37b40a91ac993af616e":
+                return group + "_bounded"
+            if planner_digest is not None and planner_digest != "afc2a79ba81ae9959247b81a75e9ad470770e5f922aedb057738eee0010c39f3":
+                return group + "_planner_" + planner_digest[:12]
+            return group
         return re.fullmatch(r"c617(g5[a-z0-9]*?)(?:clutter|empty)\d+(?:retry\d+)?", tag)[1]
     if stage == "g2" and tag.startswith("c617g2dup"):
         return "g2_duplicate_replan"
@@ -567,9 +572,11 @@ def main():
     for stage_name, stage in dirs:
         directory = stage / "window_scores"
         tags = {file.stem for file in directory.glob("*.json")}
-        if options.workspace and stage_name == "g5":
-            tags.update(path.name for path in (options.workspace / ".runtime_tmp").glob("c617g5*")
-                        if path.name[-1:].isdigit() and (path / "supervisor.cleanup.json").is_file())
+        if options.workspace and not stage_name.startswith("historical"):
+            prefix = {"g5": "c617g5", "g2": "c617g2", "baseline": "c617b"}[stage_name]
+            tags.update(path.name for path in (options.workspace / ".runtime_tmp").glob(prefix + "*")
+                        if re.search(r"(?:clutter|empty)\d+(?:retry\d+)?$", path.name)
+                        and (path / "supervisor.cleanup.json").is_file())
         for tag in sorted(tags):
             if tag.startswith("c616owner"):
                 continue
@@ -589,7 +596,14 @@ def main():
                 continue
             objective = case_root / "baseline/fixed/runtime/src/care_visibility_cdf/scripts/viewpoint_goal.py"
             objective_sha = hashlib.sha256(objective.read_bytes()).hexdigest() if stage_name == "g5" else None
-            name = configuration_of(stage_name, tag, objective_sha)
+            planner_sha = None
+            if stage_name == "g5":
+                executable = "devel/lib/egocentric_arm_planner/local_sparse_scp_planner_node"
+                planner_sha = hashlib.sha256((case_root / "baseline/fixed/runtime" / executable).read_bytes()).hexdigest()
+                deployed = json.loads((case_root / "deployment.json").read_bytes())["handoff_612_changes"][executable]
+                if deployed != planner_sha:
+                    raise ValueError(tag + " recorded and deployed planner hashes differ")
+            name = configuration_of(stage_name, tag, objective_sha, planner_sha)
             if not name.startswith("historical"):
                 from run_baseline import verify_calibration_controller
 
@@ -626,6 +640,7 @@ def main():
                     r1_published=case["scheduled"],
                     independently_scored=case["independent_guard_count"],
                     g5_goal_source_sha256=objective_sha,
+                    g5_deployed_planner_sha256=planner_sha,
                     publication_ordinals=[a["request_id"] for a in case["actions"]],
                     distinct_tokens=len({a["token"] for a in case["actions"]}),
                     archive_sha256=case["archive_sha256"],
