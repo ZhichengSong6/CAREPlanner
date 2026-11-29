@@ -18,7 +18,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(source, native, runtime, output):
+def build(source, native, runtime, output, fixture=None):
     planner = "local_sparse_scp_planner.cpp"
     package = source / "src/egocentric_arm_planner"
     if digest(native / planner) != digest(package / "src" / planner):
@@ -33,7 +33,7 @@ def build(source, native, runtime, output):
     obsolete = str(runtime).replace("r1_unknown_task_lookahead_20261117", "r1_unknown_task_continuation_20261117")
     flags = [arg for name in ("CXX_DEFINES", "CXX_INCLUDES", "CXX_FLAGS")
              for arg in shlex.split(settings[name].replace(obsolete, str(runtime)))]
-    fixture = source / "scripts/test_phase_e_replacement_disposition_component.cpp"
+    fixture = fixture or source / "scripts/test_phase_e_replacement_disposition_component.cpp"
     obj = output / "disposition_fixture.o"
     exe = output / "disposition_fixture"
     with (output / "build.log").open("w") as log:
@@ -57,7 +57,7 @@ def descendant(pid, ancestor):
     return pid == ancestor
 
 
-def exercise(exe, native, fixture, receipt):
+def exercise(exe, native, fixture, receipt, covered=None):
     # Start and verify our own master before the fixture can publish anything.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -101,7 +101,7 @@ def exercise(exe, native, fixture, receipt):
     receipt.write_text(json.dumps(dict(passed=True, scope="synthetic native component, independent of ROS simulation release denominator",
         master_uri=uri, fresh_private_master_pid=pid, fixture_sha256=digest(fixture),
         planner_header_sha256=digest(fixture.parents[1] / "src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp"),
-        covered=["five distinct signed requests with duplicate and reordered callbacks", "formal continuation and subsequent smooth request",
+        covered=covered or ["five distinct signed requests with duplicate and reordered callbacks", "formal continuation and subsequent smooth request",
                  "live obligation change wakes a blocked continuation once", "missing, wrong-token and wrong-blocker proof cannot terminate",
                  "matching proof terminates and suppresses the next plan", "cannot acknowledge HOLD until measured speed is low"],
         planner_source_sha256=digest(native / "local_sparse_scp_planner.cpp"),
@@ -116,6 +116,7 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--fixture", choices=("disposition", "final-failure"), default="disposition")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--build-only", action="store_true")
     action.add_argument("--run-only", action="store_true")
@@ -124,7 +125,15 @@ if __name__ == "__main__":
     folder = args.output.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     native = args.native_build.resolve()
+    fixture = source / "scripts/test_phase_e_replacement_disposition_component.cpp"
+    covered = None
+    if args.fixture == "final-failure":
+        fixture = source / "scripts/test_phase_e_final_failure_component.cpp"
+        covered = ["real final verification callbacks for start continuity, mixed GCDF, VBC, wrist, state and protocol",
+                   "actual timer and first delivered CDF query within two wall seconds for start_continuity",
+                   "held pending evidence grants no motion and remains visible in the independent progress clock",
+                   "matching evidence wait reused, named terminal retained, already committed execution cannot schedule"]
     if not args.run_only:
-        build(source, native, args.runtime.resolve(), folder)
+        build(source, native, args.runtime.resolve(), folder, fixture)
     if not args.build_only:
-        exercise(folder / "disposition_fixture", native, source / "scripts/test_phase_e_replacement_disposition_component.cpp", args.receipt.resolve())
+        exercise(folder / "disposition_fixture", native, fixture, args.receipt.resolve(), covered)
