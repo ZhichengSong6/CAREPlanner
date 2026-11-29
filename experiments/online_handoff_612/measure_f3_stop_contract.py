@@ -8,18 +8,99 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from audit_f2_margin_entry import predicted_tube
+from audit_f2_margin_entry import model_at
 from audit_mount_envelope import replay
 from calibrate_tracking_envelope import MODEL, save_json, sha
 from compute_fixed_mount_mask import RobotGeometry
 from directional_guards import STUDY, read
 from f2_speed_calibration import ee_speed, group_speed, velocity_states
 from report_e2_policies import save_csv
-from replay_tracking_envelope_incident import stop_path
+from f2_speed_margins import speed_offset_lengths
 from score_f2_window import causal_states
 from score_tracking_stops import native_knowledge, possible_inputs
 from signed_path_clearance import SignedGeometry
 from unknown_distance_tracking import endpoint_transform
+
+
+def analytic_braking_tube(geometry, kin, art, q0, v0, acc, reaction, center, link):
+    """Continuous ideal stop directly in physical seconds, including near-static seeds."""
+    t = np.unique(np.r_[0.0, reaction, reaction + np.abs(v0) / acc])
+    dt = np.diff(t)
+    endpoint = endpoint_transform(kin)
+    lengths = speed_offset_lengths(
+        kin.path.with_name("Arm.urdf"), kin.frame, tuple(kin.joints)
+    )[1:]
+    chosen = np.array([p["link"] == link for p in geometry.primitives])
+    lever = geometry.lever[chosen]
+    m = np.asarray(art["links"][link]["margin_m"])
+    pos, vel = model_at(q0, v0, acc, reaction, t)
+    raw = geometry.link_distances(pos, center[None])[:, 0, geometry.links.index(link)]
+    speed = ee_speed(kin, pos, vel, endpoint)
+    margin = m[group_speed(speed)]
+    k = int(np.argmin(raw - margin))
+    upper = float(raw[k] - margin[k])
+    raw_upper = float(raw.min())
+    lower = raw_lower = -np.inf
+    w = dict(
+        t_after_measured_s=float(t[k]),
+        raw_distance_m=float(raw[k]),
+        ee_speed_mps=float(speed[k]),
+        margin_m=float(margin[k]),
+    )
+    for divisions in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512):
+        i = np.repeat(np.arange(len(dt)), divisions)
+        phase = np.tile(np.arange(divisions), len(dt)) / divisions
+        width = dt[i] / divisions
+        left = t[i] + dt[i] * phase
+        right = left + width
+        mid = left + 0.5 * width
+        q, vm = model_at(q0, v0, acc, reaction, mid)
+        _, vl = model_at(q0, v0, acc, reaction, left)
+        _, vr = model_at(q0, v0, acc, reaction, right)
+        vmax = np.maximum(abs(vl), abs(vr))
+        decels = acc * (
+            (right[:, None] > reaction) & (left[:, None] < reaction + abs(v0) / acc)
+        )
+        observed = geometry.solid_distances(q, center[None])[:, 0, chosen]
+        span = (vmax * (0.5 * width)[:, None]) @ lever.T
+        sure = (observed - span).min(axis=1)
+        actual = observed.min(axis=1)
+        sm = ee_speed(kin, q, vm, endpoint)
+        # Bounding the EE linear acceleration uses individual upstream rotation and
+        # angular acceleration maxima. No finite difference divides by a tiny knot.
+        drift = (
+            0.5
+            * width
+            * ((np.cumsum(vmax, axis=1) ** 2 + np.cumsum(decels, axis=1)) @ lengths)
+        )
+        lo, hi = group_speed(np.maximum(0.0, sm - drift)), group_speed(sm + drift)
+        bound_m = np.max(
+            np.stack(
+                [np.where((lo <= j) & (hi >= j), r, -np.inf) for j, r in enumerate(m)]
+            ),
+            axis=0,
+        )
+        lower = max(lower, float(np.min(sure - bound_m)) - 1e-10)
+        used = m[group_speed(sm)]
+        k = int(np.argmin(actual - used))
+        if actual[k] - used[k] < upper:
+            upper = float(actual[k] - used[k])
+            w = dict(
+                t_after_measured_s=float(mid[k]),
+                raw_distance_m=float(actual[k]),
+                ee_speed_mps=float(sm[k]),
+                margin_m=float(used[k]),
+            )
+        raw_lower = max(raw_lower, float(sure.min()) - 1e-10)
+        raw_upper = min(raw_upper, float(actual.min()))
+        if upper - lower < 5e-6:
+            break
+    return dict(
+        continuous_effective_clearance_interval_m=[lower, upper],
+        continuous_raw_distance_interval_m=[raw_lower, raw_upper],
+        subdivisions_per_knot=divisions,
+        closest_sample=w,
+    )
 
 
 def domain(v, reaction, art):
@@ -98,6 +179,7 @@ def evaluate(root, tag):
         artifact_sha256=val["artifact_sha256"],
         source_sha256=sha(src),
         bag_sha256=bag,
+        ideal_time_model="analytic joint braking positions and velocities evaluated in original physical seconds",
         raw_map_files=source,
         frame_evidence_sha256=sha(file),
         map_scope="Geometric distances to the original triggered link/center with its decision-time classification. Measured-time certainty of UNKNOWN/occupied at that actual center is counted separately. Whole-grid measured S2 is reported by score_f2_window.",
@@ -207,14 +289,17 @@ def evaluate(root, tag):
                 },
             )
         )
-        curve = stop_path(
+        proof = analytic_braking_tube(
+            geo,
+            g,
+            contract,
             np.array(r["native_q"]),
             np.array(r["native_dq"]),
-            np.array(w["acceleration_rad_s2"]),
-            r["age_s"],
-            w["control_period_s"],
-        )[:-1]
-        proof = predicted_tube(geo, g, contract, curve, center, link)
+            np.asarray(w["acceleration_rad_s2"]),
+            r["reaction_s"],
+            center,
+            link,
+        )
         qp = state[pos, :7]
         v = state[pos, 7:]
         speed = ee_speed(g, qp, v, ep)

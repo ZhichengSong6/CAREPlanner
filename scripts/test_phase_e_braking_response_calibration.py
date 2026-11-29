@@ -23,6 +23,42 @@ class Model(unittest.TestCase):
         self.assertEqual(domain(0.1, 0.05, art), "reaction_only")
         self.assertEqual(domain(0.11, 0.05, art), "speed_and_reaction")
 
+    def test_sub_picosecond_deceleration_breakpoints_keep_the_stationary_band(self):
+        from measure_f3_stop_contract import analytic_braking_tube
+
+        class Geometry:
+            primitives = [{"link": "link1"}]
+            links = ["link1"]
+            lever = np.zeros((1, 7))
+
+            def link_distances(self, q, c):
+                return np.full((len(q), len(c), 1), 0.003)
+
+            solid_distances = link_distances
+
+        w = Path(__file__).resolve().parents[1]
+        g = RobotGeometry(
+            w / "src/arm_description/urdf/Arm_with_self_filter_collision.urdf"
+        )
+        art = {
+            "links": {"link1": {"margin_m": [0.002, 0.004, 0.005, 0.006, 0.007, 0.008]}}
+        }
+        r = analytic_braking_tube(
+            Geometry(),
+            g,
+            art,
+            np.zeros(7),
+            np.arange(7) * 1e-18,
+            np.ones(7) * 0.5,
+            0.02,
+            np.zeros(3),
+            "link1",
+        )
+        low, high = r["continuous_effective_clearance_interval_m"]
+        self.assertLessEqual(low, 0.001)
+        self.assertGreaterEqual(high, 0.001 - 1e-12)
+        self.assertLess(high - low, 1e-7)
+
     def test_perfect_braking_model_and_distal_response(self):
         g = RobotGeometry(
             Path(__file__).resolve().parents[1]
