@@ -7,7 +7,7 @@ import numpy as np
 
 from run_round8_regression import immutable, save, verify_window
 from score_round8_regression import accepted, group_table
-from score_round8_gates import closure_spans, concrete_decision, speed_evidence
+from score_round8_gates import closure_spans, concrete_decision, raw_plan_witnesses, speed_evidence
 
 
 class RegressionControlTest(unittest.TestCase):
@@ -48,6 +48,17 @@ class RegressionControlTest(unittest.TestCase):
         data=speed_evidence(physical,[(1,tracking),(4,dict(tracking,execution_state="HOLD"))],speed)
         self.assertEqual((data["over_coverage"],data["over_coverage_through_105"],data["above_105"]),(2,1,1))
         self.assertEqual(data["maximum"]["execution_stamp_ns"],42)
+
+    def test_legacy_admission_uses_explicit_per_raw_plan_identity(self):
+        witnesses=raw_plan_witnesses({
+            "REPLACEMENT_DIRECTION_RAW":[{"raw_candidate_stamp_ns":"30798000000","plan_seq":"14"},
+                                         {"raw_candidate_stamp_ns":"15","plan_seq":"23"}],
+            "F1_FINAL_FAILURE":[{"raw":"15","owner_plan":"24"},{"raw":"22","owner_plan":"0"}],
+            "OBSERVATION_WAIT_TASK":[{"action":"offered","raw_candidate_stamp_ns":"17","plan":"25"}]})
+        self.assertEqual(witnesses[30798000000],{14:["REPLACEMENT_DIRECTION_RAW"]})
+        self.assertEqual(sorted(witnesses[15]),[23,24])
+        self.assertNotIn(17,witnesses)
+        self.assertNotIn(22,witnesses)
 
     def test_state_evidence_requires_its_own_failed_predicate(self):
         generic={"unified_check":"state_evidence","reason":"no_low_confidence_sweep_candidates"}

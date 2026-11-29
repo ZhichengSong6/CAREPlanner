@@ -1,6 +1,6 @@
 """Measure H6 start liveness, changed-input recovery, decision evidence and calibrated-speed exposure."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -111,6 +111,19 @@ def _owner(r,keys):
     return next((int(r[k]) for k in keys if r.get(k,"").isdigit() and int(r[k])>0),0)
 
 
+def raw_plan_witnesses(events):
+    """Read actual publication or solver receipts, retaining disagreements on an identity."""
+    witnesses=defaultdict(lambda: defaultdict(set))
+    for name,raw_key,plan_key in (("F1_FINAL_FAILURE","raw","owner_plan"),
+            ("REPLAN_OUTPUT","raw_ns","plan"),("REPLACEMENT_DIRECTION_RAW","raw_candidate_stamp_ns","plan_seq"),
+            ("SLOW_MOTION_RAW","raw_candidate_stamp_ns","plan_seq"),("OBSERVATION_WAIT_TASK","raw_candidate_stamp_ns","plan")):
+        for row in events.get(name,[]):
+            if name=="OBSERVATION_WAIT_TASK" and row.get("action")!="raw_published":continue
+            raw,plan=_owner(row,(raw_key,)),_owner(row,(plan_key,))
+            if raw and plan:witnesses[raw][plan].add(name)
+    return {raw:{plan:sorted(names) for plan,names in plans.items()} for raw,plans in witnesses.items()}
+
+
 def scored(root,folder,phase,tag,collection,phys,table):
     trial=root/".runtime_tmp"/tag;runtime=trial/"baseline/fixed/runtime"
     archive,=runtime.glob("*live_"+tag+".zip");metadata=load(trial/"baseline/runs"/(tag+".json"))
@@ -156,16 +169,17 @@ def scored(root,folder,phase,tag,collection,phys,table):
     z3=dict(confirmed_episodes=len(lower),possible_intervals=len(upper),confirmed=lower,possible=upper,
         verdict="fail" if lower else "unresolved" if upper else "pass",
         scope="Physically TRACKING with a nonzero receiver ACK, goal outside tolerance and no executing or stopping signed owner. Names are cleared by the next actual signature. Bounds use neighboring recorder clocks.")
-    source_plans={int(r["raw"]):int(r["owner_plan"]) for r in ev.get("F1_FINAL_FAILURE",[]) if r.get("owner_plan","").isdigit()}
-    source_plans.update({int(r["raw_ns"]):int(r["plan"]) for r in ev.get("REPLAN_OUTPUT",[])})
+    source_plans=raw_plan_witnesses(ev)
     input_sha={int(r["plan"]):r["strategy_input_sha256"] for r in ev.get("REPLAN_INPUT",[])}
     start_by_plan={int(r["plan"]):r for r in starts}
     final_s7=[];exec_s7=[];blocked={}
     def block(kind,raw,audit,witness,f,owner=None):
         key=(kind,raw,audit)
         if key not in blocked:
-            blocked[key]=dict(scope=kind,raw=raw,audit=audit,at=witness,plan=owner or source_plans.get(raw),
-                              source=f)
+            identities=source_plans.get(raw,{})
+            observed=owner or (next(iter(identities)) if len(identities)==1 else None)
+            blocked[key]=dict(scope=kind,raw=raw,audit=audit,at=witness,plan=observed,source=f,
+                              raw_plan_receipts=identities)
     for t,f in final:
         if f.get("result") not in ("unsafe","timeout","reject","rejected"):continue
         raw,audit=_owner(f,("raw_candidate_stamp_ns",)),_owner(f,("audited_trajectory_stamp_ns",))

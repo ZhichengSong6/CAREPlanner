@@ -55,6 +55,17 @@ def write_report(folder,flat,signed):
     def spread(rows,k,factor=1.):
         v=[r[k]*factor for r in rows if r.get(k) is not None]
         return f"{num(median(v))} [{num(min(v))}, {num(max(v))}]" if v else "无机会"
+    if not signed:
+        lines=["# H6 同种子在线回归","",
+            "正式窗口 0/12。案例 014 使用种子 2026112620。当前没有本轮的接触物理帧、M0–M11 或 L/Z/S 验收结果。",
+            "", "已冻结同场景的两种部署以及 60 秒窗口的全世界接触记录方式。[部署 SHA](deployment.json) · [运行入口](runner.json)",
+            "", "历史 c614d2empty3 的统一安全监控在起点即拒绝原轨迹。[S1 回放](S1_incident.json)"]
+        if (folder/"prelaunch_approval.json").is_file():
+            lines.extend(["","两次共享仿真资源请求均在创建进程前被自动审批拒绝。收到用户对共享宿主机的授权并取得可用时段后才能开始采集。[启动前记录](prelaunch_approval.json)"])
+        if (folder/"historical_round7/same_seed_clean_windows.csv").is_file():
+            lines.extend(["","第七轮相同种子的 12 个原始窗口已按本轮适用口径重新计分，保留身份与缺录量。比较基准为障碍与空场的 M1 中位数 49.49% / 49.62%，M2 中位数 36.48 / 35.68 秒。[历史窗口](historical_round7/same_seed_clean_windows.csv)"])
+        (folder/"results.md").write_text("\n".join(lines)+"\n")
+        return
     naming={"baseline":"F1+F2","g2":"F1+G2+H1+限速"}
     historic={"clutter":(.4949,36.48),"empty":(.4962,35.68)}
     text=["# H6 同种子在线回归","",f"当前有 {len(signed)} 个完整接触来源的有效窗口，{len(flat)} 个已完成计分。案例 014，种子 2026112620。M2 和 L1 使用墙钟，几何距离使用实测位置与原生证据。每个窗口的起跑由实际控制器确认。","",
