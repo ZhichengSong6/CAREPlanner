@@ -242,8 +242,9 @@ def main():
             or result["actual_hold_rest_exceeding_trials"]) and not result[
             "long_hold_training_censored"] and result["long_hold_independent_with_settled_frames"]==len(
                         read(out/"independent_long/design.json")["rows"])
-        result["physical_speeds_reaching_each_bin"]={l: [sum(
+        result["physical_speeds_reaching_each_bin"]={l: [int(sum(
             min(r["max_physical_mps"][l],edge)>(EDGES[i-1] if i else -1) for r in rows)
+            )
             for i,edge in enumerate(EDGES) if (i==0 or EDGES[i-1]<g1["links"][l]["max_calibrated_speed_mps"])]
             for l in LINKS}
         result["command_path_from_retained_actuator"]= {stream:dict(
