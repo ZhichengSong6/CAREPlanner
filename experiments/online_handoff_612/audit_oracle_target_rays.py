@@ -108,6 +108,7 @@ def inspect(root, out, tag):
                 begin,end = s["begin_ns"],s["end_ns"]
                 pairs,sources = token_packets(bag,begin,end)
                 seen = set()
+                physical_by_head = {}
                 totals = Counter()
                 evidence = []
                 missing = []
@@ -123,6 +124,7 @@ def inspect(root, out, tag):
                     for head,stamp in sources[raw_key].items():
                         if (head,stamp) in seen or not begin <= stamp <= t:continue
                         seen.add((head,stamp))
+                        physical_by_head.setdefault(head,[]).append((stamp,t))
                         def group(cloud):
                             source = cloud["source_stamp_sec"].astype(np.int64)*10**9+cloud["source_stamp_nsec"]
                             return np.flatnonzero((cloud["sensor_id"]==head)&(source==stamp))
@@ -142,8 +144,14 @@ def inspect(root, out, tag):
                                 filtered_sha256=mapped_key[1],free_rows=fr[free].tolist(),occupied_rows=fr[occupied].tolist(),
                                 example_crossing=({**crossing[0],"row":int(fr[crossing[0]["row"]])} if crossing else None),
                                 **counts))
+                expected = {(head,stamp) for key,heads in sources.items() for head,stamp in heads.items()
+                            if begin <= stamp <= key[0] <= end}
+                coverage = {str(head):dict(count=len(frames),first_ns=min(stamp for stamp,_ in frames),
+                              last_ns=max(stamp for stamp,_ in frames), last_fused_ns=max(t for _,t in frames))
+                            for head,frames in sorted(physical_by_head.items())}
                 sessions.append(dict(id=s["id"],token=s["token"],begin_ns=begin,end_ns=end,
                     raw_token_payloads=len(pairs[RAW]),unique_physical_head_frames=len(seen),
+                    physical_head_coverage=coverage,original_head_frames_without_adapter_pair=len(expected-seen),
                     adapter_tokens_missing_archived_pair=sorted(set(missing)),totals=dict(totals),
                     native_first_known=s["target_first_known_snapshot"],verified_packets=s["raw_packet_proofs"],
                     packet_heads_with_target_support=evidence))
