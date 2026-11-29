@@ -12,9 +12,25 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 import attribute_stop_causes_f3 as audit
+from bound_missing_stop_state import bridge_speed_bounds
 
 
 class SourceTests(unittest.TestCase):
+    def test_arbitrary_bridge_respects_velocity_enclosure_for_the_whole_curve(self):
+        q0 = np.array([0.0, 0.0])
+        q1 = np.array([0.003, -0.004])
+        v0 = np.array([0.0, 0.01])
+        v1 = np.array([0.2, -0.15])
+        dt = 0.01
+        b = bridge_speed_bounds(q0, v0, q1, v1, dt)
+        s = np.linspace(0, 1, 1001)[:, None]
+        dv = (
+            (6 * s * s - 6 * s) * (q0 - q1) / dt
+            + (3 * s * s - 4 * s + 1) * v0
+            + (3 * s * s - 2 * s) * v1
+        )
+        self.assertTrue(np.all(abs(dv) <= b + 1e-12))
+
     def test_only_identified_decision_can_recover_age_based_header(self):
         e = dict(
             replayed_decision_ns=20_000_000,
