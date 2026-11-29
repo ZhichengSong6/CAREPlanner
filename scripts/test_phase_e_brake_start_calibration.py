@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Pure arithmetic/control-contract regressions; real Gazebo evidence has separate receipts."""
+
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+W = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(W / "experiments/online_handoff_612"))
+sys.path.insert(0, str(W / "scripts"))
+from brake_start_envelope import (
+    PHYSICS,
+    empty_link,
+    max_by_bin,
+    monotone,
+    physical_command_times,
+    speed_bin,
+)
+from brake_start_trials import MODEL, RobotGeometry, kinematics, profile
+from calibrate_brake_and_start import require_no_task
+from calibrate_tracking_envelope import primitive_samples
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_planner_node_is_incompatible_with_private_calibration(self):
+        for name in (
+            "/local_sparse_scp_planner_node",
+            "/planner",
+            "/robot/trajectory_planner_node",
+            "/cart/confidence_map_node",
+        ):
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                require_no_task(["/gazebo", "/trajectory_execution_manager_node", name])
+        require_no_task(
+            [
+                "/gazebo",
+                "/trajectory_execution_manager_node",
+                "/joint_velocity_rate_limiter",
+            ]
+        )
+
+    def test_bounds_cover_urdf_material_velocity_even_when_only_wrist_turns(self):
+        g = RobotGeometry(W / MODEL)
+        links, levers = kinematics(g)
+        rng = np.random.default_rng(617)
+        q = rng.uniform(-0.7, 0.7, (20, len(g.joints)))
+        v = rng.uniform(-0.8, 0.8, q.shape)
+        v[0, :] = 0.0
+        v[0, -1] = 0.4
+        h = 1e-7
+        a = g.poses(links, q)
+        b = g.poses(links, q + h * v)
+        self.assertEqual(levers["link1"][1:], [0.0] * 6)
+        self.assertEqual(len(links), 7)
+        for link in links:
+            bound = np.abs(v) @ levers[link]
+            observed = np.zeros(len(q))
+            for primitive in g.geometry_by_link[link]:
+                p, _ = primitive_samples(primitive)
+                delta = p @ np.swapaxes(b[link][:, :3, :3] - a[link][:, :3, :3], 1, 2)
+                delta += b[link][:, None, :3, 3] - a[link][:, None, :3, 3]
+                observed = np.maximum(
+                    observed, np.linalg.norm(delta, axis=-1).max(axis=1) / h
+                )
+            self.assertTrue(np.all(observed <= bound + 1e-7))
+            if link == "wrist_link3":
+                self.assertGreater(observed[0], 0.001)
+
+    def test_empty_faster_domains_stay_unavailable_and_bins_are_right_closed(self):
+        a = monotone([0.002, np.nan, 0.007, 0.004, np.nan])
+        np.testing.assert_allclose(a[:4], [0.002, 0.007, 0.007, 0.007])
+        self.assertTrue(np.isnan(a[4]))
+        np.testing.assert_array_equal(
+            speed_bin([0.0, 1e-6, 1.01e-6, 0.01, 0.0101]), [0, 0, 1, 1, 2]
+        )
+        self.assertEqual(PHYSICS.itemsize, 236)
+
+    def test_moving_reference_and_physical_rest_index_the_same_observed_tracking_error(
+        self,
+    ):
+        row = empty_link()
+        observed = np.array([0.002, 0.014, 0.003])
+        t = np.array([100, 110, 120], dtype=np.int64)
+        max_by_bin(
+            row, "e", observed, t, np.array([0.0, 0.0, 0.03]), "synchronous_physics"
+        )
+        max_by_bin(
+            row, "e", observed, t, np.array([0.0, 0.04, 0.04]), "issued_reference"
+        )
+        self.assertEqual(row["e"][0]["roles"]["synchronous_physics"]["value"], 0.014)
+        self.assertEqual(row["e"][3]["roles"]["issued_reference"]["value"], 0.014)
+        self.assertEqual(row["e"][0]["roles"]["issued_reference"]["value"], 0.002)
+
+    def test_profile_preserves_terminal_brake_and_reference_acceleration(self):
+        row = dict(
+            peak_rad_s=0.75,
+            direction=[-1.0, 0.2, 0.0, 0.0, 0.2, 0.5, 0.7],
+            acceleration=0.47,
+            plateau_s=0.17,
+        )
+        knots = profile(row, np.zeros(7))
+        self.assertEqual(np.max(np.abs(knots[-1][2])), 0.0)
+        for (t, q, v), (s, p, u) in zip(knots, knots[1:]):
+            np.testing.assert_allclose(p - q, 0.5 * (s - t) * (v + u), atol=1e-13)
+            self.assertLessEqual(np.max(abs(u - v)) / (s - t), 0.470001)
+
+    def test_latency_includes_command_delivery_and_first_applied_braking(self):
+        token = 222
+        rec = dict(
+            execution_stamp_ns=token,
+            trigger_ros_ns=110,
+            settled_native_ros_ns=160,
+            tracker=[
+                [120, token, "STOPPING", 0.1, "stopping_hold"],
+                [160, token, "STOPPED_HOLD", 0.1, "stopped_safety_hold"],
+            ],
+            native_log=[[112, "execution VBC stop token=222"]],
+        )
+        limited = np.zeros((5, 8))
+        limited[:, 0] = [100, 120, 130, 140, 150]
+        limited[:, 1] = [0.1, 0.12, 0.08, 0.04, 0.0]
+        actuator = np.zeros((5, 25))
+        actuator[:, 0] = [108, 128, 138, 148, 158]
+        actuator[:, 2] = limited[:, 0]
+        actuator[:, 4] = limited[:, 1]
+        got = physical_command_times(rec, {"limited": limited, "plugin": actuator})
+        self.assertEqual(got["first_limiter_braking_command_ns"], 130)
+        self.assertEqual(got["first_confirmed_actuator_braking_command_by_ns"], 138)
+        self.assertAlmostEqual(got["tau_s"], 28e-9)
+
+
+if __name__ == "__main__":
+    unittest.main()
