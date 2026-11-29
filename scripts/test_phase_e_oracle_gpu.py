@@ -14,7 +14,7 @@ sys.path.insert(0, str(W / "src/egocentric_arm_planner/scripts"))
 from run_oracle_exploration import gpu_candidates, gpu_static_witnesses
 from oracle_exploration import STUDY, read
 from oracle_path import Certificates
-from oracle_ray_model import DepthOracle, replay
+from oracle_ray_model import DepthOracle, digest, replay
 from unified_margin import UnifiedMargin
 
 
@@ -39,8 +39,14 @@ class GPUWitnessTests(unittest.TestCase):
             rt.parent / "scenes/height_clutter.world",
             8,
         )
+        table = root / STUDY / "612_round7/g1/brake_start_envelope.json"
+        result = root / STUDY / "612_round7/g4/exploration/height_clutter_6171403/result.json"
+        if result.is_file():
+            executed = read(result)
+            table = Path(executed["g1_file"])
+            self.assertEqual(digest(table.read_bytes()), executed["g1_sha256"])
         model = UnifiedMargin.load(
-            root / STUDY / "612_round7/g1/brake_start_envelope.json",
+            table,
             urdf / "Arm_with_self_filter_collision.urdf",
             optics.robot.joints,
         )
