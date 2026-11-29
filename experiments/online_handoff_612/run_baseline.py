@@ -239,10 +239,17 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             if os.getenv(switch) == "true":
                 changes[switch] = "true"
     certified = unified and os.getenv("CARE_CERTIFIED_PATH_EXEC") == "true"
+    phased = certified and os.getenv("CARE_PHASE_ENVELOPE") == "true"
     if certified:
         changes.update(CARE_CERTIFIED_PATH_EXEC="true",
              CARE_CERTIFIED_SRV_ROOT=str(folder/"baseline/fixed/runtime/certified_python"),
              CARE_CERTIFIED_GEOMETRY_ROOT=str(folder/"baseline/fixed/runtime/experiments/online_handoff_612"))
+    if phased:
+        phase_table = Path(os.environ["CARE_PHASE_ENVELOPE_FILE"])
+        if digest(phase_table) != os.environ["CARE_PHASE_ENVELOPE_SHA256"]:
+            raise ValueError("Directed phase calibration differs from the validated table")
+        changes.update(CARE_PHASE_ENVELOPE="true",
+             CARE_PHASE_ENVELOPE_FILE=str(folder/"baseline/fixed/runtime/phase_envelope.json"))
     if stage == "oracle_step":
         spec = Path(os.environ["CARE_ORACLE_STEP_FILE"])
         spec_sha = os.environ["CARE_ORACLE_STEP_SHA256"]
@@ -311,6 +318,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                         raise ValueError("Existing E1 executable differs: "+name)
             if unified and digest(unified_envelope)!=digest(Path(changes["CARE_BRAKE_START_ENVELOPE_FILE"])):
                 raise ValueError("Existing window used a different unified margin")
+            if phased and digest(phase_table)!=digest(Path(changes["CARE_PHASE_ENVELOPE_FILE"])):
+                raise ValueError("Existing window used a different validated phase table")
             if calibrated_controller:
                 verify_calibration_controller(prior)
             return receipt
@@ -378,6 +387,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             if unified:
                 rel=Path("brake_start_envelope.json")
                 shutil.copy2(unified_envelope,runtime/rel)
+                changed.append(rel)
+            if phased:
+                rel=Path("phase_envelope.json")
+                shutil.copy2(phase_table,runtime/rel)
                 changed.append(rel)
             if speed:
                 rel=Path("tracking_speed_envelope.json")

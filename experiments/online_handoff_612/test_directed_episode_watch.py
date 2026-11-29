@@ -1,6 +1,7 @@
 """Check that a bounded H5 recording follows only its accepted native owner."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 import directed_episode_watch as watch
+from run_round8_directed import validated_phase
 
 
 class DirectedRecordingTest(TestCase):
@@ -74,3 +76,26 @@ class DirectedRecordingTest(TestCase):
         self.clock.return_value = 25.4
         self.assertTrue(w.finished(self.window))
         self.assertEqual(self.window["directed_termination"], "directed_timeout")
+
+    def test_phase_trial_requires_the_same_independently_validated_table(self):
+        folder = self.spec.parent
+        path = folder / "phase_envelope.json"
+        path.write_text("calibration fixture")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        model = dict(model_sha256=digest)
+        (folder / "freeze.json").write_text(json.dumps(model))
+        (folder / "native_phase_parity.json").write_text(
+            json.dumps(dict(model, K2=True))
+        )
+        independent = folder / "independent_validation.json"
+        for k in ("K1", "K3"):
+            evidence = dict(model, K1=True, K3=True)
+            evidence[k] = False
+            independent.write_text(json.dumps(evidence))
+            with self.assertRaisesRegex(ValueError, "independent_validation"):
+                validated_phase(folder)
+        independent.write_text(json.dumps(dict(model, K1=True, K3=True)))
+        self.assertEqual(validated_phase(folder), (path, digest))
+        path.write_text("new calibration")
+        with self.assertRaisesRegex(ValueError, "freeze"):
+            validated_phase(folder)

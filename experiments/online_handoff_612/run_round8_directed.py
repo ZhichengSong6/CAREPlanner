@@ -11,16 +11,44 @@ from score_world_contacts import contacts_reader, score
 from slow_motion_attribution import STUDY
 
 
-def attempt(root, tag, target):
+def validated_phase(directory):
+    path = directory / "phase_envelope.json"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for filename, criteria in (
+        ("freeze.json", ()),
+        ("native_phase_parity.json", ("K2",)),
+        ("independent_validation.json", ("K1", "K3")),
+    ):
+        report = json.loads((directory / filename).read_bytes())
+        if report.get("model_sha256") != digest or any(
+            report.get(k) is not True for k in criteria
+        ):
+            raise ValueError(
+                "H2 evidence does not qualify the directed phase configuration: "
+                + filename
+            )
+    return path, digest
+
+
+def attempt(root, tag, target, phase=False):
     prior = root / STUDY / "612_round7"
     dest = root / STUDY / "612_round8"
     spec = (
         prior / "g4/exploration/height_clutter_6171403"
         if target == 16937
-        else dest / "h5/target20623"
+        else dest / ("h5/target20623_h2" if phase else "h5/target20623")
     ) / "q1_star.json"
     env = prior / "g1/brake_start_envelope.json"
     tmp = root / ".runtime_tmp"
+    if phase:
+        table, digest = validated_phase(dest / "h2")
+        os.environ.update(
+            CARE_PHASE_ENVELOPE="true",
+            CARE_PHASE_ENVELOPE_FILE=str(table),
+            CARE_PHASE_ENVELOPE_SHA256=digest,
+        )
+    else:
+        os.environ.pop("CARE_PHASE_ENVELOPE", None)
     os.environ.update(
         OPENBLAS_NUM_THREADS="1",
         CARE_CALIBRATION_CONTROLLER="true",
@@ -41,9 +69,11 @@ def attempt(root, tag, target):
         tag,
         "clutter",
         "oracle_step",
-        tmp / "c618_h3_final_planner/local_sparse_scp_planner_node",
-        tmp / "c618_h5_snapshot",
-        tmp / "c618_h6_safety_native",
+        tmp
+        / ("c618_h5_phase_planner" if phase else "c618_h3_final_planner")
+        / "local_sparse_scp_planner_node",
+        tmp / ("c618_h5_phase_snapshot" if phase else "c618_h5_snapshot"),
+        tmp / ("c618_h5_phase_native" if phase else "c618_h6_safety_native"),
         root / STUDY / "612_round5/e1/tracking_envelope.json",
         unified_envelope=env,
     )
@@ -70,5 +100,10 @@ if __name__ == "__main__":
     cli.add_argument("--workspace", type=Path, required=True)
     cli.add_argument("--tag", required=True)
     cli.add_argument("--target", type=int, choices=(16937, 20623), required=True)
+    cli.add_argument(
+        "--phase",
+        action="store_true",
+        help="Use the independently validated H2 table and the matching frozen runtime",
+    )
     a = cli.parse_args()
-    print(attempt(a.workspace.resolve(), a.tag, a.target), flush=True)
+    print(attempt(a.workspace.resolve(), a.tag, a.target, a.phase), flush=True)
