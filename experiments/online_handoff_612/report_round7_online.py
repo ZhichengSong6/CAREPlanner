@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ from unified_margin import UnifiedMargin, JOINTS
 
 PATTERN = re.compile(r"c617(b[a-z]*|g2?[a-z]*)(clutter|empty)([123])([a-z]*)$")
 PARTS = ("hold_s", "executing_slow_s", "executing_tracking_lag_s", "missing_evidence_s")
+CLEAN_REPEATS = {("baseline", "clutter", 1), ("baseline", "empty", 1), ("g2", "clutter", 1)}
 
 
 def parse_tag(t):
@@ -211,6 +213,8 @@ def candidates(root, d, dest):
             st, note = "pending", "Waiting for supervisor cleanup and sealed archive"
         w = r.get("result", {}).get("benchmark_window", {})
         ar = archive(case, tag) if w else None
+        if st == "eligible" and not ar:
+            st, note = "pending", "Waiting for the original physical archive"
         if st == "eligible" and ar:
             native_sheet = dest / "window_sources" / (tag + ".json")
             seal = read(native_sheet) if native_sheet.exists() else {}
@@ -263,7 +267,7 @@ def candidates(root, d, dest):
             if attempt.is_file():
                 failed = read(attempt)
                 guard = failed.get("contact_guard", {})
-                note = f"No benchmark window. Runner exit={failed.get('runner_rc')}, contact-guard connected={guard.get('connected')}, ready={guard.get('ready')}, armed={guard.get('armed')}, tripped={guard.get('tripped')}."
+                row["note"] = f"No benchmark window. Runner exit={failed.get('runner_rc')}, contact-guard connected={guard.get('connected')}, ready={guard.get('ready')}, armed={guard.get('armed')}, tripped={guard.get('tripped')}."
         if st == "excluded" and ar and w.get("valid"):
             exclusion = dest / "excluded" / (tag + ".json")
             if (
@@ -287,8 +291,27 @@ def candidates(root, d, dest):
         status.append(row)
         if st == "eligible":
             found[(phase, scene, repeat)].append((row, case, r))
+    return found, status
+
+
+def select_cohort(found, admission, clean_host, cleanup_time):
+    status = {r['tag']: dict(r, admission_state=r['state']) for r in admission}
     chosen = []
-    for group in found.values():
+    for slot, trials in found.items():
+        group = []
+        for raw, case, receipt in trials:
+            row = status[raw['tag']]
+            clean_repeat = row['tag'].startswith(('c617btclean', 'c617g2clean'))
+            if clean_repeat != (clean_host and slot in CLEAN_REPEATS):
+                row.update(state='other_cohort', note='Physically armed trial retained for the other paired comparison')
+                continue
+            if clean_host and (not cleanup_time or not row['started_utc'] or
+                               datetime.fromisoformat(row['started_utc']) < cleanup_time):
+                row.update(state='load_not_verified', note='No verified post-cleanup start for this trial')
+                continue
+            group.append((row, case, receipt))
+        if not group:
+            continue
         group.sort(key=lambda x: (x[0]["started_utc"] or "", x[0]["tag"]))
         chosen.append(group[0])
         group[0][0]["state"] = "selected"
@@ -297,7 +320,7 @@ def candidates(root, d, dest):
                 state="duplicate_eligible",
                 note="Earlier physically admitted trial already occupies this fixed scene and repeat",
             )
-    return chosen, status
+    return chosen, list(status.values())
 
 
 def reserve_table(folder, case, tag, hard, envelope, dest, phase):
@@ -1019,9 +1042,12 @@ def markdown(out, result):
         "empty": "空场",
     }
     text = [
-        "# 第七轮在线实测对照",
+        "# 第七轮在线实测对照 · " + ("统一主机负载" if result['cohort'] == 'clean_host' else '原预定组'),
         "",
         f"已计入 {len(flat)}/12 个有原生启动、完整物理任务区间与离线得分的正式窗。每组固定两个场景，每场景三次。开窗前已锁停、仅有命令传输或未取得正式窗的试次列在单独清单。[准入与排除](selection.csv)",
+        "",
+        ("本组以相同种子重测了清场前的三个窗口。每个有效窗都在清理 G1 遗留 Gazebo 后启动，本轮 M1 和 M2 的主判断使用这组。[原预定组](../online_comparison.md)" if result['cohort'] == 'clean_host' else
+         "原预定组保留清场前两次基线和一次 G2 的实测。主机负载对交接和近静止的影响另以同种子的统一负载组对照。[统一负载主比较](clean_host/online_comparison.md)"),
         "",
         "|配置与场景|实测窗数|60 s 达成|刹车前接上|近静止（墙钟 s）|末端位置误差（cm）|绝对 5 mm 最小净距（mm）|",
         "|---|---:|---:|---:|---:|---:|---:|",
@@ -1100,40 +1126,47 @@ def main():
     d = root / STUDY / "612_round7"
     dest = d / "online"
     dest.mkdir(parents=True, exist_ok=True)
-    selected, status = candidates(root, d, dest)
+    found, status = candidates(root, d, dest)
+    cleanup = d / 'startup/g1_process_cleanup.json'
+    evidence = read(cleanup) if cleanup.exists() else {}
+    wall = (datetime.fromisoformat(evidence['wall'])
+            if evidence.get('remaining') == [] and evidence.get('wall') else None)
+    cohorts = {name: select_cohort(found, status, name == 'clean_host', wall)
+               for name in ('original', 'clean_host')}
     tab = d / "g1/brake_start_envelope.json"
     seal = read(d / "g1/freeze.json")
     if sha(tab) != seal["sha256"]:
         raise ValueError("Archive and frozen G1 table differ")
     f2 = read(d.parent / "612_round6/f2/tracking_speed_envelope.json")
-    pending = []
-    allrows = []
-    for entry in selected:
-        r, missing = compile_window(root, d, dest, entry, tab, f2)
-        if r is None:
-            pending.append(dict(tag=entry[0]["tag"], missing=missing))
-        else:
-            allrows.append(r)
-    result = summarize(root, d, dest, allrows, status)
-    result.update(
-        schema="care_round7_online_v1",
-        complete=len(allrows) == 12 and all(r["G3"]["available"] for r in allrows),
-        pending=pending,
-        formal_recipe="At most one window per scene/repeat and phase. Require task-window receipt, calibrated stamped /gazebo actuator, native TRACKING and zero applied/measured velocity at arm. Any post-arm fault remains in the denominator.",
-        G1_K1_pass=seal["K1_pass"],
-        frozen_G1_sha256=seal["sha256"],
-    )
-    save_json(dest / "online_results.json", result)
-    markdown(dest, result)
-    print(
-        "scored",
-        len(allrows),
-        "of 12, selected",
-        len(selected),
-        "waiting for receipts",
-        pending,
-        flush=True,
-    )
+    measured = {}
+    for name, (selected, decisions) in cohorts.items():
+        folder = dest if name == 'original' else dest / name
+        folder.mkdir(exist_ok=True)
+        rows, pending = [], []
+        for entry in selected:
+            tag = entry[0]['tag']
+            if tag not in measured:
+                measured[tag] = compile_window(root, d, dest, entry, tab, f2)
+            row, missing = measured[tag]
+            if row is None:
+                pending.append(dict(tag=tag, missing=missing))
+            else:
+                rows.append(row)
+        result = summarize(root, d, folder, rows, decisions)
+        result.update(
+            schema="care_round7_online_v2", cohort=name,
+            complete=len(rows) == 12 and all(r["G3"]["available"] for r in rows),
+            pending=pending, window_evidence_root='.' if folder == dest else '..',
+            primary_for_M1_M2=name == 'clean_host',
+            cleanup_receipt_sha256=sha(cleanup) if cleanup.exists() else None,
+            host_cleanup=wall.isoformat() if wall else None,
+            formal_recipe="One physically armed window per scene/repeat and stage. The original comparison uses all twelve originally planned runs. The clean-host comparison replaces only baseline clutter/empty repeat 1 and G2 clutter repeat 1, and verifies post-cleanup timestamps for every run. Any post-arm fault remains in the denominator.",
+            G1_K1_pass=seal["K1_pass"], frozen_G1_sha256=seal["sha256"],
+        )
+        save_json(folder / "online_results.json", result)
+        markdown(folder, result)
+        print(name, 'scored', len(rows), 'of 12, selected', len(selected),
+              'waiting for receipts', pending, flush=True)
 
 
 if __name__ == "__main__":

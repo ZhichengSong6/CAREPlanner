@@ -2,6 +2,7 @@
 """Exercise the physical admission, 5 mm and censored-exposure report contracts."""
 
 from pathlib import Path
+from datetime import datetime, timezone
 import sys
 import unittest
 
@@ -17,6 +18,7 @@ from audit_round7_execution_floor import (
 from report_round7_online import (
     out_of_range,
     parse_tag,
+    select_cohort,
     selection_info,
     starts_result,
     stop_result,
@@ -29,6 +31,33 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(parse_tag("c617bmclutter1"), ("baseline", "clutter", 1))
         self.assertEqual(parse_tag("c617g2empty3"), ("g2", "empty", 3))
         self.assertIsNone(parse_tag("c617g5clutter1"))
+
+    def test_clean_comparison_replaces_exactly_three_prescribed_trials(self):
+        wall = datetime(2026, 11, 29, 9, 30, tzinfo=timezone.utc)
+        before = '2026-11-29T09:00:00+00:00'
+        after = '2026-11-29T10:00:00+00:00'
+        historic = {'c617btclutter1', 'c617btempty1', 'c617g2clutter1'}
+        slots, admission = {}, []
+        for prefix in ('c617bt', 'c617g2'):
+            for scene in ('clutter', 'empty'):
+                for rep in (1, 2, 3):
+                    tag = f'{prefix}{scene}{rep}'
+                    tags = [tag] + ([f'{prefix}clean{scene}{rep}'] if tag in historic else [])
+                    for t in tags:
+                        row = dict(tag=t, started_utc=before if t in historic else after,
+                                   state='eligible', note='ready')
+                        admission.append(row)
+                        slots.setdefault(parse_tag(t), []).append((row, None, None))
+        first, a = select_cohort(slots, admission, False, wall)
+        fresh, b = select_cohort(slots, admission, True, wall)
+        old = {r['tag'] for r, _, _ in first}
+        new = {r['tag'] for r, _, _ in fresh}
+        self.assertEqual((len(old), len(new), len(old & new)), (12, 12, 9))
+        self.assertEqual(old - new, historic)
+        self.assertTrue(all(r['state'] == 'eligible' for r in admission))
+        self.assertEqual(sum(r['state'] == 'other_cohort' for r in a), 3)
+        self.assertEqual(sum(r['state'] == 'other_cohort' for r in b), 3)
+        self.assertEqual(len(select_cohort(slots, admission, True, None)[0]), 0)
 
     def test_measured_transfer_without_ready_physical_controller_is_excluded(self):
         receipt = {
