@@ -8,6 +8,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
+import yaml
 
 from audit_mount_envelope import open_bag
 from monitor_grid_replay import GRID, states_from_grid
@@ -62,6 +63,40 @@ def original_grids(archive, requested):
                                    message.fields[4].count))[18,17,4]))
                 result.setdefault(ns, []).append(record)
     return result, sha(raw)
+
+
+def fixture_settings(root, cases, output):
+    source={}
+    text=[]
+    profile="src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml"
+    recording="scripts/run_phase_c4_4_verified_regime_smoke.sh"
+    for tag in CASES:
+        rt=root/".runtime_tmp"/tag/"baseline/fixed/runtime"
+        argv=next((f for f in sorted((rt/"outputs/cdf_model_ab"/(tag+"_ros_logs")/"latest").glob("roslaunch*.log"))
+                  if "config_file:="+str(rt/profile) in f.read_text(errors="replace") and
+                     "phaseC4_4_verified_regime_planner.launch" in f.read_text(errors="replace")),None)
+        if argv is None:raise ValueError("no original launch proof for "+tag)
+        parsed=yaml.safe_load((rt/profile).read_bytes());cfg=parsed["mpc"];local=parsed["local_planner"];joints=parsed["joint_names"]
+        if local["executed_command_topic"]!="/care_arm/arm_group_velocity_controller/command":raise ValueError("changed original command source")
+        bounds=dict(q_min_rad=[cfg["joint_position_limits"][j]["lower"] for j in joints],
+            q_max_rad=[cfg["joint_position_limits"][j]["upper"] for j in joints],
+            dq_max_rad_s=[cfg["joint_velocity_limits"][j] for j in joints],
+            ddq_max_rad_s2=[cfg["joint_acceleration_limits"][j] for j in joints])
+        archive,=rt.glob("*live_"+tag+".zip")
+        with ZipFile(archive) as z:commands=rows(z,"actuator_command")
+        source[tag]=dict(yaml_sha256=sha((rt/profile).read_bytes()),launch_args_sha256=sha(argv.read_bytes()),
+            original_execution_command_topic=local["executed_command_topic"],recording_script_sha256=sha((rt/recording).read_bytes()),
+            nominal_intervals=local["num_intervals"],horizon_s=local["horizon_duration"],joint_names=joints,limits=bounds,incidents=[])
+        for incident in [r for r in cases if r["tag"]==tag]:
+            stamp=int(incident["native_failure"]["ros_ns"]);r=latest(commands,stamp)
+            command=[float(r["field.data"+str(j)]) for j in range(len(joints))]
+            source[tag]["incidents"].append(dict(seq=incident["seq"],native_failure_ns=stamp,command_recorded_ns=int(r["%time"]),stream_command=command))
+            text.append(flatten([tag,incident["seq"],local["num_intervals"],local["horizon_duration"],*bounds["q_min_rad"],
+                *bounds["q_max_rad"],*bounds["dq_max_rad_s"],*bounds["ddq_max_rad_s2"],*command]))
+    output.mkdir(parents=True,exist_ok=True)
+    (output/"native_case_settings.txt").write_text("\n".join(text)+"\n")
+    (output/"archived_fixture_context.json").write_text(json.dumps(source,indent=2)+"\n")
+    return output/"native_case_settings.txt"
 
 
 def extract(root, output):
@@ -208,7 +243,10 @@ if __name__=="__main__":
         if os.environ.get("CPLUS_INCLUDE_PATH"):env.append(os.environ["CPLUS_INCLUDE_PATH"])
         os.environ["CPLUS_INCLUDE_PATH"]=":".join(env)
         if not opts.run_only:build(src,opts.native_build.resolve(),runtime,scratch,fixture)
-        os.environ.update(CARE_H1_INPUT=str(out/"native_case_inputs.txt"),
+        cases_source=out/"receipts.json"
+        if not cases_source.exists():cases_source=out.parent/"receipts.json"
+        original_settings=fixture_settings(root,json.loads(cases_source.read_bytes()),out)
+        os.environ.update(CARE_H1_INPUT=str(out/"native_case_inputs.txt"),CARE_H1_CASE_SETTINGS=str(original_settings),
             CARE_H1_GEOMETRY=str(runtime/"src/arm_description/urdf"),CARE_ROLLING_TASK_OBSERVATION="true")
         receipt=out/"native_component.json"
         exercise(scratch/"disposition_fixture",opts.native_build.resolve(),fixture,receipt,[
@@ -225,6 +263,7 @@ if __name__=="__main__":
         if cases!={tag+":"+str(seq) for tag,seqs in CASES.items() for seq in seqs}:
             raise ValueError("wrong incident identity in native receipt")
         data.update(archive_input_sha256=sha((out/"native_case_inputs.txt").read_bytes()),
+            archived_native_settings_sha256=sha(original_settings.read_bytes()),
             named_and_actual_query_9=len(cases), controlled_later_tiers=stages, controlled_idle_watchdog=watchdog,
             explicit_scope="Private master, production scheduling and first CDF query, frozen actual inputs. The complete historical GCDF worker replies and internal incumbent were not recorded. No new signature, physical motion or field L2 denominator is asserted.")
         receipt.write_text(json.dumps(data,indent=2)+"\n")

@@ -106,7 +106,7 @@ struct KnownGroundFixture {
     std::cout<<"LADDER_WATCHDOG tag="<<tag<<" stale_ack_rejected=1 existing_execution_excluded=1"
              <<" one_second_named=1 three_second_actual_query="<<delivered<<" signed=0"<<std::endl;
   }
-  void run(std::istream& in) {
+  void run(std::istream& in,std::istream& settings) {
     std::string tag,token;bool repair,was_running,has_r1;
     uint64_t seq,stamp,raw,audit,owner,epoch,measurement,reference;
     double peak;
@@ -118,9 +118,13 @@ struct KnownGroundFixture {
     std::string wire;std::getline(in,wire);std::getline(in,wire);require(wire.size()>150,"missing final wire");
     p.has_reference_=true;p.latest_reference_.points=readPath(in);
     const auto prior=readPath(in);
-    p.dof_=7;p.num_intervals_=20;p.dt_=.05;p.joint_names_={"joint1","joint2","joint3","joint4","wrist_joint1","wrist_joint2","wrist_joint3"};
-    p.q_min_=Eigen::VectorXd::Constant(7,-3.);p.q_max_=Eigen::VectorXd::Constant(7,3.);
-    p.velocity_limits_=Eigen::VectorXd::Ones(7);p.acceleration_limits_=accel;
+    p.dof_=7;p.joint_names_={"joint1","joint2","joint3","joint4","wrist_joint1","wrist_joint2","wrist_joint3"};
+    std::string source;uint64_t key=0;double horizon=0.;
+    settings>>source>>key>>p.num_intervals_>>horizon;
+    require(tag==source && seq==key && p.num_intervals_>0 && horizon>0.,"archived solver settings identify a different receipt");
+    p.dt_=horizon/p.num_intervals_;
+    p.q_min_=vec(settings);p.q_max_=vec(settings);p.velocity_limits_=vec(settings);
+    p.acceleration_limits_=vec(settings);p.latest_executed_command_=vec(settings);
     p.mode_epoch_=p.plan_mode_epoch_=epoch;p.plan_sequence_=owner+(was_running?1:0);
     p.plan_running_=was_running;p.waiting_for_cdf_=was_running;
     p.terminal_retention_enabled_=true;p.terminal_goal_valid_=true;p.terminal_goal_revision_=1;
@@ -198,12 +202,12 @@ struct KnownGroundFixture {
 int main(int argc,char** argv) {
   const char* master=std::getenv("CARE_COMPONENT_MASTER"),*active=std::getenv("ROS_MASTER_URI");
   if(!master || !active || std::string(active)!=master || std::string(master).find("http://127.0.0.1:")!=0 ||
-      !std::getenv("CARE_H1_INPUT") || !std::getenv("CARE_H1_GEOMETRY"))return 2;
+      !std::getenv("CARE_H1_INPUT") || !std::getenv("CARE_H1_CASE_SETTINGS") || !std::getenv("CARE_H1_GEOMETRY"))return 2;
   ros::init(argc,argv,"replan_ladder_fixture",ros::init_options::AnonymousName);ros::NodeHandle master_lifetime;
   try {
-    std::ifstream input(std::getenv("CARE_H1_INPUT"));std::string entry;int count=0;
+    std::ifstream input(std::getenv("CARE_H1_INPUT")),settings(std::getenv("CARE_H1_CASE_SETTINGS"));std::string entry;int count=0;
     while(input>>entry) {if(entry!="CASE")throw std::runtime_error("bad case delimiter");
-      egocentric_arm_planner::KnownGroundFixture test;test.run(input);++count;}
+      egocentric_arm_planner::KnownGroundFixture test;test.run(input,settings);++count;}
     if(count!=9)throw std::runtime_error("missing one of the nine independently replayed cases");
   } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;return 1;}
 }
