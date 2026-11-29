@@ -31,6 +31,7 @@
 #include "egocentric_arm_planner/local_observation_chain.hpp"
 #include "egocentric_arm_planner/state_evidence_retry.hpp"
 #include "egocentric_arm_planner/planner_liveness_diagnostics.hpp"
+#include "egocentric_arm_planner/final_failure_recovery.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
@@ -659,6 +660,11 @@ private:
   unsigned long long diagnostic_budget_request_ = 0;
   bool slow_motion_diagnostics_ = false;
   bool liveness_diagnostics_enabled_ = false;
+  bool final_failure_recovery_enabled_ = false;
+  FinalFailureRecovery final_failure_recovery_;
+  unsigned long long finalFailureGoalLocked() const;
+  void recoverFinalFailure(const std_msgs::StringConstPtr& msg);
+  void resolveFinalFailuresLocked(const char* outcome, double now);
   PlannerLivenessDiagnostics liveness_;
   ros::WallTimer liveness_timer_;
   ros::Subscriber liveness_goal_sub_;
