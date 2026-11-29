@@ -23,6 +23,33 @@ def save_search_input(directory,token,grid,q,cell,result):
     dest.with_suffix(".tmp").replace(dest)
 
 
+
+def read_oracle_step(path, expected):
+    contents = Path(path).read_bytes()
+    if hashlib.sha256(contents).hexdigest() != expected:
+        raise ValueError("G4 viewpoint artifact hash differs")
+    record = json.loads(contents)
+    q = np.asarray(record["q1_star"], dtype=float)
+    selected = record["suggested_cell"]
+    cell = tuple(selected["index"])
+    sources = selected["predicted_source_rays"]
+    if (not record.get("offline_endpoint_reached") or q.shape != (7,) or not np.isfinite(q).all()
+            or len(cell) != 3 or any(type(i) is not int or i < 0 for i in cell)
+            or not np.allclose(selected["center_m"], cell_center(cell), atol=1e-10, rtol=0)
+            or not sources or not .05 <= sources[0]["finite_depth_m"] <= 1.5):
+        raise ValueError("Incomplete G4 reachable viewpoint or optical witness")
+    return dict(cell=cell, center=selected["center_m"], q=q.tolist(),
+                sha=expected, sensor=int(sources[0]["head"]))
+
+
+def stationary_oracle_start(state, now_ns):
+    if state is None or len(state) != 3 or state[1] is None:
+        return False
+    velocity = np.asarray(state[1], dtype=float)
+    return bool(velocity.shape == (7,) and np.isfinite(velocity).all()
+                and np.max(np.abs(velocity)) <= .01 and 0 <= now_ns - round(state[2]*1e9) <= 50000000)
+
+
 def read_grid(message):
     fields={f.name:f for f in message.fields}
     nz=fields["state"].count
@@ -114,7 +141,16 @@ class ViewpointRuntime:
         self.raw=RawRayJoin(self)
         self.tf=tf2_ros.Buffer(cache_time=rospy.Duration(3))
         self.listener=tf2_ros.TransformListener(self.tf)
-        self.searcher=ViewpointSearch.from_node(node,os.environ["CARE_TRACKING_ENVELOPE_FILE"])
+        self.oracle = None
+        self.oracle_finished = False
+        self.oracle_wait_start = None
+        if os.getenv("CARE_ORACLE_STEP") == "true":
+            if os.getenv("CARE_UNIFIED_MARGIN") != "true":
+                raise ValueError("The directed G4 step requires G2 auditing")
+            self.oracle = read_oracle_step(os.environ["CARE_ORACLE_STEP_FILE"], os.environ["CARE_ORACLE_STEP_SHA256"])
+            self.searcher = None
+        else:
+            self.searcher=ViewpointSearch.from_node(node,os.environ["CARE_TRACKING_ENVELOPE_FILE"])
         self.request=rospy.Publisher("/care_planner/viewpoint/request",String,queue_size=8)
         self.subs=[
             rospy.Subscriber("/care_planner/confidence_map/tracking_evidence",PointCloud2,self.map_cb,queue_size=1,buff_size=2**21),
@@ -127,7 +163,7 @@ class ViewpointRuntime:
             rospy.Subscriber("/care_planner/perception/valid_interval_tof_rays",PointCloud2,self.filtered_cb,queue_size=8,buff_size=2**23),
             rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.raw.provenance,queue_size=32)]
         self.timer=rospy.Timer(rospy.Duration(.04),self.tick)
-        self.log("configured",directed_cell=self.requested,history_plans=8,
+        self.log("configured",oracle_step=self.oracle,directed_cell=self.oracle["cell"] if self.oracle else self.requested,history_plans=8,
                  gpu=getattr(self.searcher,"receipt",{"device":str(self.node.device)}))
 
     def log(self,event,**data):
@@ -184,6 +220,39 @@ class ViewpointRuntime:
         self.log("end_requested",id=s["id"],reason=reason)
         s["ended"]=True
 
+    def offer_oracle_locked(self, now_ns, wall):
+        if self.oracle_finished or self.goal is None or self.epoch is None or self.grid is None:
+            return
+        if self.oracle_wait_start is None:
+            self.oracle_wait_start = wall
+        spec = self.oracle
+        cell = spec["cell"]
+        source = self.grid["stamp_ns"]
+        if not 0 <= now_ns - source <= 100000000 or self.request.get_num_connections() == 0:
+            return
+        if self.grid["state"][cell] != 0:
+            self.log("directed_step_unavailable", reason="target_already_known", cell=cell, map_ns=source)
+            self.oracle_finished = True
+            return
+        if wall-self.oracle_wait_start > 8.:
+            self.log("directed_step_unavailable", reason="start_not_admitted_within_8s", cell=cell)
+            self.oracle_finished = True
+            return
+        actual = getattr(self.node, "_activation_measured_state", None)
+        if not stationary_oracle_start(actual, now_ns):
+            return
+        ident = max(now_ns, self.last_id+1)
+        self.last_id = ident
+        token = f"care_viewpoint_v1_{self.epoch}_{source}_{ident}"
+        self.active = dict(id=ident, token=token, cell=cell, sensor=None, start_ns=ident,
+                           wall=wall, accepted=False, updates=[], ended=False, proven=set(), counts={})
+        request = dict(action="offer", id=ident, token=token, epoch=self.epoch, q=spec["q"],
+                       center=spec["center"], cell=list(cell), frontier_stamp_ns=source,
+                       oracle_sha=spec["sha"], oracle_map_state="unknown")
+        self.request.publish(json.dumps(request))
+        self.log("offered", **request, measured_q=actual[0], measured_dq=actual[1],
+                 measured_stamp_ns=round(actual[2]*1e9), source_known_count=int((self.grid["state"]!=0).sum()))
+
     def tick(self,_):
         import rospy
         ee=self.ee()
@@ -200,9 +269,17 @@ class ViewpointRuntime:
                     first=self.active.setdefault("known_wall",time.monotonic())
                     if time.monotonic()-first>=.10:
                         self.end(self.active,"map_known_without_provenance")
+                if (self.oracle and self.active and not self.active["accepted"]
+                        and time.monotonic()-self.active["wall"]>.5):
+                    self.log("offer_unacknowledged",id=self.active["id"])
+                    self.active=None
+                    return
                 if self.active and time.monotonic()-self.active["wall"]>9.:
                     self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
                     self.active=None
+                return
+            if self.oracle:
+                self.offer_oracle_locked(rospy.Time.now().to_nsec(), time.monotonic())
                 return
             state=getattr(self.node,"_trace_measured",None)
             if state is None or self.grid is None or self.goal is None or self.epoch is None:return
@@ -255,6 +332,8 @@ class ViewpointRuntime:
             if f["event"] in ("started","request_normal"):
                 if not s["accepted"]:s["start_ns"]=int(f["ros_ns"])
                 s["accepted"]=True
+                if self.oracle:
+                    self.oracle_finished = True
             elif f["event"]!="at_view":
                 self.resolve()
                 self.active=None

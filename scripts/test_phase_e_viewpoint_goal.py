@@ -7,11 +7,48 @@ from types import SimpleNamespace
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src/care_visibility_cdf/scripts"))
-from viewpoint_goal import ViewpointRuntime, frontier_cell, match_update, read_grid
+from viewpoint_goal import ViewpointRuntime, frontier_cell, match_update, read_grid, read_oracle_step, stationary_oracle_start
 from local_chain_rays import ORIGIN, CELL, cell_center
 
 
 class ViewpointEvidenceTest(unittest.TestCase):
+    def test_directed_step_binds_exact_artifact_unknown_grid_and_measured_rest(self):
+        import hashlib
+        import tempfile
+        cell=(19,14,9)
+        data=dict(offline_endpoint_reached=True,q1_star=[0,0,.4,0,0,0,0],
+                  suggested_cell=dict(index=cell,center_m=cell_center(cell).tolist(),
+                                 predicted_source_rays=[dict(head=3,finite_depth_m=.394)]))
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"step.json"
+            path.write_text(json.dumps(data))
+            digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            step=read_oracle_step(path,digest)
+            self.assertEqual(step["cell"],cell)
+            with self.assertRaises(ValueError):
+                read_oracle_step(path,"0"*64)
+        v=ViewpointRuntime.__new__(ViewpointRuntime)
+        q=np.zeros(7)
+        v.oracle=step;v.oracle_finished=False;v.oracle_wait_start=None
+        v.goal=np.ones(3);v.epoch=2;v.last_id=0;v.active=None
+        v.grid=dict(state=np.zeros((40,40,30),dtype=np.uint8),stamp_ns=1000000000)
+        v.node=SimpleNamespace(_activation_measured_state=(q,q.copy(),1.0))
+        events=[];packets=[]
+        v.request=SimpleNamespace(get_num_connections=lambda:1,publish=lambda s:packets.append(json.loads(s)))
+        v.log=lambda ev,**kw: events.append((ev,kw))
+        v.node._activation_measured_state[1][0]=.02
+        v.offer_oracle_locked(1010000000,1.0)
+        self.assertEqual(packets,[])
+        v.node._activation_measured_state[1][0]=0
+        self.assertFalse(stationary_oracle_start(v.node._activation_measured_state,1100000000))
+        v.offer_oracle_locked(1010000000,1.01)
+        self.assertEqual(packets[0]["oracle_sha"],digest)
+        self.assertEqual(packets[0]["frontier_stamp_ns"],v.grid["stamp_ns"])
+        self.assertEqual(packets[0]["center"],step["center"])
+        v.grid["state"][cell]=1
+        v.offer_oracle_locked(1010000001,1.02)
+        self.assertEqual(len(packets),1);self.assertTrue(v.oracle_finished)
+
     def test_nearest_live_unknown_in_corridor(self):
         near,far,spurious=(19,19,12),(23,19,12),(25,25,4)
         state=np.zeros((40,40,30),np.uint8)

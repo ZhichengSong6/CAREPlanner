@@ -194,7 +194,7 @@ class RawRayJoin:
                 continue
             source_rows = np.flatnonzero(selected)
             group = rays[source_rows]
-            counts = ray_counts(group, head, cell)
+            counts = ray_counts(group, sid if head is None else head, cell)
             witness = None
             if counts["source_hits"]:
                 ends = np.column_stack([group[k] for k in "xyz"]).astype(float)

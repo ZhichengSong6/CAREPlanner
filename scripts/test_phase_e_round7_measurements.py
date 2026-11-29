@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/egocentric_arm_planner/scripts"))
 from audit_mount_envelope import replay
-from run_baseline import verify_calibration_controller
+from run_baseline import record_controller_identity, verify_calibration_controller
 from replay_floor_stops import nominal_stop, stop_verdict
 from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown, reserve_entries
 from score_start_motion import command_owners
@@ -67,11 +67,22 @@ class MeasuredHardFloor(unittest.TestCase):
         self.assertAlmostEqual(row["maximum_reserved_penetration_m"], .003)
         self.assertEqual(row["frames_with_any_unsupported_speed"], 1)
 
+    def test_private_launcher_pins_watchdog_past_archive_environment_filter(self):
+        source = (Path(__file__).resolve().parents[1]/"scripts/run_phase_c4_4_verified_regime_smoke.sh").read_text()
+        fixed = record_controller_identity(source, "a"*64)
+        self.assertIn("\nACTUATOR_COMMAND_WATCHDOG=true\n", fixed)
+        self.assertIn("loaded_sha256=", fixed)
+        self.assertNotIn('ACTUATOR_COMMAND_WATCHDOG="${ACTUATOR_COMMAND_WATCHDOG:-false}"', fixed)
+        self.assertIn("use_command_watchdog:=", fixed)
+
     def test_receiver_proves_real_stamped_controller(self):
         conn = dict(topic="/care_arm/arm_group_velocity_controller/command_stamped",
                     sender="/joint_velocity_rate_limiter", receiver="/gazebo", received_messages=2)
         receipt = dict(result=dict(benchmark_window=dict(actuator_readiness=dict(
-            ready=True, receiver_counts=[conn]))))
+            ready=True, receiver_counts=[conn], controller_application=dict(
+                ready=True, mode=1, clock_fault=False, stamp_ns=1020, check_ros_ns=1030, command_stamp_ns=1010,
+                topic="/care_arm/arm_group_velocity_controller/state",caller="/gazebo",
+                wire_type="care_velocity_controller/CommandStatus",applied_max_rad_s=0.,measured_max_rad_s=0.)))))
         verify_calibration_controller(receipt)
         conn["receiver"] = "/recorder"
         with self.assertRaises(ValueError):

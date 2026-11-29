@@ -9,10 +9,10 @@ import sys
 from pathlib import Path
 
 
-UNIFIED_STAGES = ("unified_margin",)
+UNIFIED_STAGES = ("unified_margin","oracle_step")
 ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return", *UNIFIED_STAGES)
 SPEED_STAGES = ("speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return")
-VIEW_STAGES = ("viewpoint_target","viewpoint","speed_viewpoint_target")
+VIEW_STAGES = ("viewpoint_target","viewpoint","speed_viewpoint_target","oracle_step")
 TRACKING_STAGES = ("tracking_margin","viewpoint_target","viewpoint",*ROUND6_STAGES)
 ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "slow_measure",
                  "chain_target", "chain",*TRACKING_STAGES)
@@ -22,6 +22,7 @@ def round3_switches(stage):
     if stage not in ROUND3_STAGES:
         raise ValueError("Unknown round-three stage: " + stage)
     unified = stage in UNIFIED_STAGES
+    oracle = stage == "oracle_step"
     chain = stage in ("chain_target", "chain")
     directed = stage == "chain_target"
     round6, speed, fix = stage in ROUND6_STAGES, stage in SPEED_STAGES, stage=="stop_recovery"
@@ -62,6 +63,8 @@ def round3_switches(stage):
         switches["CARE_FINAL_FAILURE_OWNER_RETURN"] = True
     if viewpoint:
         switches["CARE_VIEWPOINT_GOAL"] = True
+    if oracle:
+        switches["CARE_ORACLE_STEP"] = True
     if chain:
         switches["CARE_LOCAL_OBSERVATION_CHAIN"] = True
     environment = {name: str(enabled).lower() for name, enabled in switches.items()}
@@ -107,7 +110,7 @@ def checked_snapshot(source_tree, native, digest):
 
 
 def verify_calibration_controller(receipt):
-    """Prove the Gazebo controller received the calibrated stamped command stream."""
+    """Verify pre-goal application as well as receiver-side transport identity."""
     ready = receipt["result"]["benchmark_window"]["actuator_readiness"]
     topic = "/care_arm/arm_group_velocity_controller/command_stamped"
     if not ready["ready"] or not any(
@@ -116,6 +119,17 @@ def verify_calibration_controller(receipt):
         for item in ready["receiver_counts"]
     ):
         raise ValueError("Task and calibration used different actuator receivers")
+    app = ready.get("controller_application", {})
+    clock = app.get("check_ros_ns", 0)
+    stamp = app.get("stamp_ns", 0)
+    cmd = app.get("command_stamp_ns", 0)
+    if (app.get("ready") is not True or app.get("mode") != 1 or app.get("clock_fault") is not False
+            or app.get("topic") != topic.rsplit("/", 1)[0] + "/state" or app.get("caller") != "/gazebo"
+            or app.get("wire_type") != "care_velocity_controller/CommandStatus"
+            or not (0 < cmd <= stamp <= clock and clock - cmd <= 100000000)
+            or not (0 <= app.get("applied_max_rad_s", float("inf")) <= 1e-12)
+            or not (0 <= app.get("measured_max_rad_s", float("inf")) <= 1e-6)):
+        raise ValueError("Missing fresh pre-goal native TRACKING zero application")
 
 
 def install_calibration_controller(workspace, runtime, envelope, digest):
@@ -160,6 +174,12 @@ loaded = hashlib.sha256(pathlib.Path(files.pop()).read_bytes()).hexdigest()
 assert loaded == EXPECTED_SO, loaded
 print('[G1_CONTROLLER] loaded_sha256=' + loaded)
 """
+    selection = 'ACTUATOR_COMMAND_WATCHDOG="${ACTUATOR_COMMAND_WATCHDOG:-false}"'
+    if script.count(selection) != 1:
+        raise ValueError("Missing archived actuator selection")
+    # The archived batch passes CARE_* to its child and drops the historical
+    # actuator variable. This private smoke script belongs to this matched run.
+    script = script.replace(selection, "ACTUATOR_COMMAND_WATCHDOG=true")
     return script.replace(anchor, proof.replace("EXPECTED_SO", repr(expected)) + anchor)
 
 
@@ -208,6 +228,13 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         changes.update(CARE_UNKNOWN_HARD_FLOOR_M="0.005",
             CARE_BRAKE_START_ENVELOPE_FILE=str(folder/"baseline/fixed/runtime/brake_start_envelope.json"),
             CARE_UNIFIED_COLLISION_URDF=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"))
+    if stage == "oracle_step":
+        spec = Path(os.environ["CARE_ORACLE_STEP_FILE"])
+        spec_sha = os.environ["CARE_ORACLE_STEP_SHA256"]
+        if digest(spec) != spec_sha:
+            raise ValueError("Directed test input differs from the selected G4 step")
+        changes.update(CARE_ORACLE_STEP_FILE=str(folder/"baseline/fixed/runtime/oracle_step.json"),
+                       CARE_ORACLE_STEP_SHA256=spec_sha)
     if tracking:
         if not safety_native or not tracking_envelope:
             raise ValueError("E1 requires compiled safety nodes and a calibration record")
@@ -351,10 +378,20 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             shutil.copyfile(check,temporary);shutil.copymode(dest,temporary);os.replace(temporary,dest)
             changed.append(entry)
             deployment["startup_node_check"]=dict(file=str(entry),sha256=digest(check))
+        if stage == "oracle_step":
+            rel=Path("oracle_step.json")
+            shutil.copy2(spec,runtime/rel)
+            changed.append(rel)
         if calibrated_controller:
             envelope = Path(os.environ["CARE_CALIBRATION_CONTROLLER_RECORD"])
             controller_paths, controller_sha = install_calibration_controller(workspace, runtime, envelope, digest)
             changed.extend(controller_paths)
+            rel=Path("scripts/phase_e_actuator_readiness.py")
+            src=Path(__file__).resolve().parents[2]/rel
+            tmp=(runtime/rel).with_suffix(".matched")
+            shutil.copy2(src,tmp)
+            os.replace(tmp,runtime/rel)
+            changed.append(rel)
             deployment["calibrated_controller_sha256"] = controller_sha
         if stage in ("chain_target", "chain") or tracking:
             recorder = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
