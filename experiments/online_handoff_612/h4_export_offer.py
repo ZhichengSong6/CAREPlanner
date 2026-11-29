@@ -197,6 +197,14 @@ def export(scene, c, dest, tag):
         full_speed_H3_authorization=False,
         meaning="Prospective target offer. Native path, live map, trajectory and execution checks apply before any command.",
     )
+    if c.name == "h2":
+        freeze = scene.out.parent / "h2/freeze.json"
+        if read(freeze)["model_sha256"] != c.table.sha256:
+            raise ValueError("H2 source is not the frozen physical training table")
+        spec["frozen_training_receipt_sha256"] = sha(freeze)
+        spec["independent_physical_validation"] = (
+            "Separate from the offline certificate; see 612_round8/h2/independent_validation.json and H3 full-domain admission."
+        )
     _, arc, _ = archive_case(scene.root, tag)
     truth = dict(
         scene=scene.scene,

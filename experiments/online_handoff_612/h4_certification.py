@@ -1,6 +1,7 @@
 """Complete centre blockers and a conservative continuous certificate for each straight joint segment."""
 
 import ctypes as ct
+from bisect import bisect_left
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -19,6 +20,12 @@ from unified_margin import UnsupportedSpeed
 
 FLAGS=('outside_grid','physical_ground','nonadjacent_self_contact','independent_world_contact')
 SPEEDS=(.10,.025,.008)
+
+
+def motion_knots(times):
+    """A triangular profile can produce two representations of the same apex."""
+    times=np.unique(times)
+    return times[np.r_[True,np.diff(times)>1e-12]]
 
 
 @lru_cache(1)
@@ -109,6 +116,27 @@ class Contract:
     def probed_margins(self,speed,phases):
         return self._margins(tuple(speed),tuple(phases))
 
+    @lru_cache(maxsize=8192)
+    def phase_interval_radii(self,first,last,phases):
+        out=np.zeros(8)
+        for i,link in enumerate(LINKS[1:],1):
+            for phase in phases:
+                rows=self.table.rows[link]['phases'][phase]
+                for j in range(first[i-1],last[i-1]+1):
+                    if rows[j] is None:
+                        raise UnsupportedSpeed(f'No empirical phase support for {link}/{phase} bin {j}')
+                    out[i]=max(out[i],rows[j]['r_m'])
+        return np.column_stack([out,out+self.old])
+
+    def phased_interval(self,minimum,maximum,phases):
+        lo=self.lever[1:]@minimum;hi=self.lever[1:]@maximum
+        for link,v in zip(LINKS[1:],hi):
+            if v>self.table.rows[link]['max_calibrated_speed_mps']:
+                raise UnsupportedSpeed(f'No empirical phase support for {link} at {v}')
+        edges=self.table.edges
+        return self.phase_interval_radii(tuple(bisect_left(edges,v) for v in lo),
+                tuple(bisect_left(edges,v) for v in hi),phases)
+
     @lru_cache(maxsize=32768)
     def _margins(self,speed,phases):
         a=np.zeros(8)
@@ -166,7 +194,7 @@ class Contract:
         # geometric lever bounds its motion throughout that interval.
         dt=step/(max(1e-20,np.linalg.norm(move.unit)*move.peak))
         n=max(1,math.ceil(move.duration/dt))
-        tt=np.unique(np.clip(np.r_[np.linspace(0,move.duration,n+1),move.ramp,
+        tt=motion_knots(np.clip(np.r_[np.linspace(0,move.duration,n+1),move.ramp,
                   move.duration-move.ramp,self.start],0.,move.duration))
         lo,hi=tt[:-1],tt[1:];mid=(lo+hi)/2
         q,dq=move.sample(mid);left,vl=move.sample(lo);right,vr=move.sample(hi)
@@ -177,13 +205,18 @@ class Contract:
             spans=None
             if self.name=='h2':
                 from phase_envelope import signed_phase_spans,covering_phases
-                signed_times=np.unique([0.,move.ramp,move.duration-move.ramp,move.duration,move.duration+self.settle])
+                signed_times=motion_knots([0.,move.ramp,move.duration-move.ramp,move.duration,move.duration+self.settle])
                 signed_q,signed_v=move.sample(signed_times)
                 knots=[dict(t_s=t,q=p,v=v) for t,p,v in zip(signed_times,signed_q,signed_v)]
                 spans=signed_phase_spans(knots,self.settle,self.start)
-            for l,h,peak in zip(lo,hi,speed_abs):
-                phases=tuple(p for p in covering_phases(spans,l,h) if p!='hold') if spans is not None else ('cruise',)
-                margins.append(self.probed_margins(peak,phases))
+            for l,h,floor,peak in zip(lo,hi,np.minimum(abs(vl),abs(vr)),speed_abs):
+                if spans is None:
+                    margins.append(self.probed_margins(peak,('cruise',)))
+                    continue
+                phases=tuple(p for p in covering_phases(spans,l,h) if p!='hold')
+                if not phases:
+                    raise ValueError('No moving signed phase on a nonconstant motion interval')
+                margins.append(self.phased_interval(floor,peak,phases))
             if self.name=='h2':
                 # Waiting for the zero-speed settling timer still belongs to decel.
                 q=np.vstack([q,b]);radii=np.vstack([radii,np.zeros(8)])

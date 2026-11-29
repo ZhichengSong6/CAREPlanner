@@ -114,7 +114,7 @@ if __name__ == "__main__":
     elif a.stage == "dependency":
         dependencies(s, c, a.mode, a.held_budget)
     elif a.stage == "graph":
-        Search(s, c, a.mode, "source_paired_graph").run(a.expanded_limit, a.degree)
+        Search(s, c, a.mode, "certified_graph").run(a.expanded_limit, a.degree)
     elif a.stage == "source":
         checks(s, c)
     else:

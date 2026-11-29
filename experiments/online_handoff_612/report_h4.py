@@ -10,6 +10,8 @@ from oracle_exploration import STUDY, csv_file, read
 
 def summarize(root):
     out = root / STUDY / "612_round8/h4"
+    h2_validation = out.parent / "h2/independent_validation.json"
+    validation = read(h2_validation) if h2_validation.is_file() else None
     calibrated = [
         x
         for x in ("g2", "h2")
@@ -72,6 +74,28 @@ def summarize(root):
                 left = study["certifiable_goal_Pose_lower_blockers"]
                 extra = directory / (name + "_" + m + "_dependencies.json")
                 deps = read(extra) if extra.exists() else None
+                approach = directory / (name + "_" + m + "_goal_approach.json")
+                prev = read(approach) if approach.exists() else None
+                if prev and (
+                    prev["source_graph_sha256"] != sha(sp)
+                    or prev["table_sha256"] != study["calibration_sha256"]
+                ):
+                    raise ValueError(
+                        "Goal approach and search receipts must share the same identity"
+                    )
+                clear_profiles = (
+                    [
+                        r
+                        for r in prev["full_approach_from_preceding_endpoint"]
+                        if not r["issues"] and not r["occupied_cells_and_link_bits"]
+                    ]
+                    if prev
+                    else []
+                )
+                min_approach = min(
+                    (len(r["unknown_cells_and_link_bits"]) for r in clear_profiles),
+                    default=None,
+                )
                 entry = dict(
                     scene=environment,
                     envelope=name,
@@ -101,6 +125,18 @@ def summarize(root):
                     ],
                     original_pose_and_approach_received_certificate=bool(goal),
                     original_goal_witness=goal,
+                    original_task_closest_endpoint_and_approach=dict(
+                        path=str(approach.relative_to(out)),
+                        sha256=sha(approach),
+                        fk_position_error_m=prev["fk_position_error_m"],
+                        fk_orientation_error_rad=prev["fk_orientation_error_rad"],
+                        map_known=prev["known"],
+                        prior_accepted_actions=len(prev["preceding_accepted_steps"]),
+                        physically_clear_approach_profiles=len(clear_profiles),
+                        min_remaining_approach_unknowns_among_clear_profiles=min_approach,
+                    )
+                    if prev
+                    else None,
                     best_goal_rest_unexplained_centres=left,
                     graph_actions_expanded=study["depth_expansions"],
                     actual_number_of_fully_replayed_actions=study["checks"].get(
@@ -178,6 +214,10 @@ def summarize(root):
                         ),
                         original_goal_approach_and_hold_verified=bool(goal),
                         terminal_IK_branches=study["verified_tolerance_ik_branches"],
+                        goal_candidate_approach_profiles_clear=len(clear_profiles)
+                        if prev
+                        else None,
+                        fewest_open_centres_along_clear_profile_to_this_goal=min_approach,
                         fewest_open_held_goal_centres=left["unknown_centres"]
                         if left
                         else None,
@@ -215,6 +255,15 @@ def summarize(root):
             contracts=calibrated,
             configuration_results=cases,
             source_artifacts=refs,
+            H2_independent_validation=dict(
+                path="../h2/independent_validation.json",
+                sha256=sha(h2_validation),
+                table_sha256=validation["model_sha256"],
+                exceeding_trials=validation["bound_exceeding_trials"],
+                unsupported_trials=validation["unsupported_trials"],
+            )
+            if validation
+            else None,
             one_gridded_camera_model="8 physical heads × 1260 measured stride-8 directions, no fabricated sky return, persistent occupied, source-authenticated 291-cell q0 prior, no map exemption for 22 installation voxels.",
             physical_time="All reported motion time is simulated time. Frames are acquired at original physical-head times and become available no earlier than the fused packet stamp. New ROS scheduling time and any native signature require an online experiment.",
         ),
@@ -224,8 +273,8 @@ def summarize(root):
         "",
         "目标格 20623 的中心在 (0.20, 0.15, 0.75) m。原任务终点沿用 20 mm、0.2 rad 的容差，并独立检查接近路径、末端保持和每条运动连杆的包络。",
         "",
-        "| 场景 | 包络 | 写格方式 | 可成像、无碰姿态样本 | 六步内到 20623 | 三个源窗首次融合 / 终点融合完成（s） | 原目标接近及保持 | 最少仍缺的终点格 |",
-        "|---|---|---|---:|---|---|---|---:|",
+        "| 场景 | 包络 | 写格方式 | 可成像、无碰姿态样本 | 六步内到 20623 | 三个源窗首次融合 / 终点融合完成（s） | 原目标接近及保持 | 最少仍缺的终点格 | 到该终点直达路径仍缺格 |",
+        "|---|---|---|---:|---|---|---|---:|---:|",
     ]
     for r in rows:
         val = lambda k: "—" if r[k] is None else f"{r[k]:.3f}"
@@ -247,7 +296,7 @@ def summarize(root):
         )
         sight = "已取得" if r["found_20623"] else "本次搜索未取得"
         paragraphs.append(
-            f"| {r['scene']} | {r['margin']} | {r['mapper']} | {r['world_and_IK_feasible_external_writer_samples']} | {sight} | {interval} | {path} | {r['fewest_open_held_goal_centres'] if r['fewest_open_held_goal_centres'] is not None else '—'} |"
+            f"| {r['scene']} | {r['margin']} | {r['mapper']} | {r['world_and_IK_feasible_external_writer_samples']} | {sight} | {interval} | {path} | {r['fewest_open_held_goal_centres'] if r['fewest_open_held_goal_centres'] is not None else '—'} | {r['fewest_open_centres_along_clear_profile_to_this_goal'] if r['fewest_open_centres_along_clear_profile_to_this_goal'] is not None else '—'} |"
         )
     paragraphs.extend(
         [
@@ -265,6 +314,13 @@ def summarize(root):
             "逐姿态的终点及直达路径阻挡集合包含体素索引和连杆位标，分片文件的 SHA256 见 results.json。实际源包的计数见 g5_actual_16937.csv。可执行目标保存在相邻 h5 目录，每次运行仍由实时审核决定签发。",
         ]
     )
+    if validation:
+        paragraphs.extend(
+            [
+                "",
+                f"H2 的独立物理验证中，{validation['bound_exceeding_trials']} 次试验超出数值包络，{validation['unsupported_trials']} 次试验进入缺少标定支持的速度或相位。离线几何计算使用的冻结表和物理验证数据均可按 SHA256 复核。",
+            ]
+        )
     (out / "report.md").write_text("\n".join(paragraphs) + "\n")
     return rows
 

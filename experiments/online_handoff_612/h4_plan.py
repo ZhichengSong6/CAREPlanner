@@ -130,6 +130,12 @@ def node_bank(scene, contract, mode):
     if ref.exists():
         q.append(read(ref)["q"])
         source.append("confirmed_direct")
+    fast = sdir / (contract.name + "_" + mode) / "fastest_first_write_moves.json"
+    if contract.name == "h2" and fast.is_file():
+        moves = read(fast)
+        if len(moves) == 1:
+            q.append(moves[0]["q"])
+            source.append("confirmed_frozen_profile")
     for p, label in picked:
         q.append(p)
         source.append("positive_view/" + label)
@@ -210,7 +216,7 @@ class Search:
         self.views = [
             j
             for j, n in enumerate(self.nodes)
-            if "positive_view" in n[1] or n[1] == "confirmed_direct"
+            if "positive_view" in n[1] or n[1].startswith("confirmed_")
         ]
         self.counter = Counter()
         self.fail = Counter()
@@ -270,6 +276,7 @@ class Search:
                 goal_id=j,
                 flat=u.tolist(),
                 after_actions=[x[0] for x in state.steps],
+                after_action_speeds_rad_s=[x[1] for x in state.steps],
                 q=self.nodes[j][0].tolist(),
             )
         return disabled
@@ -317,7 +324,7 @@ class Search:
                 ]
             )
         for j, n in enumerate(self.nodes):
-            if n[1] == "confirmed_direct" and not state.seen_target:
+            if n[1].startswith("confirmed_") and not state.seen_target:
                 candidates.add(j)
             if n[1] == "actual_g5_q1" and state.pose == 0:
                 candidates.add(j)
@@ -327,7 +334,7 @@ class Search:
         a = self.nodes[state.pose][0]
         b = self.nodes[j][0]
         hold = self.scene.goal["task_required_hold_s"] if j in self.goal_idx else 0.0
-        for speed in SPEEDS:
+        for speed in self.profile_speeds(j):
             self.counter["profile_tests"] += 1
             cert = self.edge(state.pose, j, speed)
             if not cert.allowed(state.grid):
@@ -391,6 +398,17 @@ class Search:
             return new
         return None
 
+    def profile_speeds(self, j):
+        if self.nodes[j][1] != "confirmed_frozen_profile":
+            return SPEEDS
+        fast = (
+            self.scene.out
+            / self.scene.scene
+            / (self.env.name + "_" + self.mode)
+            / "fastest_first_write_moves.json"
+        )
+        return tuple(sorted(set((*SPEEDS, read(fast)[0]["speed"])), reverse=True))
+
     def candidate(self, kind, state, elapsed):
         old = self.shortest[kind]
         if old is not None and elapsed >= old["event_time_s"]:
@@ -423,7 +441,7 @@ class Search:
         # Include the already source-replayed one-step in the graph before any
         # limits on expansions. It still uses this envelope/mapping variant.
         for j, n in enumerate(self.nodes):
-            if n[1] == "confirmed_direct":
+            if n[1].startswith("confirmed_"):
                 self.try_edge(start, j)
         count = itertools.count()
         queue = [(0.0, next(count), start)]

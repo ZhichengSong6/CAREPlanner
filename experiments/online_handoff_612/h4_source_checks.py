@@ -85,6 +85,12 @@ def run(s, c):
     if witness.exists():
         for step in read(witness):
             options.append(("20623_direct", np.array(step["q"]), step["speed"]))
+    fastest = out / (c.name + "_native25/fastest_first_write_moves.json")
+    if fastest.is_file():
+        for step in read(fastest):
+            options.append(
+                ("20623_fastest_retained_native25", np.array(step["q"]), step["speed"])
+            )
     start = []
     for meta in s.map_info["source_windows"]:
         q = np.array(meta["q"])

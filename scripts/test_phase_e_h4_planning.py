@@ -12,9 +12,36 @@ W = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(W / "experiments/online_handoff_612"))
 from h4_route_replay import measure
 from h4_scene import TARGET, replay
+from h4_certification import Contract, motion_knots
+from oracle_path import LINKS
+from unified_margin import UnsupportedSpeed
 
 
 class SourceClockTest(unittest.TestCase):
+    def test_triangular_motion_has_one_apex_and_unsupported_crossed_bins_reject(self):
+        self.assertEqual(
+            motion_knots([0.0, 0.5, 0.5 + 2e-16, 1.0]).tolist(), [0.0, 0.5, 1.0]
+        )
+        c = object.__new__(Contract)
+        c.lever = np.vstack([np.zeros(7), np.eye(7)])
+        c.old = np.zeros(8)
+        c.table = SimpleNamespace(
+            edges=(1e-6, 0.01, 0.03),
+            rows={
+                link: dict(
+                    max_calibrated_speed_mps=0.03,
+                    phases={"decel": [{"r_m": 0.005}, None, {"r_m": 0.02}]},
+                )
+                for link in LINKS[1:]
+            },
+        )
+        with self.assertRaises(UnsupportedSpeed):
+            c.phased_interval(np.zeros(7), np.full(7, 0.025), ("decel",))
+        r = c.phased_interval(np.full(7, 0.02), np.full(7, 0.025), ("decel",))
+        np.testing.assert_allclose(r[1:, 0], 0.02)
+        with self.assertRaises(UnsupportedSpeed):
+            c.phased_interval(np.full(7, 0.02), np.full(7, 0.035), ("decel",))
+
     def test_wait_for_authenticated_fusion_and_keep_later_start_independent(self):
         p = replay.COORDS[TARGET]
         grid = np.zeros(replay.N, np.uint8)
