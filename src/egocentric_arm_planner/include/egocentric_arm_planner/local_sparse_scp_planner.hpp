@@ -1,5 +1,6 @@
-#include "egocentric_arm_planner/viewpoint_goal.hpp"
 #pragma once
+#include "egocentric_arm_planner/viewpoint_goal.hpp"
+#include "egocentric_arm_planner/oracle_step.hpp"
 #include "egocentric_arm_planner/fixed_start_clearance.hpp"
 #include "egocentric_arm_planner/known_ground_hold.hpp"
 
@@ -382,6 +383,8 @@ private:
 
   ros::Subscriber joint_state_sub_;
   bool viewpoint_enabled_=false;
+  OracleStep oracle_step_;
+  ros::Subscriber oracle_step_map_sub_;
   ViewpointGoal viewpoint_;
   uint64_t last_viewpoint_id_=0, plan_viewpoint_id_=0;
   Eigen::Isometry3d viewpoint_pose_=Eigen::Isometry3d::Identity();

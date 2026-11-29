@@ -516,6 +516,22 @@ bool LocalSparseSCPPlanner::initialize(
   const char* view_flag=std::getenv("CARE_VIEWPOINT_GOAL");
   const char* tracking=std::getenv("CARE_TRACKING_SAFETY_MARGIN");
   viewpoint_enabled_=view_flag && std::string(view_flag)=="true";
+  const char* directed=std::getenv("CARE_ORACLE_STEP");
+  if (directed && std::string(directed)=="true") {
+    const char* unified=std::getenv("CARE_UNIFIED_MARGIN");
+    if (!viewpoint_enabled_ || !unified || std::string(unified)!="true") {
+      ROS_ERROR("Oracle step requires viewpoint goals and the unified physical margin");return false;
+    }
+    const char* file=std::getenv("CARE_ORACLE_STEP_FILE"),*sha=std::getenv("CARE_ORACLE_STEP_SHA256");
+    try {oracle_step_.load(file ? file : "",sha ? sha : "");}
+    catch(const std::exception& err) {ROS_ERROR_STREAM("[ORACLE_STEP] invalid source: "<<err.what());return false;}
+    oracle_step_map_sub_=nh_.subscribe<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,16,
+        [this](const sensor_msgs::PointCloud2ConstPtr& cloud) {
+          if (!cloud) return;
+          std::lock_guard<std::mutex> lock(mutex_);oracle_step_.map(*cloud);
+        });
+    ROS_INFO_STREAM("[ORACLE_STEP] configured sha256="<<oracle_step_.sha());
+  }
   if (viewpoint_enabled_) {
     if (!replacement_budget_v3_ || !tracking || std::string(tracking)!="true" ||
         observation_chain_enabled_) { ROS_ERROR("Viewpoint goals require E1 and the C3 ledger"); return false; }
@@ -1686,26 +1702,51 @@ void LocalSparseSCPPlanner::viewpointCallback(const std_msgs::StringConstPtr& ms
     }
     if(action!="offer") return;
     const auto source=data.get<uint64_t>("frontier_stamp_ns"), epoch=data.get<uint64_t>("epoch");
-    if(!id || id<=last_viewpoint_id_ || viewpoint_.id || probe_mode_ ||
-       replacementTerminalLocked() || token!=ViewpointFrontiers::token(epoch,source,id) || epoch!=mode_epoch_ ||
-       !terminal_goal_valid_ || !has_joint_state_) return;
+    if(!id || id<=last_viewpoint_id_ || viewpoint_.id) return;
+    auto reject=[&](const std::string& reason){
+      if (!oracle_step_.enabled()) return;
+      std::ostringstream out;out<<"event=oracle_offer_refused reason="<<reason<<" id="<<id
+        <<" observation_token="<<token<<" mode_epoch="<<mode_epoch_<<" token_epoch="<<epoch
+        <<" frontier_stamp_ns="<<source<<" latest_grid_ns="<<oracle_step_.latestMap()
+        <<" measured_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()<<" ros_ns="<<ros::Time::now().toNSec()
+        <<" oracle_sha="<<oracle_step_.sha();
+      std_msgs::String reply;reply.data=out.str();viewpoint_event_pub_.publish(reply);
+      ROS_INFO_STREAM("[ORACLE_STEP] "<<reply.data);
+    };
+    if(probe_mode_ || replacementTerminalLocked() || token!=ViewpointFrontiers::token(epoch,source,id) ||
+       epoch!=mode_epoch_ || !terminal_goal_valid_ || !has_joint_state_) {reject("context_invalid");return;}
     const auto age=(ros::Time::now()-latest_joint_state_.header.stamp).toSec();
-    if (!(age>=0. && age<=.15)) return;
+    if (!(age>=0. && age<=.15)) {reject("oracle_measured_state");return;}
     Eigen::VectorXd goal(dof_),measured;
     const auto& row=data.get_child("q");
-    if (row.size()!=size_t(dof_) || !extractMeasuredQ(latest_joint_state_,measured)) return;
+    if (row.size()!=size_t(dof_) || !extractMeasuredQ(latest_joint_state_,measured)) {reject("oracle_q_or_measured_state");return;}
     int j=0; for(const auto& item:row) goal[j++]=item.second.get_value<double>();
-    if(!goal.allFinite() || (goal.array()<q_min_.array()).any() || (goal.array()>q_max_.array()).any()) return;
-    const auto& center=data.get_child("center"); if(center.size()!=3) return;
+    if(!goal.allFinite() || (goal.array()<q_min_.array()).any() || (goal.array()>q_max_.array()).any()) {reject("oracle_joint_bounds");return;}
+    const auto& center=data.get_child("center"); if(center.size()!=3) {reject("oracle_cell_mismatch");return;}
     Eigen::Vector3d cell; int axis=0; for(const auto& item:center) cell[axis++]=item.second.get_value<double>();
-    if(!cell.allFinite() || cell.cwiseAbs().maxCoeff()>100. ||
-       !viewpoint_frontiers_.contains(source,ViewpointFrontiers::key(cell))) return;
-    if (!primitive_observation_guard_.framePose(goal,terminal_ee_frame_,&viewpoint_pose_)) return;
+    if(!cell.allFinite() || cell.cwiseAbs().maxCoeff()>100.) {reject("oracle_cell_mismatch");return;}
+    if (oracle_step_.enabled()) {
+      const auto field=data.get_child_optional("cell");
+      if (!field) {reject("oracle_cell_missing");return;}
+      const auto key=OracleStep::array<int,3>(*field);
+      const auto why=oracle_step_.rejection(data.get<std::string>("oracle_sha",""),key,cell,goal,source,
+                                            ros::Time::now().toNSec(),latest_joint_state_,joint_names_);
+      if (!why.empty()) {reject(why);return;}
+    } else if (data.get_optional<std::string>("oracle_sha") ||
+               !viewpoint_frontiers_.contains(source,ViewpointFrontiers::key(cell))) return;
+    if (!primitive_observation_guard_.framePose(goal,terminal_ee_frame_,&viewpoint_pose_)) {reject("oracle_fk");return;}
     const auto lineage=replacementLineageLocked();
-    if (!replacement_budget_.beginViewpoint(lineage,id)) return;
+    if (!replacement_budget_.beginViewpoint(lineage,id)) {reject("viewpoint_budget");return;}
     last_viewpoint_id_=id; viewpoint_.id=id;viewpoint_.epoch=mode_epoch_;viewpoint_.token=token;viewpoint_.q=goal;
     viewpoint_.source_stamp=source;viewpoint_.token_epoch=epoch;
     viewpoint_.waiting_normal=repair_mode_;viewpoint_.startAt(ros::SteadyTime::now().toSec(),(goal-measured).norm());
+    if (oracle_step_.enabled()) {
+      const auto& k=oracle_step_.index();
+      ROS_INFO_STREAM("[ORACLE_STEP] event=accepted id="<<id<<" observation_token="<<token
+         <<" mode_epoch="<<epoch<<" cell="<<k[0]<<','<<k[1]<<','<<k[2]<<" source_grid_ns="<<source
+         <<" latest_grid_ns="<<oracle_step_.latestMap()<<" measured_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()
+         <<" oracle_sha="<<oracle_step_.sha());
+    }
     ROS_INFO_STREAM("[VIEWPOINT_BUDGET] id="<<id<<" lineage="<<lineage<<" remaining="<<replacement_budget_.remaining(lineage));
     if(plan_running_) { ++plan_sequence_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset(); }
     viewpointEventLocked(repair_mode_?"request_normal":"started");
