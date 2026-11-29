@@ -685,6 +685,8 @@ private:
   bool final_failure_recovery_enabled_ = false;
   bool final_failure_observation_overlap_ = false;
   ObservationWaitTask waiting_task_;
+  std::uint64_t observation_wait_plan_ = 0;
+  void finishObservationWaitFailureLocked(const std::string& reason);
   std::tuple<std::uint64_t,std::uint64_t,std::uint64_t,std::string> waiting_task_context_;
   std::set<ReplacementCommitBudget::Points> waiting_task_attempts_;
   bool observationWaitCurrentLocked(const ObservationWaitTask& task) const;

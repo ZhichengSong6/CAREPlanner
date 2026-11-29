@@ -5621,6 +5621,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     waiting_for_cdf_ = false;
     pending_batch_.reset();
     ++plan_sequence_;
+    observation_wait_plan_=overlap ? plan_sequence_ : 0;
     if (overlap) { overlap_plan=plan_sequence_;overlap_ticket=plan_repair_ticket_; }
     if(observation_chain_.phase==LocalObservationChain::Phase::Planning)
       observation_chain_.plan=plan_sequence_;
@@ -6068,6 +6069,15 @@ bool LocalSparseSCPPlanner::startPlan() {
   return true;
 }
 
+void LocalSparseSCPPlanner::finishObservationWaitFailureLocked(const std::string& reason) {
+  plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+  last_plan_finish_time_=ros::Time::now();
+  requestPlanLocked("observation_wait_task_return_to_owner");
+  ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=return_after_failure plan="<<plan_sequence_
+      <<" reason="<<reason<<" goal="<<finalFailureGoalLocked()<<" observation_token="<<latest_observation_token_
+      <<" original_direction_failures="<<repair_no_progress_.failures());
+}
+
 void LocalSparseSCPPlanner::abortPlan(const std::string& reason) {
   SparseSolveResult trace;
   {
@@ -6093,7 +6103,9 @@ void LocalSparseSCPPlanner::abortPlan(const std::string& reason) {
     const bool refresh_only = plan_candidate_replacement_refresh_only_;
     plan_candidate_replacement_refresh_only_ = false;
     if (!refresh_only) ++solve_failure_count_;
-    if (!refresh_only && repair_mode_ && plan_repair_mode_ && plan_mode_epoch_ == mode_epoch_ &&
+    if (observation_wait_plan_ && observation_wait_plan_==plan_sequence_) {
+      finishObservationWaitFailureLocked(reason);
+    } else if (!refresh_only && repair_mode_ && plan_repair_mode_ && plan_mode_epoch_ == mode_epoch_ &&
         repair_no_progress_.targetCurrent(plan_repair_ticket_)) {
       const auto outcome = repair_no_progress_.fail(plan_repair_ticket_);
       trace.repair_failures = repair_no_progress_.failures();
@@ -6491,7 +6503,7 @@ void LocalSparseSCPPlanner::workerLoop() {
         if (repair && repair_mode_ && solve_mode_epoch == mode_epoch_ &&
             repair_no_progress_.targetCurrent(solve_repair_ticket)) {
           const int charged = iteration+1+(free_joint_trial_ran ? 1 : 0);
-          if (!probe && !probe_mode_ && observation_phase &&
+          if (!frontier.observation_wait.raw && !probe && !probe_mode_ && observation_phase &&
               !repair_no_progress_.current(solve_repair_ticket) &&
               solve_observation_token == latest_observation_token_ &&
               (!repair_prefix_binding_enabled_ || prefixSelectionCurrentLocked(solve_prefix_selection)) &&
@@ -6569,7 +6581,12 @@ void LocalSparseSCPPlanner::workerLoop() {
             <<" clearance_q_proxy="<<result.recovery_start_clearance
             <<" failed_directions="<<frontier.failed_directions.size());
       }
-      if (!result.solved) {
+      if (!result.solved && frontier.observation_wait.raw &&
+          result.status!="known_ground_start_clearance_hold" && !result.fixed_start_unknown_blocked) {
+        ++solve_failure_count_;
+        result.repair_feedback="observation_wait_task_return_to_owner";
+        finishObservationWaitFailureLocked(result.status);
+      } else if (!result.solved) {
         if(result.status!="known_ground_start_clearance_hold")++solve_failure_count_;
         // A changed diagnostic center is queried and hard-solved within the
         // original SCP budget. A repeated measured hold cannot restore it.
@@ -9762,9 +9779,9 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
     ROS_ERROR("[LocalSparseSCPPlanner] duplicate/zero candidate identity; not published");
     return;
   }
-  if (plan_repair_mode_ && !plan_probe_mode_) {
+  if (plan_repair_mode_ && !plan_probe_mode_ && !plan_frontier_.observation_wait.raw) {
     const auto context=vbcFailureContextLocked();
-    if (!plan_frontier_.observation_wait.raw && context.token==observation_token)
+    if (context.token==observation_token)
       vbc_failure_direction_memory_.remember(msg.header.stamp.toNSec(),batch.header.stamp.toNSec(),context);
     if (safe_frontier_recovery_enabled_ && plan_repair_observation_phase_ &&
         (plan_frontier_.active || !geometric_restore_points.empty())) {
@@ -9857,10 +9874,14 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   if (plan_viewpoint_id_ && viewpoint_.id==plan_viewpoint_id_)
     ROS_INFO_STREAM("[VIEWPOINT_SEGMENT] id="<<viewpoint_.id<<" plan_seq="<<plan_sequence_
         <<" raw_stamp_ns="<<msg.header.stamp.toNSec()<<" observation_token="<<viewpoint_.token);
-  if (replacement_budget_v3_ && !chain_raw)
+  if (replacement_budget_v3_ && !chain_raw && !plan_frontier_.observation_wait.raw)
     replacement_budget_.published(plan_sequence_,msg.header.stamp.toNSec(),plan_mode_epoch_,plan_observation_token_,
                                  observation_token,latest_observation_token_,replacementLineageLocked());
-  if (replacement_contract_enabled_ || replacement_budget_v3_)
+  if (plan_frontier_.observation_wait.raw)
+    ROS_INFO_STREAM("[OBSERVATION_WAIT_TASK] action=raw_published plan="<<plan_sequence_
+        <<" source_raw="<<plan_frontier_.observation_wait.raw<<" source_audit="<<plan_frontier_.observation_wait.audit
+        <<" observation_token="<<observation_token<<" raw_candidate_stamp_ns="<<msg.header.stamp.toNSec());
+  else if (replacement_contract_enabled_ || replacement_budget_v3_)
     ROS_INFO_STREAM("[REPLACEMENT_DIRECTION_RAW] plan_seq="<<plan_sequence_
         <<" observation_token="<<plan_observation_token_<<" candidate_observation_token="<<observation_token
         <<" mode_epoch="<<plan_mode_epoch_<<" raw_candidate_stamp_ns="<<msg.header.stamp.toNSec());

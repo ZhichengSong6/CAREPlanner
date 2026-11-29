@@ -137,6 +137,14 @@ struct KnownGroundFixture {
     ++e.audit;p.offerObservationWaitTaskLocked(e,fields);
     expect(!p.waiting_task_.raw,"a different audited trajectory authorized overlap");--e.audit;
     p.offerObservationWaitTaskLocked(e,fields);expect(!p.waiting_task_.raw,"unchanged evidence bought another trial");
+    const auto original_failures=p.repair_no_progress_.failures();
+    const auto direction_failures=p.final_vbc_no_progress_.progress.failures();
+    p.abortPlan("cdf_wait_timeout");
+    expect(!p.plan_running_ && !p.waiting_for_cdf_ &&
+           p.repair_no_progress_.failures()==original_failures &&
+           p.final_vbc_no_progress_.progress.failures()==direction_failures &&
+           p.repair_observation_phase_ && p.latest_observation_token_==token,
+           "task-direction failure changed the original R1 failure budget or observation identity");
     p.latest_observation_token_="different_after_dispatch";
     expect(!p.observationWaitCurrentLocked(p.plan_frontier_.observation_wait),"retired token can publish");
     std::cout<<"OBSERVED seq="<<seq<<" enabled=1 owner_plan="<<plan<<" actual_cdf="<<observed_query
