@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Test F-stage margin, measured-body identity and timing denominator contracts."""
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import numpy as np
+
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
+)
+import score_speed_stops as sweep
+from score_round6_online import PARTS, six_metrics
+
+
+class ScoringTests(unittest.TestCase):
+    def test_native_unknown_and_occupied_do_not_share_one_margin(self):
+        signed = SimpleNamespace(primitives=[{"link": "link2"}], lever=np.zeros((1, 7)))
+        path = np.zeros((4, 22))
+        path[:, -1] = [0, 0.1e9, 0.2e9, 0.3e9]
+        typed = {
+            k: (np.array([True]), np.array([True])) for k in ("unknown", "occupied")
+        }
+        seen = []
+
+        def observe(_r, _s, _c, _proof, _possible, margins, outside_hazard):
+            seen.append((margins["link2"], outside_hazard))
+            return dict(lower_extra_m=0.02, upper_extra_m=0.025, witness=None)
+
+        bands = (np.zeros(2), np.ones(2), {"link2": np.array([0.001, 0.002])})
+        interval = patch.object(sweep, "interval_margins", return_value=bands)
+        initial = patch.object(
+            sweep, "margin_at_state", return_value=(0.001, 1, {"link2": 0.008})
+        )
+        with interval, initial:
+            r = sweep.speed_stop_bounds(
+                None, signed, path, typed, {"link2": 0.01}, {}, observe
+            )
+        self.assertEqual(
+            seen, [(0.008, True), (0.01, False), (0.002, True), (0.01, False)]
+        )
+        self.assertEqual(r["native_swept_frames"], 2)
+        self.assertEqual(r["status"], "far")
+
+    def test_native_grid_receipt_sets_one_state_only(self):
+        far = 999999
+        s = np.array([False, False])
+        yes = np.array([True, True])
+        knowledge = (s, None, None, np.array([1, far]), None, np.array([1, far]), 20)
+        typed = sweep.masks_at_stamp(10, knowledge, s, yes, ("unknown", 0))
+        self.assertTrue(typed["unknown"][0][0])
+        self.assertFalse(typed["occupied"][1][0])
+        self.assertFalse(typed["unknown"][1][1])
+
+    def test_quadratic_native_subinterval_count_covers_full_path(self):
+        q = np.zeros((2, 7))
+        q[1, 0] = 0.03
+        v = np.zeros_like(q)
+        v[:, 0] = 0.03
+        knot, c, b, e = sweep.native_segments(q, v, np.array([0.0, 1.0]), np.eye(7))
+        self.assertEqual(knot.tolist(), [0, 0, 0])
+        np.testing.assert_allclose(b, [0, 1 / 3, 2 / 3])
+        np.testing.assert_allclose(e, [1 / 3, 2 / 3, 1])
+
+    def test_incomplete_supplement_does_not_promote_pending_or_change_m2(self):
+        m = {"M" + str(i) + "_x": 0 for i in range(12)}
+        m["M2_near_static_s"] = 3
+        raw = dict(
+            tag="t", stage="base", archive_sha256="a", bag_sha256="b", urdf_sha256="u"
+        )
+        parts = {k: 0 for k in PARTS}
+        parts.update(hold_s=3, tag="t", M2_s=3)
+        self.assertEqual(
+            six_metrics(raw.copy(), dict(tag="t", metrics=m), parts, raw.copy())[
+                "F2_measurement"
+            ]["status"],
+            "pending",
+        )
+        with self.assertRaises(ValueError):
+            six_metrics(raw.copy(), dict(tag="t", metrics=m), dict(parts, hold_s=2))
+        with self.assertRaises(ValueError):
+            six_metrics(
+                raw.copy(),
+                dict(tag="t", metrics=m),
+                parts,
+                dict(raw, archive_sha256="different"),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -46,6 +46,30 @@ def tracker_events(log):
             detail,
         ):
             event[name] = int(value) if name.endswith("_ns") else float(value)
+        for name, value in re.findall(
+            r"\b(decision_ros_ns|decision_mono_ns|joint_stamp_ns|joint_rx_mono_ns|grid_stamp_ns|grid_seq|grid_rx_mono_ns)=(\d+)",
+            detail,
+        ):
+            event[name] = int(value)
+        for name, value in re.findall(r"\b(used_q|used_dq)=([0-9.eE+,-]+)", detail):
+            nums = [float(item) for item in value.split(",")]
+            if len(nums) != 7 or not np.isfinite(nums).all():
+                raise ValueError("Malformed physical state in native stop evidence")
+            event[name] = nums
+        if "decision_ros_ns" in event:
+            if (
+                "decision_stamp_ns" in event
+                and event["decision_stamp_ns"] != event["decision_ros_ns"]
+            ):
+                raise ValueError("Conflicting tracker decision clocks")
+            event["decision_stamp_ns"] = event["decision_ros_ns"]
+        if "joint_stamp_ns" in event and event["joint_stamp_ns"]:
+            if (
+                "measured_stamp_ns" in event
+                and event["measured_stamp_ns"] != event["joint_stamp_ns"]
+            ):
+                raise ValueError("Conflicting latched joint source")
+            event["measured_stamp_ns"] = event["joint_stamp_ns"]
         if reason in ("unknown", "occupied"):
             geometry = GEO.search(detail)
             if geometry:
@@ -311,7 +335,7 @@ def body_unknown(geometry, times, q, knowledge):
     )
 
 
-def stop_bounds(robot, geom, curve, allowed, blocked, margins):
+def stop_bounds(robot, geom, curve, allowed, blocked, margins, outside_hazard=True):
     """Bracket min signed clearance *minus its own link's margin* across the exact brake path.
     allowed: cells certain to be hazardous; blocked: cells that might be hazardous.
     The fixed base is absent in the deployed stop detector. Out-of-map is UNKNOWN."""
@@ -342,9 +366,9 @@ def stop_bounds(robot, geom, curve, allowed, blocked, margins):
         ).reshape(-1, 3)
         interior = np.all((ix >= 0) & (ix < np.asarray(replay.SHAPE)), axis=1)
         cid = np.ravel_multi_index(ix[interior].T, replay.SHAPE)
-        possible = np.ones(len(ix), bool)
+        possible = np.full(len(ix), outside_hazard, bool)
         possible[interior] = blocked[cid]
-        definite = np.ones(len(ix), bool)
+        definite = np.full(len(ix), outside_hazard, bool)
         definite[interior] = allowed[cid]
         if not possible.any():
             continue
@@ -408,7 +432,18 @@ def stop_bounds(robot, geom, curve, allowed, blocked, margins):
     )
 
 
-def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledge):
+def stop_result(
+    event,
+    samples,
+    geometry,
+    signed,
+    accel,
+    rate,
+    margins,
+    knowledge,
+    speed_artifact=None,
+    selected_grid=None,
+):
     r = dict(event)
     t = event.get("decision_stamp_ns", event["stamp_ns"])
     if "decision_stamp_ns" in event:
@@ -432,6 +467,44 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
         if reason in EVIDENCE
         else "other"
     )
+
+    def sweep(path, map_time, sure, maybe, observed=None):
+        exact = (
+            selected_grid
+            if reason in ("unknown", "occupied")
+            and map_time == event.get("grid_stamp_ns")
+            else None
+        )
+        if exact is not None:
+            if (
+                observed
+                and int(exact[observed[1]])
+                != {"unknown": 0, "occupied": 2}[observed[0]]
+            ):
+                raise ValueError(
+                    "Native cited blocked cell and selected tracker grid disagree"
+                )
+            sure = maybe = exact != 1
+        if speed_artifact is None:
+            return stop_bounds(geometry, signed, path, sure, maybe, margins)
+        from score_speed_stops import masks_at_stamp, speed_stop_bounds
+
+        unknown, known = known_bounds(map_time, *knowledge)[:2]
+        typed = (
+            {"unknown": (exact == 0, exact == 0), "occupied": (exact == 2, exact == 2)}
+            if exact is not None
+            else masks_at_stamp(map_time, knowledge, unknown, known, observed)
+        )
+        return speed_stop_bounds(
+            geometry,
+            signed,
+            path,
+            typed,
+            margins,
+            speed_artifact,
+            stop_bounds,
+        )
+
     times = np.array(sorted(samples), np.int64)
     if "measured_stamp_ns" in event and event["reason"] != "measured_state_unavailable":
         candidates = [event["measured_stamp_ns"]]
@@ -477,7 +550,7 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
                     continue
                 _, q, v = samples[s]
                 curve = stop_path(q, v, accel, 0.0, 1 / rate)
-                br = stop_bounds(geometry, signed, curve, sure, maybe, margins)
+                br = sweep(curve, t, sure, maybe)
                 diagnostic.append(
                     dict(measured_stamp_ns=s, elapsed_ns_from_decision=s - t, **br)
                 )
@@ -506,12 +579,14 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
         if event["reason"] in ("occupied", "unknown") and "map_stamp_ns" in event
         else "at physical stop; live tracker rejected its stale/missing grid"
     )
+    observed = None
     if event.get("center_m") and event["reason"] in ("unknown", "occupied"):
         center = np.array(event["center_m"])
         target = int(replay.indices(center[None])[0])
         if np.linalg.norm(center - replay.COORDS[target]) > 1e-6:
             raise ValueError("Native stop cites an off-grid center")
         # This is the actual grid tested at this stop; it may predate current source time.
+        observed = (event["reason"], target)
         sure[target] = True
         maybe[target] = True
     trials = []
@@ -519,7 +594,7 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
         _, q, v = samples[s]
         age = (t - s) * 1e-9
         p = stop_path(q, v, accel, age, 1 / rate)
-        br = stop_bounds(geometry, signed, p, sure, maybe, margins)
+        br = sweep(p, map_time, sure, maybe, observed)
         trials.append(dict(measured_stamp_ns=s, age_s=age, **br))
         if event.get("center_m"):
             columns = [
@@ -548,6 +623,7 @@ def stop_result(event, samples, geometry, signed, accel, rate, margins, knowledg
                 ),
                 certified_native_lower_m=event["native_distance_lower_m"],
                 calibrated_link_margin_m=margins[event["link"]],
+                trigger_link_margin_m=event["native_margin_m"],
             )
     statuses = set(a["status"] for a in trials)
     r.update(
@@ -640,6 +716,37 @@ def safety_replay(workspace, stage, tag, calibration):
             "Native knowledge interval needs a decay/persistent-occupancy epoch model"
         )
     record = read(case / "baseline/runs" / (tag + ".json"))
+    speed_artifact = None
+    speed_sha = None
+    if record["actual_environment"].get("CARE_SPEED_SCHEDULED_MARGIN") == "true":
+        from unknown_distance_tracking import endpoint_transform
+
+        f2 = (
+            workspace
+            / "outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff/612_round6/f2"
+        )
+        frozen_speed = f2 / "tracking_speed_envelope.json"
+        speed_sha = sha(frozen_speed.read_bytes())
+        actual = runtime / "tracking_speed_envelope.json"
+        if not actual.exists():
+            actual = (
+                workspace
+                / ".runtime_tmp"
+                / tag
+                / "baseline/fixed/runtime/tracking_speed_envelope.json"
+            )
+        if (
+            speed_sha != read(f2 / "frozen_receipt.json")["sha256"]
+            or sha(actual.read_bytes()) != speed_sha
+            or deployment.get("tracking_speed_envelope.json") != speed_sha
+        ):
+            raise ValueError("Unverified per-window speed-scheduled stop model")
+        speed_artifact = read(frozen_speed)
+        if (
+            speed_artifact["urdf_sha256"] != robot.sha
+            or speed_artifact["endpoint_urdf_sha256"] != endpoint_transform(robot)[2]
+        ):
+            raise ValueError("Speed-scheduled endpoint or collision geometry mismatch")
     w = record["result"]["benchmark_window"]
     a, b = w["start_ros_ns"], w["end_ros_ns"]
     if (
@@ -726,12 +833,44 @@ def safety_replay(workspace, stage, tag, calibration):
         external = set(map(int, re.findall(r"execution VBC stop token=(\d+)", log)))
         identified = {r["execution_stamp_ns"] for r in stops} | old_stops | external
         missing = sorted(stopping - identified)
+        from monitor_grid_replay import trace_grids
+
+        native_grids = trace_grids(z, [x for x in stops if a <= x["stamp_ns"] <= b])
         result = [
-            stop_result(s, frames, robot, geom, acl, rate, margins, knowledge)
+            stop_result(
+                s,
+                frames,
+                robot,
+                geom,
+                acl,
+                rate,
+                margins,
+                knowledge,
+                speed_artifact,
+                native_grids.get((s.get("grid_stamp_ns"), s.get("grid_seq"))),
+            )
             for s in stops
             if a <= s["stamp_ns"] <= b
         ]
         for s in result:
+            key = (s.get("grid_stamp_ns"), s.get("grid_seq"))
+            s["selected_native_grid_recorded"] = key in native_grids
+            s["signed_geometry_uses_exact_native_grid"] = key in native_grids and s[
+                "reason"
+            ] in ("unknown", "occupied")
+            if (
+                s.get("measured_stamp_ns") in frames
+                and "used_q" in s
+                and "used_dq" in s
+            ):
+                _, cq, cv = frames[s["measured_stamp_ns"]]
+                if not np.allclose(
+                    cq, s["used_q"], rtol=1e-10, atol=1e-11
+                ) or not np.allclose(cv, s["used_dq"], rtol=1e-10, atol=1e-11):
+                    raise ValueError(
+                        "Native decision state differs from identified physical joint frame"
+                    )
+                s["native_joint_vector_verified"] = True
             matches = [n for k, n in stopping_samples if k == s["execution_stamp_ns"]]
             s["first_recorded_stopping_ns"] = min(matches, default=None)
             s["last_recorded_stopping_ns"] = max(matches, default=None)
@@ -826,6 +965,8 @@ def safety_replay(workspace, stage, tag, calibration):
         bag_sha256=c0["bag_sha256"],
         urdf_sha256=robot.sha,
         calibration_sha256=deployment["tracking_envelope.json"],
+        speed_schedule_active=speed_artifact is not None,
+        speed_artifact_sha256=speed_sha,
         native_gate_counts=counts,
         targeted_native_first_known=dict(
             watch_enabled=record["actual_environment"].get("CARE_VIEWPOINT_GOAL")
@@ -835,5 +976,5 @@ def safety_replay(workspace, stage, tag, calibration):
         ),
         out_of_window_monitor_events=[s for s in stops if not a <= s["stamp_ns"] <= b],
         missing_stopping_owners=missing,
-        stop_replay_contract="All 7 moving links, calibrated per-link margin, measured q,dq, deployed per-joint acceleration and tracker rate, continuous conservative signed Euclidean bounds. For evidence-loss stops all physically plausible <=50ms controller header samples are included; a missing header leaves the result unresolved. Far requires positive clearance beyond every link's calibrated margin for all possible UNKNOWN/OCCUPIED centers. Native map receipt times upper-bound first acquisition; physical source/complete adapter and later still-UNKNOWN receipts bound unresolved cells. The tracker full grid is not assumed to have been recorded.",
+        stop_replay_contract="All 7 moving links, per-link margin from the deployed fixed or swept speed model, measured q,dq, deployed per-joint acceleration and tracker rate, continuous conservative signed Euclidean bounds. For evidence-loss stops all physically plausible <=50ms controller header samples are included; a missing header leaves the result unresolved. Far requires positive clearance beyond every link's calibrated margin for all possible UNKNOWN/OCCUPIED centers. Native map receipt times upper-bound first acquisition; physical source/complete adapter and later still-UNKNOWN receipts bound unresolved cells. The tracker full grid is not assumed to have been recorded.",
     )

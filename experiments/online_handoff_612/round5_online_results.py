@@ -100,7 +100,7 @@ def row_score(root, stage, tag, calibration):
     return result
 
 
-def aggregate(root, stage):
+def aggregate(root, stage, groups=("e1", "e1r", "e4")):
     results = [read(p) for p in sorted((stage / "online_windows").glob("*.json"))]
     refs = list(
         csv.DictReader((root / STUDY / "612_round4/new_windows_metrics.csv").open())
@@ -296,7 +296,7 @@ def aggregate(root, stage):
             ],
         )
     paired = []
-    for d in ("e1", "e1r", "e4"):
+    for d in groups:
         path = stage.parent / d / "online_results.csv"
         if not path.exists():
             continue

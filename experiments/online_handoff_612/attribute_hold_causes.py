@@ -597,6 +597,14 @@ def stage_name(tag):
         return "E1"
     if tag.startswith("c615e4"):
         return "E4"
+    for prefix, phase in (
+        ("c616b", "F0_baseline"),
+        ("c616f1", "F1"),
+        ("c616f2", "F2"),
+        ("c616f3", "F3"),
+    ):
+        if tag.startswith(prefix):
+            return phase
     return "other_configuration"
 
 
