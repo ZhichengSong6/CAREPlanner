@@ -390,7 +390,25 @@ def study(root, out, phase=None):
         new = study / "612_round6" / phase
         holds = study / "612_round6/e3"
         prefix = {"base": "b", "f1": "f1", "f2": "f2", "f3": "f3"}[phase]
-        revised = ["c616" + prefix + "empty" + str(i) for i in (1, 2, 3)]
+        revised = []
+        for repetition in (1, 2, 3):
+            candidates = [
+                p.stem
+                for p in (new / "window_scores").glob(
+                    "c616" + prefix + "*empty" + str(repetition) + ".json"
+                )
+                if read(p).get("scene") == "baseline"
+            ]
+            if len(candidates) != 1:
+                raise ValueError(
+                    "Expected one armed empty scene for "
+                    + phase
+                    + " repetition "
+                    + str(repetition)
+                    + ", observed "
+                    + str(candidates)
+                )
+            revised.append(candidates[0])
     ctx = {}
     summary = {}
     for tag in pool + revised:
