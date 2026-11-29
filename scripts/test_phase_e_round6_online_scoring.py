@@ -12,7 +12,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
 import score_speed_stops as sweep
-from score_round6_online import PARTS, six_metrics
+from score_round6_online import PARTS, observed_metric, six_metrics
 
 
 class ScoringTests(unittest.TestCase):
@@ -63,6 +63,14 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(knot.tolist(), [0, 0, 0])
         np.testing.assert_allclose(b, [0, 1 / 3, 2 / 3])
         np.testing.assert_allclose(e, [1 / 3, 2 / 3, 1])
+
+    def test_absent_blocking_reason_has_zero_time_but_timing_without_requests_stays_unknown(
+        self,
+    ):
+        self.assertEqual(
+            observed_metric({}, "M10_block_seconds.0 replacement_pending"), 0
+        )
+        self.assertIsNone(observed_metric({}, "M4_grant_to_first_s.p90"))
 
     def test_incomplete_supplement_does_not_promote_pending_or_change_m2(self):
         m = {"M" + str(i) + "_x": 0 for i in range(12)}

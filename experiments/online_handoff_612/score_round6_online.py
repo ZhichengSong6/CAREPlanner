@@ -10,6 +10,7 @@ from pathlib import Path
 
 from attribute_hold_causes import audit
 from observation_gain import STUDY, read, write
+from replacement_timing import measure, set_grant_metrics
 from round5_online_results import aggregate, quartiles, row_score
 from slow_motion_attribution import write_csv
 
@@ -23,6 +24,14 @@ def metric_scalars(value, prefix=""):
             yield from metric_scalars(item, prefix + ("." if prefix else "") + key)
     elif value is None or isinstance(value, (int, float)):
         yield prefix, value
+
+
+def observed_metric(row, key):
+    if key in row:
+        return row[key]
+    if key.startswith(("M10_block_seconds.", "M5_outcomes.", "M7_ends.")):
+        return 0
+    return None
 
 
 def six_metrics(online, rating, parts, supplement=None):
@@ -173,13 +182,13 @@ def report(root, stage):
                     **{
                         "window_" + key: value
                         for key, value in (
-                            quartiles([r.get(k) for r in rows]) or {}
+                            quartiles([observed_metric(r, k) for r in rows]) or {}
                         ).items()
                     },
                     **{
                         "baseline_" + key: value
                         for key, value in (
-                            quartiles([r.get(k) for r in base]) or {}
+                            quartiles([observed_metric(r, k) for r in base]) or {}
                         ).items()
                     },
                 )
@@ -213,6 +222,10 @@ def main():
         if not (d / "e3/windows" / (tag + ".json")).is_file():
             audit(root, stage, d / "e3", tag)
         rating = read(stage / "window_scores" / (tag + ".json"))
+        if "M4_receiver_to_first_s" not in rating["metrics"]:
+            set_grant_metrics(
+                rating["metrics"], measure(root, root / ".runtime_tmp" / tag, tag, True)
+            )
         parts = read(stage / (tag + "_categories.json"))
         source = d / "f2/new_windows" / (tag + ".json")
         supplement = read(source) if source.is_file() else None
