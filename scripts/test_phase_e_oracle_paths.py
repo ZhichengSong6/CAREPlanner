@@ -14,10 +14,27 @@ sys.path.insert(
 from oracle_path import Certificates, connect, lattice, motion_samples, profile
 from oracle_optical_blockers import category, native
 from oracle_source_clock import ExposureClock
+from oracle_terminal_clearance import sdf_upper
 from audit_mount_envelope import replay
 
 
 class PathTests(unittest.TestCase):
+    def test_terminal_lipschitz_bound_covers_rotated_translated_solids(self):
+        from scipy.spatial.transform import Rotation
+
+        c = np.array([0.06, -0.011, 0.013])
+        half = np.array([0.04, 0.02, 0.035])
+
+        def box_sdf(p):
+            delta = abs(p) - half
+            return np.linalg.norm(delta.clip(0)) + min(0.0, np.max(delta))
+
+        upper = sdf_upper(box_sdf(c), np.linalg.norm(c), 0.02, 0.2)
+        for ang in (-0.2, 0, 0.2):
+            for trans in (np.array([0.02, 0, 0]), np.array([0, -0.02, 0])):
+                rotated = Rotation.from_rotvec([0, 0, ang]).inv().apply(c - trans)
+                self.assertLessEqual(box_sdf(rotated), upper)
+
     def test_l2_spacing_and_signed_synchronized_trapezoid(self):
         a = np.zeros(7)
         b = np.array([0.1, -0.1, 0.09, 0.03, 0, 0, 0.002])

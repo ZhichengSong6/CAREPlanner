@@ -2,6 +2,7 @@
 """Report case014 G4 spatial agreement, revision-bound timing uncertainty, and finite search outcomes."""
 
 import argparse
+import csv
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -136,6 +137,9 @@ def exploration(out):
 
     rows = []
     combined = []
+    classifications = []
+    blocking = []
+    first_steps = []
     fig, axes = plt.subplots(2, 2, figsize=(10, 6.6), constrained_layout=True)
     colors = ["#09726e", "#b65b30", "#564499"]
     lines = [
@@ -152,6 +156,60 @@ def exploration(out):
             r = read(d / "result.json")
             curve = read(d / "growth.json")
             blocked = read(d / "remaining_summary.json")
+            bound = read(d / "terminal_clearance_certificate.json")
+            first = read(d / "q1_step_first_sources.json") if r["q1_star"] else None
+            labels = (
+                "only_inside_minimum_depth",
+                "no_sampled_in_range_field_of_view",
+                "occluded_by_known_occupied_in_all_sampled_in_range_rays",
+                "visible_only_from_sampled_poses_rejected_by_UNKNOWN",
+                "visible_from_rejected_samples_mixed_or_other_reason",
+                "visible_from_certified_sample_path_or_selection_unresolved",
+                "in_view_without_finite_return",
+                "self_occluded",
+                "mixed_optical_evidence_or_no_valid_mapper_segment",
+            )
+            counts = {k: blocked["categories"].get(k, 0) for k in labels}
+            if sum(counts.values()) != blocked["unknown_roi_cells"]:
+                raise ValueError("Optical classification denominator differs")
+            classifications.append(dict(scene=scene, seed=seed, **counts))
+            if first:
+                exposure = first["target_first_known"]
+                first_steps.append(
+                    dict(
+                        scene=scene,
+                        seed=seed,
+                        flat=first["target_flat"],
+                        motion_and_dwell_s=first["first_step_end_time_s"],
+                        end_view_new=first["endpoint_view_gain"],
+                        whole_step_new=first["full_motion_gain"],
+                        whole_step_new_roi=len(first["full_motion_new_roi_cells"]),
+                        first_known_time_s=exposure["time_since_start_s"],
+                        first_known_state=exposure["state"],
+                        q1_star=first["q1_star"],
+                        source=exposure["simultaneous_head_witnesses"],
+                    )
+                )
+            domain = r["goal_rest_witness"] or []
+            with (d / "remaining_corridor_cells.csv").open() as stream:
+                optics_rows = {int(a["flat"]): a for a in csv.DictReader(stream)}
+            for record in bound["universally_blocking_unknown_cells"]:
+                opt = optics_rows.get(record["flat"], {})
+                blocking.append(
+                    dict(
+                        scene=scene,
+                        seed=seed,
+                        **record,
+                        required_r0_m=bound["required_unknown_center_static_margin_m"],
+                        finite_diagnostic_poses=blocked["finite_joint_poses"],
+                        seen_from_unknown_rejected=opt.get(
+                            "seen_from_unknown_rejected"
+                        ),
+                        seen_from_other_rejected=opt.get("seen_from_other_rejected"),
+                        seen_from_certified=opt.get("seen_from_certified"),
+                        optical_category=opt.get("category"),
+                    )
+                )
             if blocked["unknown_roi_cells"] != r["final"]["unknown_corridor"]:
                 raise ValueError("Unattributed corridor cells")
             row = dict(
@@ -168,7 +226,14 @@ def exploration(out):
                 last_position_error_m=r["final_position_error_m"],
                 last_orientation_error_rad=r["final_orientation_error_rad"],
                 unknown_roi=r["final"]["unknown_corridor"],
-                certified_ik_candidates=r["qualifying_distinct_ik"],
+                final_known=r["final"]["known"],
+                task_tolerance_ik_candidates=r["qualifying_distinct_ik"],
+                statically_certified_ik_candidates_among_tested=sum(
+                    a.get("static") is None for a in domain
+                ),
+                final_tested_goal_candidates=len(domain),
+                domain_rejected_edges=r["domain_rejected_edges"],
+                edges_tested=r["edges"],
                 first_target_cell=(r["q1_star"] or {})
                 .get("suggested_cell", {})
                 .get("flat"),
@@ -202,6 +267,7 @@ def exploration(out):
                     stop=r["reason"],
                     goal_final_witness=r["goal_rest_witness"],
                     remaining_corridor=blocked,
+                    terminal_certificate=bound,
                     q1_star=r["q1_star"],
                 )
             )
@@ -219,6 +285,9 @@ def exploration(out):
     fig.savefig(report / "growth_curves.pdf")
     plt.close(fig)
     csv_file(report / "six_runs.csv", rows)
+    csv_file(report / "remaining_cell_counts.csv", classifications)
+    csv_file(report / "universally_blocking_cells.csv", blocking)
+    csv_file(report / "first_steps.csv", first_steps)
     write(report / "six_runs.json", dict(runs=rows, details=combined))
     lines += [
         "",
@@ -226,6 +295,39 @@ def exploration(out):
         "",
         "每份 remaining_corridor_cells.csv 覆盖该试验最终仍未知的全部任务格；对应的逐姿态、连杆、格索引和光学见证在同目录。估时包括以每轴 0.1 rad/s、0.5 rad/s² 对每条边设计的运动以及终点等待各头获得新曝光的时间。传感器按历史物理时间，在该离线模型中立即更新地图。具体块状场景的时间戳、发布排队和真实跟踪误差需由在线实验给出。",
     ]
+    if blocking:
+        common = set.intersection(
+            *(
+                set(
+                    x["flat"]
+                    for x in blocking
+                    if (x["scene"], x["seed"]) == (row["scene"], row["seed"])
+                )
+                for row in rows
+            )
+        )
+        for flat in sorted(common):
+            witness = next(x for x in blocking if x["flat"] == flat)
+            pos = ", ".join(f"{v:.2f}" for v in witness["center_m"])
+            lines.extend(
+                [
+                    "",
+                    (
+                        f"六张终图的格 {flat}（{pos} m）均为 UNKNOWN。腕部实体 {witness['primitive']} 对该格心的有符号距离在标称目标为 "
+                        f"{1000 * witness['nominal_sdf_m']:.3f} mm。允许任意 IK、20 mm 平移及 0.2 rad 转动后，该距离仍至多 "
+                        f"{1000 * witness['sdf_upper_for_any_allowed_task_pose_m']:.3f} mm，要求的静止净距为 "
+                        f"{1000 * witness['required_r0_m']:.3f} mm。任何满足原任务位姿容差的终点，都需要先改变这个格子的证据状态。"
+                    ),
+                ]
+            )
+    lines.extend(
+        [
+            "",
+            f"六次共审核 {sum(x['edges_tested'] for x in rows):,} 条路径边，速度域外拒绝 {sum(x['domain_rejected_edges'] for x in rows)} 次。所用标定文件的 SHA256 为 {rows[0]['g1_sha256']}。独立 44 次全速验收的 2 个域外高速样本仍计入 G1 的 K1 结果。",
+            "",
+            "六个首步的目标、终点新增格、整步新增格与首个写入的时间在 first_steps.csv。每个实验的 q1_step_first_sources.json 同时列出全程每个新增格的首帧关节姿态、头、像素、有限深度和端点坐标。remaining_cell_counts.csv 单列四类指定原因，以及无有限回波、已有可见但未访问的安全姿态和多种光学原因同时存在的格子。",
+        ]
+    )
     (report / "readout.md").write_text("\n".join(lines) + "\n")
 
 
