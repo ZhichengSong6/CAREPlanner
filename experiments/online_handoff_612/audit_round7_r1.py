@@ -105,6 +105,75 @@ def generation_outcomes(trace, win):
     return list(transactions.values())
 
 
+def source_frontiers(archive, trace, win):
+    """Join observed objective selection and obsolescence to the native audit AND bundle sequence."""
+    result = {}
+    for encoded in archive.open("run/candidate_vbc_active_set_bundle.csv"):
+        if not encoded[:1].isdigit():
+            continue
+        r = encoded.decode().rstrip().split(",")
+        received = int(r[0])
+        if received < win["start_ros_ns"] or received > win["end_ros_ns"]:
+            continue
+        prefix = r[1].split("_")
+        if len(prefix) != 5 or prefix[:3] != ["care", "vbc", "v1"]:
+            raise ValueError("Unrecognized VBC bundle identity")
+        source, seq = map(int, prefix[-2:])
+        n = int(float(r[7]))
+        points = r[8 : 8 + 3 * n]
+        if len(points) != 3 * n:
+            raise ValueError("Truncated real VBC bundle")
+        for i in range(0, len(points), 3):
+            cell = tuple(grid_index(list(map(float, points[i : i + 3]))))
+            key = source, seq, cell
+            if key in result:
+                continue
+            result[key] = dict(
+                audit_stamp_ns=source,
+                bundle_seq=seq,
+                cell=cell,
+                receipt_ns=received,
+                dispositions=[],
+                obsolete=[],
+            )
+    for e in trace:
+        f = e["fields"]
+        ident = f.get("vbc_identity") or {}
+        if not isinstance(ident, dict):
+            continue
+        if "trajectory_stamp_ns" not in ident or "bundle_seq" not in ident:
+            continue
+        source, seq = int(ident["trajectory_stamp_ns"]), int(ident["bundle_seq"])
+        if e["stage"] == "near_prefix_partition":
+            for d in f.get("decisions", []):
+                for k in ("focus_points", "deferred_points"):
+                    for point in d.get(k, []):
+                        record = result.get((source, seq, tuple(grid_index(point))))
+                        if record is None:
+                            continue
+                        record["dispositions"].append(
+                            dict(
+                                kind=k,
+                                relative_wall_s=e["monotonic_s"]
+                                - win["start_monotonic_s"],
+                            )
+                        )
+        elif e["stage"] == "pending_work_obsolete":
+            for (r, s, _), record in result.items():
+                if (r, s) == (source, seq):
+                    record["obsolete"].append(
+                        dict(
+                            reason=f.get("reason"),
+                            phase=f.get("phase"),
+                            relative_wall_s=e["monotonic_s"] - win["start_monotonic_s"],
+                            actual_observation_completed=f.get(
+                                "actual_observation_completed"
+                            ),
+                        )
+                    )
+    return list(result.values())
+
+
 def samples(stage, tag):
     source = stage / "window_inputs" / tag
     rec = json.loads((source / "baseline/runs" / (tag + ".json")).read_text())
@@ -147,6 +216,7 @@ def samples(stage, tag):
         raise ValueError(tag + " archived benchmark SHA mismatch")
     native = []
     with ZipFile(archive) as z:
+        sourced = source_frontiers(z, trace, win)
         for n, attrs in {
             "tracker_summary": ["execution_state", "source", "execution_stamp_ns"],
             "local_planner_summary": [
@@ -218,6 +288,7 @@ def samples(stage, tag):
         anchors=anchors,
         actions=actions,
         generations=generation_outcomes(trace, win),
+        source_frontiers=sourced,
     )
 
 
@@ -267,6 +338,24 @@ def pair(old, new):
     for a, b in zip(old["actions"], compare(old["actions"], new["actions"])):
         context = at(a["wall_from_s"], new)
         related = [x for x in new["generations"] if x["cells"] == a["grid_cells"]]
+        footprint = []
+        for cell in a["grid_cells"]:
+            actual = [
+                x for x in new.get("source_frontiers", ()) if x["cell"] == tuple(cell)
+            ]
+            reasons = Counter(v["reason"] for x in actual for v in x["obsolete"])
+            categories = Counter(v["kind"] for x in actual for v in x["dispositions"])
+            footprint.append(
+                dict(
+                    cell=cell,
+                    real_native_bundles=len(actual),
+                    target_or_deferred_receipts=dict(categories),
+                    obsoleted_source_receipts=dict(reasons),
+                    example_audit_bundle_ids=[
+                        [x["audit_stamp_ns"], x["bundle_seq"]] for x in actual[:3]
+                    ],
+                )
+            )
         blockers = [
             {
                 "generation": x["generation"],
@@ -294,6 +383,7 @@ def pair(old, new):
                 match_region=b["same_region"],
                 match_action=b["same_region_head_direction_mask"],
                 exact_match=b["same_full_command"],
+                same_cell_native_frontier_evidence=footprint,
                 same_cell_generation_evidence=blockers,
                 current_context=context,
             )
@@ -385,7 +475,7 @@ def summary(out, table, generations, pairs, liveness):
     result.extend(
         [
             "",
-            "[逐次原始生成和发布去向](generation_dispositions.csv) · [旧指令的墙钟和 ROS 时刻、当前窗可匹配指令、原生门与同格候选](reference_publication_comparison.csv)",
+            "[逐次原始生成和发布去向](generation_dispositions.csv) · [每个原生拒绝格在同一审核和 bundle 上的选择、延后与替代原因](source_frontier_dispositions.csv) · [旧指令的墙钟和 ROS 时刻、当前窗可匹配指令、原生门与同格候选](reference_publication_comparison.csv)",
             "",
             "原始空场六窗的 R1 实际发布数为 13–16。第六轮空场还保留了每个已发布 token 的选头、实际回波、候选、最终核准历史，以及原始六窗的逐条对照。[第六轮详细归因](../../612_round6/f4/new_window_comparison.md)",
         ]
@@ -428,6 +518,7 @@ def main():
     table = []
     emitted = []
     generations = []
+    frontiers = []
     dirs = [
         ("historical_" + n, base / "612_round6" / n) for n in ("base", "f1", "f2", "f3")
     ]
@@ -440,7 +531,9 @@ def main():
             values = json.loads(score.read_text())
             if not values["guards"]["valid_window"]:
                 continue
-            if not (stage/"window_inputs"/tag/"supervisor.cleanup.json").is_file():
+            if not (
+                stage / "window_inputs" / tag / "supervisor.cleanup.json"
+            ).is_file():
                 # A live runner can commit its preliminary score before sealing the raw archive.
                 continue
             case = samples(stage, tag)
@@ -466,6 +559,8 @@ def main():
                     trace_sha256=case["observation_sha256"],
                 )
             )
+            for g in case["source_frontiers"]:
+                frontiers.append(dict(configuration=name, window=tag, **g))
             for g in case["generations"]:
                 generations.append(
                     dict(
@@ -522,6 +617,7 @@ def main():
     csv_rows(out / "r1_by_window.csv", table)
     csv_rows(out / "actual_publications.csv", emitted)
     csv_rows(out / "reference_publication_comparison.csv", pairings)
+    csv_rows(out / "source_frontier_dispositions.csv", frontiers)
     csv_rows(out / "generation_dispositions.csv", generations)
     csv_rows(out / "liveness_by_window.csv", liveness)
     summary(out, table, generations, pairings, liveness)

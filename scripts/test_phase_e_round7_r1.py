@@ -3,12 +3,13 @@
 
 from pathlib import Path
 import sys
+import io
 import unittest
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from audit_round7_r1 import generation_outcomes, pair
+from audit_round7_r1 import generation_outcomes, pair, source_frontiers
 
 
 def action(t, when, q=0.1):
@@ -28,6 +29,42 @@ def action(t, when, q=0.1):
 
 
 class Comparison(unittest.TestCase):
+    def test_obsolete_requires_the_same_real_source_and_bundle(self):
+        class Archive:
+            def open(self, name):
+                return io.BytesIO(
+                    b"10,care_vbc_v1_7_2,0,0,0,2,.2,1,.1,0,.7\n"
+                    b"11,care_vbc_v1_7_3,0,0,0,3,.2,1,.1,0,.7\n"
+                )
+
+        stamp = {"trajectory_stamp_ns": "7", "bundle_seq": 2}
+        obs = [
+            dict(
+                stage="near_prefix_partition",
+                monotonic_s=0.1,
+                fields=dict(
+                    vbc_identity=stamp,
+                    decisions=[dict(deferred_points=[[0.1, 0, 0.7]])],
+                ),
+            ),
+            dict(
+                stage="pending_work_obsolete",
+                monotonic_s=0.2,
+                fields=dict(
+                    vbc_identity=stamp,
+                    reason="accepted_task_prefix",
+                    phase="before_generation",
+                    actual_observation_completed=False,
+                ),
+            ),
+        ]
+        a, b = source_frontiers(
+            Archive(), obs, dict(start_ros_ns=1, end_ros_ns=11, start_monotonic_s=0.0)
+        )
+        self.assertEqual(a["dispositions"][0]["kind"], "deferred_points")
+        self.assertEqual(a["obsolete"][0]["reason"], "accepted_task_prefix")
+        self.assertEqual((b["dispositions"], b["obsolete"]), ([], []))
+
     def test_same_cell_action_is_not_unique_same_command(self):
         ref = dict(tag="older", actions=[action("old", 0.5)])
         cur = dict(
