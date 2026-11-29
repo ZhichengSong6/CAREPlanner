@@ -1,6 +1,8 @@
 """Measure explicit path gaps and verify fixed native motion prefixes and emergency tails on isolated maps."""
 
 import argparse
+import hashlib
+from collections import OrderedDict
 from bisect import bisect_left
 import gzip
 import json
@@ -13,7 +15,12 @@ from h4_scene import Scene, replay
 from i4_joint_gap import static_contract, edge
 from compute_fixed_mount_mask import distance
 from oracle_exploration import STUDY, read
-from certified_speed_profile import NativeReferenceAudit, parameterize, speed_limits
+from certified_speed_profile import (
+    NativeReferenceAudit,
+    parameterize,
+    speed_limits,
+    edge_profile,
+)
 from unified_margin import UnsupportedSpeed, LINKS, JOINTS
 
 
@@ -96,8 +103,13 @@ class ProfileAudit:
         self.c, self.hold = static_contract(scene, model, kind)
         self.table = self.c.table if kind == "g2" else ProjectedMargin(self.c.table)
         self.stamp = int(scene.tick["map_origin_ros_ns"])
+        self.grid_digest = None
+        self.clearance_cache = OrderedDict()
 
     def grid(self, state):
+        identity = hashlib.sha256(state.tobytes()).digest()
+        if self.grid_digest == identity:
+            return
         self.native.set_grid(
             np.ascontiguousarray(state, dtype=np.uint8),
             np.array(replay.SHAPE, np.int32),
@@ -105,13 +117,61 @@ class ProfileAudit:
             replay.RES,
             self.stamp,
         )
+        self.grid_digest = identity
 
-    def certificate(self, verts, state, cap=2.0):
+    def distances(self, qs):
+        q = np.ascontiguousarray(qs, dtype=float)
+        if len(q) > 8192:
+            raise ValueError(
+                "unexpanded_native_adaptive_grid_" + str(len(q)) + "_samples"
+            )
+        key = (self.grid_digest, hashlib.sha256(q.tobytes()).digest())
+        if key not in self.clearance_cache:
+            # Each native FK call stores every material primitive for all input
+            # frames. Split the same exact requested batch to bound its memory.
+            self.clearance_cache[key] = np.vstack(
+                [self.native.distances(q[i : i + 192]) for i in range(0, len(q), 192)]
+            )
+            if len(self.clearance_cache) > 256:
+                self.clearance_cache.popitem(last=False)
+        return self.clearance_cache[key]
+
+    def profile_times(self, verts, state, cap):
+        self.grid(state)
+        total = 0.0
+        try:
+            for a, b in zip(verts, verts[1:]):
+                if np.max(abs(np.asarray(b) - a)) < 1.0e-10:
+                    continue
+                _, _, timing, _ = edge_profile(
+                    np.asarray(a),
+                    np.asarray(b),
+                    self.table,
+                    self.distances,
+                    cap,
+                    0.5,
+                    0.02,
+                    lambda: None,
+                )
+                if timing[-1] > 3600.0:
+                    return None, "no_executable_speed_profile"
+                total += timing[-1]
+        except ValueError as exc:
+            return None, str(exc)
+        return float(total), None
+
+    def certificate(self, verts, state, cap=2.0, max_evaluated_s=420.0):
         self.grid(state)
         try:
-            parts = parameterize(
-                verts, self.table, self.native.distances, joint_limit=cap
-            )
+            if max_evaluated_s is not None:
+                estimated, reason = self.profile_times(
+                    verts, state, min(cap, 0.5 * 0.02 * (50 - 4))
+                )
+                if reason:
+                    return None, reason
+                if estimated > max_evaluated_s:
+                    return None, "unexpanded_action_duration_s=" + str(estimated)
+            parts = parameterize(verts, self.table, self.distances, joint_limit=cap)
             if self.kind == "g2":
                 for p in parts:
                     self.native.check_trajectory(wire(p["points"], self.stamp))
@@ -280,6 +340,43 @@ def run(scene, directory, model, kind):
         for h in dataset["attempts"]
         if "valid_path" in h
     ]
+    if kind == "two_dimensional":
+        # Re-evaluate the independently discovered G2 obstacle detour under the
+        # paired candidate's own geometry and actual causal source map.
+        peer = directory.parents[1] / "g2/native25/dynamic_union.json"
+        if peer.is_file():
+            prev = read(peer)
+            verts = [np.asarray(q) for q in prev["vertices"]]
+            with np.load(directory / "state.npz") as s0:
+                anchor = s0["anchor"]
+            if np.max(abs(verts[0] - anchor)) < 1.0e-7:
+                terminal = au.c.rest(verts[-1], au.hold)
+                u, o = terminal.blocked(state)
+                ids = set(u.tolist())
+                ok = not terminal.issues and not len(o)
+                for a, b in zip(verts, verts[1:]):
+                    req = edge(au.c, au.hold, a, b, 0.002)
+                    g, hard = req.blocked(state)
+                    if req.issues or len(hard):
+                        req = edge(au.c, au.hold, a, b, 0.0008)
+                        g, hard = req.blocked(state)
+                    ids.update(g.tolist())
+                    ok = ok and not req.issues and not len(hard)
+                if ok:
+                    candidates.append(
+                        dict(
+                            ik=prev["ik"],
+                            route="rechecked_other_table_geometry",
+                            vertices=[q.tolist() for q in verts],
+                            terminal=u.tolist(),
+                            approach=sorted(ids),
+                            approach_excluding_terminal=sorted(ids - set(u.tolist())),
+                            union=sorted(ids),
+                            joint_length=sum(
+                                np.linalg.norm(b - a) for a, b in zip(verts, verts[1:])
+                            ),
+                        )
+                    )
     with gzip.open(directory / "path_candidates.jsonl.gz", "rt") as ff:
         candidates.extend(x for x in json.load(ff) if "vertices" in x)
     candidates = sorted([row] + candidates, key=lambda x: len(x["union"]))
@@ -293,18 +390,31 @@ def run(scene, directory, model, kind):
         if key in seen:
             continue
         seen.add(key)
-        possible, why = au.certificate(option["vertices"], permissive)
+        possible, why = au.profile_times(option["vertices"], permissive, 2.0)
         immutable.append(
             dict(
                 ik=option["ik"],
                 route=option["route"],
                 candidate_unknowns=len(option["union"]),
-                feasible_if_all_UNKNOWN_free=possible is not None,
+                time_parameterizable_if_all_UNKNOWN_free=possible is not None,
+                permissive_profile_time_s=possible,
                 reason=why,
             )
         )
         if possible and reachable is None:
             reachable = option
+        if reachable is not None:
+            # Costs are ordered by cardinality. This is a greedy search with
+            # a witnessed feasible upper bound, not an exhaustive optimizer.
+            break
+    print(
+        scene.scene,
+        kind,
+        "permissive paths",
+        len(immutable),
+        reachable is not None,
+        flush=True,
+    )
     if reachable is not None:
         row = reachable
     vertices = row["vertices"]
@@ -322,7 +432,11 @@ def run(scene, directory, model, kind):
         for provenance, needed in candidates:
             hypothesis = state.copy()
             hypothesis[list(needed)] = 1
-            parts, fail = au.certificate(vertices, hypothesis, cap)
+            parts, fail = au.certificate(vertices, hypothesis)
+            used = 2.0
+            if not parts:
+                parts, fail = au.certificate(vertices, hypothesis, cap)
+                used = cap
             attempts.append(
                 dict(
                     cap=cap,
@@ -335,9 +449,18 @@ def run(scene, directory, model, kind):
             )
             if parts:
                 success.append(
-                    (len(needed), sum(p["prefix_s"] for p in parts), needed, cap, parts)
+                    (
+                        len(needed),
+                        sum(p["prefix_s"] for p in parts),
+                        needed,
+                        used,
+                        parts,
+                    )
                 )
                 break
+        print(scene.scene, kind, "tested proposed gap", cap, len(success), flush=True)
+        if success:
+            break
     if success:
         _, t, chosen, cap, parts = min(success, key=lambda x: x[:2])
     else:

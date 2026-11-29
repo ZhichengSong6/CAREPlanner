@@ -61,12 +61,22 @@ def input_map(scene, path, rule):
     profile = read(path.with_name(path.name[: -len(".maps.npz")] + ".json"))
     if not profile["complete_endpoint_view"]:
         raise ValueError("No eight-head endpoint reached on source timeline")
-    if "file" in profile["source_curve"]:
+    if (
+        profile["source_curve"].get("kind")
+        == "conditional_measured_reference_prediction"
+    ):
+        q = np.asarray(profile["source_curve"]["q_end"])
+    elif "file" in profile["source_curve"]:
         service = scene.out.parent.parent / "612_round9/i2"
         real = next(
             (
                 f
-                for base in ("production/profiles", "profiles", "debug/profiles")
+                for base in (
+                    "final/profiles",
+                    "production/profiles",
+                    "profiles",
+                    "debug/profiles",
+                )
                 for f in [service / base / profile["source_curve"]["file"]]
                 if f.is_file() and sha(f) == profile["source_curve"]["sha256"]
             ),
@@ -88,6 +98,7 @@ def input_map(scene, path, rule):
         dict(
             origin="after_20623_endpoint_and_eight_head_fusion",
             source=sha(path),
+            map_file=str(path.resolve()),
             profile=profile["source_curve"],
             source_clock=profile["tag"],
             time=profile["complete_endpoint_view_fused_s"],
