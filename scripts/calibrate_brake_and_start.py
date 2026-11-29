@@ -877,6 +877,11 @@ def main():
         save_json(path, d)
     elif args.action == "collect":
         d = read(path)
+        if d.get("schema") == "care_i5_prospective_plan_hold_v1":
+            if os.environ.get("CARE_I5_PAIRED_ENVELOPE") != "true":
+                raise ValueError("Prospective two-speed physics collection requires CARE_I5_PAIRED_ENVELOPE=true")
+            from freeze_i5_split import verify_prospective_collection
+            verify_prospective_collection(out, args.cohort)
         if d.get("schema") == "care_h2_physical_design_v1" and args.cohort.startswith("independent"):
             freeze = read(out / "freeze.json")
             if (freeze["model_sha256"] != sha(out / "phase_envelope.json") or
