@@ -1,4 +1,6 @@
-"""Read-only transport evidence from the actual command receivers before arm."""
+"""Pre-goal receiver and calibrated Gazebo actuator readiness."""
+from collections import deque
+import os
 import math
 import threading
 import time
@@ -101,6 +103,22 @@ class ActuatorReadiness:
         self.rospy = rospy; self.master_uri = master_uri
         self.lock = threading.Lock(); self.zero_time = -math.inf
         self.previous = None; self.last = {'ready': False, 'reason': 'waiting_receivers'}
+        self.coherent_zero = bool(os.getenv('CARE_CALIBRATION_CONTROLLER') == 'true' and config.get('command_stamped'))
+        self.zero_history = deque(maxlen=32)
+        self.command_count = 0
+        self.last_command = None
+        self.state_sub = None
+        if self.coherent_zero:
+            from std_srvs.srv import Trigger
+            prefix = config['command_topic'].rsplit('/', 1)[0]
+            self.state_topic = prefix + '/state'
+            self.status_type = None
+            self.state_history = deque(maxlen=32)
+            self.state_failure = None
+            self.rearm_attempts = []
+            self.rearm = rospy.ServiceProxy(prefix + '/rearm', Trigger)
+            self.state_sub = rospy.Subscriber(self.state_topic, rospy.AnyMsg, self.state,
+                                              queue_size=10, tcp_nodelay=True)
         self.command_sub = rospy.Subscriber(config['command_topic'],
                                             JointState if config.get('command_stamped', False) else Float64MultiArray,
                                             self.command, queue_size=1, tcp_nodelay=True)
@@ -108,11 +126,98 @@ class ActuatorReadiness:
     def command(self, msg):
         values = msg.velocity if self.config.get('command_stamped', False) else msg.data
         valid = len(values) == 7 and all(math.isfinite(x) and abs(x) <= 1e-6 for x in values)
+        if getattr(self, 'coherent_zero', False):
+            source = msg.header.stamp.to_nsec()
+            wall = time.monotonic()
+            valid = len(values) == 7 and all(math.isfinite(x) and abs(x) <= 1e-12 for x in values)
+            with self.lock:
+                self.command_count += 1
+                self.last_command = (source, wall, max(map(abs, values)) if len(values) == 7 else None)
+                if not valid or not source:
+                    self.zero_history.clear()
+                else:
+                    self.zero_history.append((source, wall))
+            return
         if self.config.get('command_stamped', False):
             age = (self.rospy.Time.now()-msg.header.stamp).to_sec()
             valid = valid and 0 <= age <= .1
         with self.lock:
             self.zero_time = time.monotonic() if valid else -math.inf
+
+    def state(self, raw):
+        from genpy.dynamic import generate_dynamic
+        try:
+            h = raw._connection_header
+            if h['type'] != 'care_velocity_controller/CommandStatus' or h['callerid'] != self.config['controller_node']:
+                raise ValueError('wrong_controller_status_publisher_or_type')
+            if self.status_type is None:
+                self.status_type = generate_dynamic(h['type'], h['message_definition'])[h['type']]
+            if self.status_type._md5sum != h['md5sum']:
+                raise ValueError('controller_status_wire_identity_changed')
+            m = self.status_type().deserialize(raw._buff)
+            def peak(values):
+                if len(values) != 7 or not all(math.isfinite(x) for x in values):
+                    raise ValueError('invalid_controller_joint_vector')
+                return max(map(abs, values))
+            row = dict(topic=self.state_topic, caller=h['callerid'], wire_type=h['type'],
+                       wire_md5=h['md5sum'], stamp_ns=m.header.stamp.to_nsec(), mode=int(m.mode),
+                       clock_fault=bool(m.clock_fault), command_stamp_ns=m.command_stamp.to_nsec(),
+                       command_sequence=int(m.command_sequence), fault_stamp_ns=m.fault_stamp.to_nsec(),
+                       stopped_stamp_ns=m.stopped_stamp.to_nsec(), rearm_successes=int(m.rearm_successes),
+                       rearm_rejections=int(m.rearm_rejections), applied_max_rad_s=peak(m.applied_velocity),
+                       measured_max_rad_s=peak(m.measured_velocity))
+            with self.lock:
+                self.state_history.append((time.monotonic(), row))
+                self.state_failure = None
+        except Exception as error:
+            with self.lock:
+                self.state_history.clear()
+                self.state_failure = str(error)
+
+    def calibrated_status(self, clock, wall):
+        with self.lock:
+            frames = list(self.state_history)
+            zero = [source for source, arrival in self.zero_history
+                    if 0 <= clock-source <= 100000000 and 0 <= wall-arrival <= .2]
+            error = self.state_failure
+        base = dict(ready=False, check_ros_ns=clock, rearm_attempts=self.rearm_attempts.copy())
+        if not frames or error:
+            return dict(base, reason=error or 'awaiting_controller_state')
+        current = next((row for time_seen, row in reversed(frames)
+                        if 0 < row['stamp_ns'] <= clock and clock-row['stamp_ns'] <= 100000000
+                        and 0 <= wall-time_seen <= .2), None)
+        if current is None:
+            return dict(base, reason='waiting_fresh_controller_state', latest=frames[-1][1])
+        base.update(current)
+        base['source_zero_ns'] = max(zero, default=0)
+        latest = frames[-1][1]
+        if (not zero or latest['mode'] != current['mode'] or current['clock_fault'] or latest['clock_fault']
+                or current['measured_max_rad_s'] > 1e-6 or current['applied_max_rad_s'] > 1e-12
+                or latest['measured_max_rad_s'] > 1e-6 or latest['applied_max_rad_s'] > 1e-12):
+            return dict(base, reason='awaiting_fresh_command_and_physical_rest')
+        previous = self.rearm_attempts[-1] if self.rearm_attempts else None
+        if current['mode'] == 1:
+            source = current['command_stamp_ns']
+            if (source in zero and source <= current['stamp_ns'] and
+                    (not previous or current['rearm_successes'] > previous['successes_before'])):
+                return dict(base, ready=True, reason='native_tracking_acknowledged_zero')
+            return dict(base, reason='awaiting_applied_zero_source_acknowledgement')
+        if current['mode'] != 3 or current['stopped_stamp_ns'] <= 0 or max(zero) <= current['stopped_stamp_ns']:
+            return dict(base, reason='awaiting_native_post_stop_zero')
+        if previous and (max(zero) <= previous['post_stop_zero_ns'] or
+                         (previous['queued'] and current['rearm_rejections'] <= previous['rejections_before']
+                          and current['rearm_successes'] <= previous['successes_before'])):
+            return dict(base, reason='awaiting_native_rearm_decision')
+        # Only reachable inside prepare_arm, before the benchmark token/goal. The
+        # controller rechecks its own lease, post-stop zero and measured rest.
+        attempt = dict(status_ns=current['stamp_ns'], post_stop_zero_ns=max(zero),
+                       successes_before=current['rearm_successes'], rejections_before=current['rearm_rejections'])
+        try:
+            attempt['queued'] = bool(self.rearm().success)
+        except Exception as exc:
+            attempt.update(queued=False, error=str(exc))
+        self.rearm_attempts.append(attempt)
+        return dict(base, reason='pre_goal_rearm_requested', rearm_attempts=self.rearm_attempts.copy())
 
     def check(self, deadline):
         c = self.config; caller = self.rospy.get_name()
@@ -132,17 +237,31 @@ class ActuatorReadiness:
             now = time.monotonic()
             with self.lock:
                 zero_fresh = 0 <= now-self.zero_time <= .2
+                detail = {}
+                if getattr(self, 'coherent_zero', False):
+                    # /clock and the stamped receiver stream are on separate connections.
+                    # A future header may become current between its callback and this check.
+                    clock = self.rospy.Time.now().to_nsec()
+                    zero_fresh = any(0 <= clock - stamp <= 100000000 and 0 <= now - wall <= .2
+                                     for stamp, wall in self.zero_history)
+                    detail = dict(stamped_samples=self.command_count, check_ros_ns=clock,
+                                  latest_stamped_command=self.last_command,
+                                  recent_consecutive_zero=len(self.zero_history))
             prior = self.previous; self.previous = (now, counts)
             # An old counter or a restarted receiver cannot acknowledge new traffic.
             advancing = prior is not None and 0 < now-prior[0] <= .5 and all(
                 current[:-1] == old[:-1] and current[-1] > old[-1]
                 for current, old in zip(counts, prior[1]))
+            if getattr(self, 'coherent_zero', False):
+                native = self.calibrated_status(clock, now)
+                detail['controller_application'] = native
+                zero_fresh = zero_fresh and native['ready']
             self.last = dict(ready=bool(advancing and zero_fresh),
                 reason='received_zero_stream' if advancing and zero_fresh else 'waiting_fresh_zero_and_receiver_counts',
                 checked_monotonic_s=now, zero_stream_fresh=zero_fresh,
                 receiver_counts=[dict(receiver=row[0], receiver_uri=row[1], sender=row[2],
                     sender_uri=row[3], topic=row[4], connection_id=row[5], received_messages=row[6]) for row in counts],
-                qualification='Receiver transport receipt of the pre-goal zero stream; not controller application or mechanical response.')
+                qualification='Receiver transport receipt of the pre-goal zero stream; not controller application or mechanical response.', **detail)
         except Exception as exc:
             self.previous = None
             if time.monotonic()>=deadline:
@@ -153,3 +272,5 @@ class ActuatorReadiness:
 
     def close(self):
         self.command_sub.unregister()
+        if getattr(self, 'state_sub', None) is not None:
+            self.state_sub.unregister()
