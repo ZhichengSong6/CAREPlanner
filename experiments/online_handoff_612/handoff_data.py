@@ -112,6 +112,25 @@ def match_raw_headers(publications, headers):
     return [(plan, st) for (_, plan), st in zip(publications, stamps)]
 
 
+def transmitted_publications(publications, headers, native_log):
+    """The planner may finish a candidate, then inhibit the actual ROS publish."""
+    refusals = {}
+    for stamp, plan in re.findall(
+        r"\[MONITOR_REFUSAL\] action=raw_not_resubmitted raw_candidate_stamp_ns=(\d+) plan=(\d+)(?=\s|$)",
+        native_log,
+    ):
+        stamp, plan = int(stamp), int(plan)
+        if stamp in headers:
+            raise ValueError("Refused raw candidate was observed on the real wire")
+        if plan in refusals and refusals[plan] != stamp:
+            raise ValueError("Multiple raw refusals for the same plan")
+        refusals[plan] = stamp
+    for plan in refusals:
+        if sum(i == plan for _, i in publications) > 1:
+            raise ValueError("Ambiguous publication/refusal for one plan")
+    return [(t, i) for t, i in publications if i not in refusals], refusals
+
+
 def finish_request_counters(requests, counted, last_snapshot, window_end):
     """Keep in-window requests with no subsequent counter, without inferring a disposition."""
     if set(requests) != set(range(1, len(requests) + 1)) or counted > len(requests):
@@ -330,6 +349,11 @@ def load(name):
             pubs.append((t, ii))
             pl["native_ms"] = number(d, "total_plan_ms")
     finish_request_counters(req, ordinal, local[-1][0], end)
+    pubs, refusals = transmitted_publications(pubs, raw, log)
+    for ii, stamp in refusals.items():
+        if ii in plans:
+            plans[ii].update(finish=stamp * 1e-9, finish_kind="raw_not_resubmitted",
+                             refused_raw_header_ns=stamp)
     for ii, st in match_raw_headers(pubs, raw):
         plans[ii].update(raw=st, finish=st * 1e-9, finish_kind="raw_header")
     ordered = sorted(plans.values(), key=lambda a: a["start"])

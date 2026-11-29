@@ -43,6 +43,7 @@ ROS_MARKERS = (
     b"smooth look-ahead replan requested execution_stamp_ns=",
     b" started reason=",
     b"[SMOOTH_BUSY]",
+    b"[MONITOR_REFUSAL] action=raw_not_resubmitted ",
     b"[PLAN_BLOCKED]",
     b"[PLAN_START_FAILED]",
     b"[F1_",

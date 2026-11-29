@@ -90,6 +90,8 @@ def dd(d, n):
             return "unknown"
         if pl["cand"]:
             return pl["cand"]["result"]
+        if pl.get("finish_kind") == "raw_not_resubmitted":
+            return "raw_not_resubmitted"
         return (
             "raw_without_admission_record"
             if pl["raw"] is not None

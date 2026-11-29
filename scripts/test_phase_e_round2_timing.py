@@ -23,12 +23,27 @@ from handoff_data import (
     counter_dispositions,
     finish_request_counters,
     match_raw_headers,
+    transmitted_publications,
 )
 from replacement_timing import grant_latencies, native_grant_times, native_processing
 from round2_report import geometry_release, ORIGINAL, stage_decision
 
 
 class RoundTimingTests(unittest.TestCase):
+    def test_explicit_raw_duplicate_refusal_is_not_a_wire_publication(self):
+        actual = {1010000000, 3010000000}
+        p = [(1.01, 1), (2.02, 2), (3.01, 3)]
+        log = "2.015 [MONITOR_REFUSAL] action=raw_not_resubmitted raw_candidate_stamp_ns=2015000000 plan=2 reason=rejected_candidate_duplicate"
+        selected, negative = transmitted_publications(p, actual, log)
+        self.assertEqual(negative, {2: 2015000000})
+        self.assertEqual(
+            match_raw_headers(selected, actual), [(1, 1010000000), (3, 3010000000)]
+        )
+        with self.assertRaises(ValueError):
+            match_raw_headers(transmitted_publications(p, actual, "")[0], actual)
+        with self.assertRaises(ValueError):
+            transmitted_publications(p, actual | {2015000000}, log)
+
     def test_interleaved_stdout_cannot_shorten_tracker_counter(self):
         line="smooth look-ahead replan requested execution_stamp_ns=123 phase_s=0.10 remaining_s=0.20 count="
         self.assertIsNone(REPLAN_REQUEST.search(line+"3[ERROR] ...7"))

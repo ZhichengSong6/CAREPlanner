@@ -59,6 +59,7 @@ def extract(workspace, tag, folder, scratch, frozen_log=None):
                     or "smooth look-ahead replan requested execution_stamp_ns=" in msg
                     or "accepted committed trajectory seq=" in msg
                     or msg.startswith("[SMOOTH_BUSY]")
+                    or msg.startswith("[MONITOR_REFUSAL] action=raw_not_resubmitted ")
                 ):
                     out.write(t + " " + msg + "\n")
                 if msg.startswith(
