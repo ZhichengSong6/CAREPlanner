@@ -26,10 +26,33 @@ from report_round7_online import (
 from score_start_motion import applied_samples, command_owners
 from audit_round7_contacts import classify_boxes, vertical_extent, world_contact_scope
 from verify_round7_delivery import select_windows
+from audit_round7_state_event import curve_box, reconcile
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 class ReportTests(unittest.TestCase):
+    def test_state_replay_encloses_turning_curve_and_keeps_a_missing_native_pass(self):
+        master = np.zeros((2, 22)); master[0, 7], master[1, 7] = 1., -1.
+        master[1, -1] = 1e9
+        lo, hi = curve_box(master, np.zeros((1, 7)))
+        self.assertLessEqual(lo[0], 0.)
+        self.assertGreaterEqual(hi[0], .25)
+        native = dict(tag='test', unsafe_reports=[dict(unified_check='state_evidence', audit_stamp_ns=3, received_ros_ns=4)],
+                      native_reports=2, unified_native_passes=1, floor_violation_upper=1, status='unresolved',
+                      archive_sha256='raw', physical_sha256='poses', expected_g2_table_sha256='frozen')
+        callback = dict(unified_check='state_evidence', received_ros_ns=4, success='1', unified_h_m=.005,
+                        unified_envelope_sha256='frozen')
+        event = dict(same_wire_callbacks=[callback], independently_excludes_h_penetration=True)
+        with TemporaryDirectory() as temporary, patch('audit_round7_state_event.examine', return_value=event):
+            root = Path(temporary)
+            result = reconcile(root/'g2', native, root)
+            self.assertEqual((result['floor_violation_upper'], result['unified_native_passes']), (0, 1))
+            self.assertEqual(result['native_state_evidence_refusals'], 1)
+            self.assertEqual(reconcile(root/'g2', dict(native, expected_g2_table_sha256='different'), root)['status'], 'unresolved')
+            self.assertEqual(native['floor_violation_upper'], 1)
+
     def test_archival_replay_requires_all_independent_startup_receipts(self):
         rows = [dict(stage=stage, scene=scene, repeat=i, tag=stage + scene + str(i))
                 for stage in ('baseline', 'g2') for scene in ('clutter', 'empty') for i in (1, 2, 3)]

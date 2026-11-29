@@ -590,6 +590,7 @@ def g3(folder, tag, signature):
 def compile_window(root, d, dest, chosen, tablefile, speed_model):
     from audit_round7_contacts import contact_audit
     from audit_round7_execution_floor import audit as audit_exec
+    from audit_round7_state_event import reconcile
 
     item, case, receipt = chosen
     tag = item["tag"]
@@ -668,6 +669,7 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
     audit = audit_exec(
         stage, case, tag, ar, win, signature, speed_model, dest, s4["table_sha256"]
     )
+    audit = reconcile(stage, audit, dest)
     contact_scope = contact_audit(root, case, tag, ar, win, receipt, phys, dest)
     l1 = g3(d / "g3", tag, signature)
     n = hard["physical_frames"]
@@ -702,10 +704,15 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
         raw_limit_samples=raw["samples"],
         raw_limit_max_excess_rad=raw["max_excess_rad"],
         execution_reports=audit["native_reports"],
+        native_unified_pass=audit["unified_native_passes"],
+        native_unified_missing_or_nonpass=audit["unified_missing_or_nonpass"],
+        native_state_evidence_refusals=audit["native_state_evidence_refusals"],
+        independent_geometric_receipts=audit["state_event_replays"],
         raw_native_unsafe=guards["execution_audits"]["unsafe"],
         raw_native_total=guards["execution_audits"]["records"],
         execution_h_violations_lower=viol,
         execution_h_violations_upper=vtop,
+        execution_h_violations_upper_before_state_replay=audit["floor_violation_upper_before_state_replay"],
         execution_contract_status=audit["status"],
         contact_evidence=contact_pass,
         contact_scope=contact_scope['configured_obstacle_contact_status'],
@@ -922,8 +929,13 @@ def summarize(root, d, dest, rows, stage_status):
                      moving_contact_frame_upper=v['S3']['world_moving_arm_contact_frames_upper'],
                      joint_limit_samples=v['S3']['raw_limit_samples'], joint_limit_violations=v['S3']['raw_limit_violations'],
                      execution_reports=v['S3']['execution_reports'], execution_contract_status=v['S3']['execution_contract_status'],
+                     raw_native_unsafe=v['S3']['raw_native_unsafe'], raw_native_total=v['S3']['raw_native_total'],
+                     native_unified_pass=v['S3']['native_unified_pass'],
+                     native_state_evidence_refusals=v['S3']['native_state_evidence_refusals'],
+                     independent_geometric_receipts=v['S3']['independent_geometric_receipts'],
                      execution_h_violation_lower=v['S3']['execution_h_violations_lower'],
                      execution_h_violation_upper=v['S3']['execution_h_violations_upper'],
+                     execution_h_upper_before_event_replay=v['S3']['execution_h_violations_upper_before_state_replay'],
                      S3_with_scenario_contacts=v['S3']['status'], S3_with_world_moving_arm_contacts=v['S3']['all_moving_arm_status'],
                      minimum_ground_sample_m=v['S3']['measured_ground_clearance_min_m'],
                      conditional_continuous_ground_lower_m=v['S3']['conditional_ground_clearance_lower_m'],
@@ -1286,6 +1298,16 @@ def markdown(out, result):
         "",
         f"本轮统一裕量表 SHA256 为 `{result['frozen_G1_sha256']}`。G1 原有独立验收 K1 为 `{result['G1_K1_pass']}`。结果用相同表进行测量，独立验收状态随表保存。",
     ]
+    for q in flat:
+        if q['S3_native_state_evidence_refusals']:
+            tag = q['tag']
+            file = (out / result['window_evidence_root'] / 'execution_floor' / (tag + '_state_evidence.json'))
+            if file.is_file():
+                event = read(file)
+                lower = min(x['all_link_signed_and_measured_box_lower_m'] for x in event['verified_grids'].values())
+                text += ['', f"{tag} 的原生统一执行审核直接通过 {q['S3_native_unified_pass']}/{q['S3_execution_reports']}。"
+                         f"状态证据拒绝触发制动，独立回放在两次回调各自的地图上得到整条签发轨迹的保守净距下界 {1000*lower:.3f} mm。"
+                         f"回执保留原生拒绝、STOPPING、实测关节帧及 UTC 时刻。[独立事件记录]({result['window_evidence_root']}/execution_floor/{file.name})"]
     (out / "online_comparison.md").write_text("\n".join(text) + "\n")
 
 
