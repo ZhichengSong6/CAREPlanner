@@ -10,6 +10,7 @@ find_package(catkin REQUIRED COMPONENTS
   message_generation
   roscpp
   std_msgs
+  std_srvs
   sensor_msgs
   geometry_msgs
   trajectory_msgs
@@ -44,6 +45,7 @@ catkin_package(
     message_runtime
     roscpp
     std_msgs
+    std_srvs
     sensor_msgs
     geometry_msgs
     trajectory_msgs

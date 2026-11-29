@@ -12,6 +12,38 @@ PHASES = ("hold", "start", "cruise", "decel", "brake")
 ZERO_REFERENCE_RAD_S = 1e-10
 
 
+def issued_phase_at(snapshot, table_sha, source_ns, decision_ns):
+    """Decode the tracker's closed command history with the same bounds as native signing."""
+    unavailable=(31,0,0,())
+    if not isinstance(snapshot,str):return unavailable
+    try:
+        lines=snapshot.splitlines()
+        version,identity,until,count=lines[0].split()
+        if version!="issued_phase_v1" or identity!=table_sha or len(lines)-1!=int(count) or int(count)>1000:
+            return unavailable
+        if not 0<source_ns<=decision_ns<=int(until) or decision_ns-source_ns>50_000_000:
+            return unavailable
+        seq=[]
+        for line in lines[1:]:
+            fields=line.split();stamp,owner,mask=map(int,fields[:3]);q=tuple(map(float,fields[3:]))
+            if (not 0<stamp<=int(until) or owner<0 or not 0<mask<=31 or len(q)!=7 or
+                    not all(map(math.isfinite,q)) or (seq and stamp<=seq[-1][0])):
+                return unavailable
+            seq.append((stamp,owner,mask,q))
+        preceding=[r for r in seq if r[0]<=source_ns]
+        if not preceding:return unavailable
+        last,owner,mask,q=preceding[-1]
+        if source_ns-last>50_000_000:return unavailable
+        for stamp,signed_owner,next_mask,target in seq:
+            if not last<stamp<=decision_ns:continue
+            if stamp-last>50_000_000 or (mask==next_mask==1 and q!=target):return unavailable
+            last,owner,q=stamp,signed_owner,target
+            mask|=next_mask
+        return (mask,last,owner,q) if decision_ns-last<=50_000_000 else unavailable
+    except (ArithmeticError,IndexError,TypeError,ValueError):
+        return unavailable
+
+
 def classify_reference_phases(times_s, velocities, t_settle, t_start, *, brake_from=None,
                               prior_hold=False):
     """Classify a signed, time-ordered reference. Unfinished acceleration belongs to start."""

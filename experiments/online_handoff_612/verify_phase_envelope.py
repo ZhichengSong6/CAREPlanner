@@ -61,7 +61,7 @@ def verify(binary,model,g1,urdf):
     env["LD_LIBRARY_PATH"]=str(old_run)+":"+env.get("LD_LIBRARY_PATH","")
     proc=subprocess.run([binary,urdf,g1,model],input="\n".join(commands)+"\n",text=True,
                         capture_output=True,check=True,env=env)
-    out=iter([l.split() for l in proc.stdout.splitlines() if l.startswith(("row ","outside","schedule ","span ","terminal ","phase_geometry "))])
+    out=iter([l.split() for l in proc.stdout.splitlines() if l.startswith(("row ","outside","schedule ","span ","terminal ","phase_geometry ","issued_controls "))])
     accepted=0
     for row in known:
         emitted=next(out)
@@ -88,6 +88,7 @@ def verify(binary,model,g1,urdf):
         curve_results.append(dict(signed_spans=len(native),within_all_speed_caps=head[2]=="1"))
     assert curve_results[-1]["within_all_speed_caps"] and not curve_results[-2]["within_all_speed_caps"]
     geometry={}
+    assert next(out)==["issued_controls","2","1","1"]
     for p in PHASES:
         line=next(out)
         assert line[0]=="phase_geometry" and int(line[1])==bits[p]
@@ -101,6 +102,7 @@ def verify(binary,model,g1,urdf):
     return dict(native_lookup_queries=len(known),bitwise_equal_supported=finite,
                 identical_unsupported=len(known)-finite,continuous_path_tests=curve_results,
                 same_grid_phase_geometry=geometry,
+                issued_geometry=dict(local_and_remote_fixed_accepted=2,wrong_target_veto=1,stale_history_unresolved=1),
                 model_sha256=sha(model),native_sha256=sha(binary),K2=True)
 
 

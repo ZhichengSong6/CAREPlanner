@@ -252,6 +252,17 @@ class UnifiedVerification:
             d["phase_envelope_sha256"] = f.get("phase_envelope_sha256")
             if d["phase_envelope_sha256"] != self.phase_sha:
                 return failed("state_evidence", "phase_envelope_hash_mismatch")
+            if check=="pass":
+                mask=stamp(f.get("measured_issued_phase_mask"))
+                source=stamp(f.get("measured_phase_source_ns"))
+                checked=stamp(f.get("measured_phase_checked_ns"))
+                command=stamp(f.get("measured_reference_stamp_ns"))
+                if not (0<mask<=31 and 0<source<=checked<=stamp(now_ns) and checked-source<=50_000_000 and
+                        (mask==31 or (0<command<=checked and checked-command<=50_000_000))):
+                    return failed("state_evidence","unproven_issued_reference_phase")
+                d.update(measured_issued_phase_mask=mask,measured_phase_source_ns=source,
+                         measured_phase_checked_ns=checked,measured_reference_stamp_ns=command,
+                         measured_reference_owner_ns=stamp(f.get("measured_reference_owner_ns")))
         try:
             floor = float(d["unified_h_m"])
         except (ValueError, TypeError):

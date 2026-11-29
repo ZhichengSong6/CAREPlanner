@@ -139,6 +139,8 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   rejection_pub_ = nh_.advertise<std_msgs::String>(
       "/care_planner/execution/trajectory_rejection", 20);
 
+  if(unified_.phased()) issued_phases_service_=nh_.advertiseService(
+      care_confidence_map::issuedPhaseService,&TrajectoryExecutionManager::issuedPhaseSnapshot,this);
   if (unified_.enabled())
     start_refused_pub_=nh_.advertise<std_msgs::String>("/care_planner/execution/start_refused",32);
   replan_request_pub_ = nh_.advertise<std_msgs::Bool>(
@@ -461,20 +463,12 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
     if (!unifiedGrid(cloud,checked)) return "map_geometry_invalid";
     if (!stop_geometry_.computeTrajectory(stop_fk_,{q_measured_},&physical,&error)) return "stop_fk_unavailable";
     try {
-      unsigned phases=allReferencePhases;
-      Eigen::VectorXd lookup_speed=dq_measured_;
-      if(unified_.phased() && phased_reference_issued_ && (has_active_trajectory_ || supervisesTerminalHold())) {
-        const double lo=(latest_joint_state_.header.stamp-active_trajectory_start_time_).toSec();
-        const double hi=(now-active_trajectory_start_time_).toSec();
-        // Preserve both roles if a speed source predates a phase transition.
-        phases=active_reference_phases_.coveringWithFinalHold(lo,hi);
-        if(phases==Hold) {
-          if(dq_measured_.lpNorm<Eigen::Infinity>()>.001)
-            return "phase_hold_outside_physical_stationarity";
-          lookup_speed.setZero();
-        }
-      }
-      if (!unifiedFrame(unified_,physical.front(),lookup_speed,cloud,checked,stop_margins_,false,0.,stop_witness_,phases)) {
+      const auto issued=unified_.phased()?issued_phases_.covering(latest_joint_state_.header.stamp.toNSec(),
+          now.toNSec(),now.toNSec()):IssuedReferencePhase{};
+      std::string subcondition;
+      if (!measuredIssuedFrame(unified_,physical.front(),dq_measured_,cloud,checked,stop_margins_,issued,
+                               stop_geometry_,stop_fk_,stop_witness_,subcondition)) {
+        if(!subcondition.empty()) return subcondition;
         const auto& w=stop_witness_;
         std::ostringstream cause;
         cause<<std::setprecision(17)<<w.blocker<<" link="<<w.link<<" center="<<w.point.transpose()
@@ -486,26 +480,6 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
         if(unified_.phased()) cause<<" phase_envelope_sha256="<<unified_.phaseSha()
                                     <<" reference_phase_mask="<<w.phase_mask;
         return cause.str();
-      }
-      if(unified_.phased() && phases==Hold) {
-        std::vector<VbcPrimitiveFrame> target;
-        if(!stop_geometry_.computeTrajectory(stop_fk_,{last_q_ref_},&target,&error))
-          return "phase_hold_reference_fk_unavailable";
-        const auto& actual=physical.front().primitives;
-        const auto& intended=target.front().primitives;
-        if(actual.size()!=intended.size()) return "phase_hold_material_geometry_mismatch";
-        for(size_t j=0;j<actual.size();++j) {
-          const double material=heldMaterialErrorUpper(actual[j],intended[j]);
-          const double bound=unified_.atPhaseSpeed(actual[j].link_name,0.,Hold).e;
-          if(!std::isfinite(material) || material>bound) {
-            std::ostringstream cause;
-            cause<<std::setprecision(17)<<"phase_hold_tracking_error link="<<actual[j].link_name
-                 <<" actual_upper_m="<<material<<" frozen_e_hold_m="<<bound;
-            return cause.str();
-          }
-        }
-        if(!unifiedFrame(unified_,target.front(),lookup_speed,cloud,checked,stop_margins_,true,0.,stop_witness_,Hold))
-          return "phase_hold_reference_clearance link="+stop_witness_.link;
       }
     } catch (const UnsupportedUnifiedSpeed&) {return "unsupported_speed";}
     const auto end=ros::Time::now();
@@ -997,7 +971,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   if(stopping) {
     const auto zero=makeZeroVelocityCommand();
-    publishVelocityCommand(zero);publishReferenceState(q_measured,zero);
+    publishVelocityCommand(zero);publishReferenceState(q_measured,zero,"brake",execution_stamp_ns);
     publishSummary(false,false,trajectory_seq,execution_stamp_ns,phase_s,remaining_s,0.,
         -1,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN(),source,now);
     return;
@@ -1006,7 +980,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
   if (external_safety_hold) {
     const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
     publishVelocityCommand(dq_zero);
-    publishReferenceState(q_measured, dq_zero);
+    publishReferenceState(q_measured, dq_zero,"brake",execution_stamp_ns);
     publishSummary(
         active, complete, trajectory_seq, execution_stamp_ns,
         phase_s, remaining_s, 0.0,
@@ -1153,7 +1127,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       }
       const auto zero = makeZeroVelocityCommand();
       publishVelocityCommand(zero);
-      publishReferenceState(q_measured, zero);
+      publishReferenceState(q_measured, zero,"brake",execution_stamp_ns);
       maybePublishReplanRequest(std::numeric_limits<double>::infinity());
       publishSummary(
           false, false, trajectory_seq, execution_stamp_ns, phase_s,
@@ -1180,7 +1154,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       }
       const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
       publishVelocityCommand(dq_zero);
-      publishReferenceState(q_measured, dq_zero);
+      publishReferenceState(q_measured, dq_zero,"brake",execution_stamp_ns);
       publishSummary(
           active, complete, trajectory_seq, execution_stamp_ns,
           phase_s, remaining_s, tracking_error,
@@ -1203,7 +1177,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
     }
   }
   publishVelocityCommand(dq_cmd);
-  publishReferenceState(q_ref, dq_ref);
+  publishReferenceState(q_ref,dq_ref,source.c_str(),execution_stamp_ns,phase_s);
   publishSummary(
       active, complete, trajectory_seq, execution_stamp_ns,
       phase_s, remaining_s, tracking_error,
@@ -1503,9 +1477,18 @@ void TrajectoryExecutionManager::publishVelocityCommand(
   velocity_command_pub_.publish(msg);
 }
 
+bool TrajectoryExecutionManager::issuedPhaseSnapshot(std_srvs::Trigger::Request&,std_srvs::Trigger::Response& out) {
+  // Service and output timer share the single tracker command queue. Independent
+  // measurement callbacks cannot publish commands or supersede an issued phase.
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  out.success=unified_.phased();
+  if(out.success) out.message=issued_phases_.snapshot(ros::Time::now().toNSec(),unified_.phaseSha());
+  return true;
+}
+
 void TrajectoryExecutionManager::publishReferenceState(
-    const Eigen::VectorXd& q_ref,
-    const Eigen::VectorXd& dq_ref) {
+    const Eigen::VectorXd& q_ref,const Eigen::VectorXd& dq_ref,const char* source,
+    uint64_t owner,double sampled_phase) {
   sensor_msgs::JointState msg;
   msg.header.stamp = ros::Time::now();
   msg.name = joint_names_;
@@ -1516,6 +1499,23 @@ void TrajectoryExecutionManager::publishReferenceState(
   for (int i = 0; i < dq_ref.size(); ++i)
     msg.velocity[static_cast<std::size_t>(i)] = dq_ref[i];
   reference_state_pub_.publish(msg);
+  if(!unified_.phased()) return;
+  using namespace care_confidence_map;
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  unsigned phases=allReferencePhases;
+  bool fixed=false;
+  const std::string mode(source);
+  if(mode=="brake") phases=Brake;
+  else if(mode=="initial_zero_hold" || (mode=="last_reference_hold" && supervisesTerminalHold())) {
+    phases=Decel|Hold;fixed=true;
+    if(mode=="last_reference_hold") owner=active_execution_stamp_ns_;
+  } else if(owner && owner==active_execution_stamp_ns_ &&
+            (mode=="active_trajectory" || mode=="trajectory_complete_hold")) {
+    phases=active_reference_phases_.coveringWithFinalHold(sampled_phase,sampled_phase);
+    fixed=dq_ref.size()==7 && dq_ref.cwiseAbs().maxCoeff()<=1e-10;
+    if(mode=="trajectory_complete_hold") phases=Decel|Hold;
+  }
+  issued_phases_.record(msg.header.stamp.toNSec(),owner,phases,q_ref,fixed,unified_.settleTime());
 }
 
 void TrajectoryExecutionManager::publishSummary(

@@ -45,6 +45,40 @@ int main(int argc,char**argv) {
   m.velocity_command_pub_=local.advertise<std_msgs::Float64MultiArray>("zero_command",1);
   m.reference_state_pub_=local.advertise<sensor_msgs::JointState>("reference",1);
   m.summary_pub_=local.advertise<std_msgs::String>("summary",1);
+  using namespace care_confidence_map;
+  const Eigen::VectorXd zero=Eigen::VectorXd::Zero(7);
+  auto issue=[&](uint64_t ns,const Eigen::VectorXd& q,const Eigen::VectorXd& v,const char* mode,uint64_t owner,double phase){
+    ros::Time now;now.fromNSec(ns);ros::Time::setNow(now);
+    m.publishVelocityCommand(v);m.publishReferenceState(q,v,mode,owner,phase);
+  };
+  auto confirmed=[&](uint64_t t){
+    std_srvs::Trigger srv;m.issuedPhaseSnapshot(srv.request,srv.response);insist(srv.response.success);
+    const auto a=IssuedReferenceHistory::fromSnapshot(srv.response.message,m.unified_.phaseSha(),t,t);
+    auto b=m.issued_phases_.covering(t,t,ros::Time::now().toNSec());
+    insist(a.phases==b.phases && a.owner==b.owner && a.stamp==b.stamp);
+    std::cout<<"phase_snapshot "<<t<<' '<<a.phases<<' '<<a.stamp<<' '<<a.owner<<"\n"<<srv.response.message<<"phase_snapshot_end\n";
+    return a.phases;
+  };
+  uint64_t now=4000000000ULL;
+  issue(now,zero,zero,"initial_zero_hold",0,0.);
+  insist(confirmed(now)==allReferencePhases);
+  for(int i=1;i<=110;++i) {now+=10000000;issue(now,zero,zero,"initial_zero_hold",0,0.);}
+  insist(confirmed(now)==Hold);
+  auto proposal=boost::make_shared<trajectory_msgs::JointTrajectory>();
+  proposal->joint_names=m.joint_names_;proposal->header.stamp.fromNSec(now);
+  for(unsigned i=0;i<3;++i) {
+    trajectory_msgs::JointTrajectoryPoint p;p.positions.assign(7,i*.01);p.velocities.assign(7,i==1?.1:0.);
+    p.time_from_start=ros::Duration(i*.2);proposal->points.push_back(p);
+  }
+  m.trajectoryCallback(proposal);insist(m.active_execution_stamp_ns_==now);
+  const auto acquired=now;insist(confirmed(now)==Hold);
+  now+=10000000;issue(now,zero,Eigen::VectorXd::Constant(7,.005),"active_trajectory",acquired,.01);
+  insist(confirmed(now)==Start);
+  now+=10000000;issue(now,zero,Eigen::VectorXd::Constant(7,.07),"active_trajectory",acquired,.26);
+  insist(confirmed(now)==Decel);
+  now+=10000000;issue(now,zero,zero,"brake",acquired,0.);insist(confirmed(now)==Brake);
+  now+=10000000;issue(now,zero,zero,"unresolved",0,0.);insist(confirmed(now)==allReferencePhases);
+  std::cout<<"issued_phase_handoff 1 2 8 16 31\n";
   m.has_active_trajectory_=false;m.has_last_reference_=true;
   m.hold_last_reference_when_no_trajectory_=true;m.phased_reference_issued_=true;
   m.active_start_issued_=true;m.active_execution_stamp_ns_=87654321;

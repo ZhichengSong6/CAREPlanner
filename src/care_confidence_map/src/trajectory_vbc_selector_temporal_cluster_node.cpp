@@ -18,6 +18,7 @@
 
 #include <ros/ros.h>
 #include <ros/callback_queue.h>
+#include <std_srvs/Trigger.h>
 
 #include <geometry_msgs/Point.h>
 #include <geometry_msgs/PointStamped.h>
@@ -100,6 +101,8 @@ public:
       ROS_ERROR("Phase or speed envelopes require the full native unified verifier");return false;
     }
     if (care_confidence_map::unifiedMarginEnabled()) {
+      if(care_confidence_map::phaseEnvelopeEnabled())
+        issued_phase_client_=nh_.serviceClient<std_srvs::Trigger>(care_confidence_map::issuedPhaseService,true);
       if (!care_confidence_map::trackingSafetyEnabled()) {
         ROS_ERROR("Unified margin requires the native tracking grid"); return false;
       }
@@ -3162,7 +3165,10 @@ private:
     sensor_msgs::JointStateConstPtr measured;
     { std::lock_guard<std::mutex> lock(mutex_);cloud=unified_grid_;measured=latest_measured_; }
     VbcGrid grid;
+    issued_input_={};
     const auto now=ros::Time::now();
+    issued_source_ns_=measured?measured->header.stamp.toNSec():0;
+    issued_checked_ns_=now.toNSec();
     const auto missing=[this](const char* reason) {
       if (ladder_diagnostics_) native_state_subcondition_=reason;
     };
@@ -3197,7 +3203,19 @@ private:
       if (unified_.phased()) schedule.reset(trajectory,mapping,unified_.settleTime(),unified_.startTime());
       if (!speed_geometry_.computeTrajectory(evaluator_,{qm},&physical,&error)) {missing("measured_fk_failed");return;}
       UnifiedWitness receipt;
-      if (!unifiedFrame(unified_,physical.front(),vm,*cloud,grid,tracking_margins_,false,0.,receipt)) {
+      if(unified_.phased() && issued_phase_client_.exists()) {
+        std_srvs::Trigger history;
+        if(issued_phase_client_.call(history) && history.response.success)
+          issued_input_=IssuedReferenceHistory::fromSnapshot(history.response.message,unified_.phaseSha(),
+                          measured->header.stamp.toNSec(),now.toNSec());
+        const auto after=ros::Time::now();
+        if(after<now || (after-measured->header.stamp).toSec()>.05 ||
+           (after-cloud->header.stamp).toSec()>tracking_grid_max_age_s) {missing("issued_history_inputs_stale");return;}
+      }
+      std::string subcondition;
+      if (!measuredIssuedFrame(unified_,physical.front(),vm,*cloud,grid,tracking_margins_,issued_input_,
+                               speed_geometry_,evaluator_,receipt,subcondition)) {
+        if(!subcondition.empty()) {missing("issued_hold_physical_check");unified_witness_.result="state_evidence";return;}
         missing("measured_frame_check");unified_witness_=receipt;return;
       }
       if (!speed_geometry_.computeContinuousTrajectory(evaluator_,q,indices,times,&frames,&steps,&starts,
@@ -3252,7 +3270,9 @@ private:
     if (unified_.enabled()) {
       const auto& w=unified_witness_;
       if(unified_.phased()) out<<" phase_envelope_sha256="<<unified_.phaseSha()
-                             <<" reference_phase_mask="<<w.phase_mask;
+                             <<" reference_phase_mask="<<w.phase_mask<<" measured_issued_phase_mask="<<issued_input_.phases
+                             <<" measured_reference_owner_ns="<<issued_input_.owner<<" measured_reference_stamp_ns="<<issued_input_.stamp
+                             <<" measured_phase_source_ns="<<issued_source_ns_<<" measured_phase_checked_ns="<<issued_checked_ns_;
       out<<std::setprecision(17)<<" unified_check="<<w.result<<" unified_h_m="<<unified_.hardFloor()
          <<" unified_envelope_sha256="<<unified_.sha()<<" map_stamp_ns="<<unified_grid_stamp_
          <<" blocker="<<w.blocker;
@@ -3272,6 +3292,9 @@ private:
   care_confidence_map::TrackingMargins tracking_margins_;
   care_confidence_map::SpeedTrackingSchedule speed_schedule_;
   care_confidence_map::UnifiedMargin unified_;
+  ros::ServiceClient issued_phase_client_;
+  care_confidence_map::IssuedReferencePhase issued_input_;
+  uint64_t issued_source_ns_=0,issued_checked_ns_=0;
   care_confidence_map::UnifiedWitness unified_witness_;
   const bool ladder_diagnostics_=[] {
     for (auto name:{"CARE_REPLAN_LADDER","CARE_LIVENESS_WATCHDOG"}) {

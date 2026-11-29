@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import socket
@@ -55,7 +56,7 @@ if __name__=="__main__":
     p.add_argument("--phase-model",type=Path)
     a=p.parse_args();root=a.workspace.resolve();work=Path(__file__).resolve().parents[2]
     base=root/STUDY;out=base/"612_round8/h2/native";out.mkdir(exist_ok=True,parents=True)
-    native=root/".runtime_tmp"/("c618_phase_hold_safety_native" if a.phase_model else "c618_h6_safety_native")
+    native=root/".runtime_tmp"/("c618_issued_phase_native" if a.phase_model else "c618_h6_safety_native")
     stem="h2_tracker_fixture_terminal" if a.phase_model else "h2_tracker_fixture"
     binary=out/stem if a.skip_build else build(work,root,native,out,a.phase_model)
     if a.compile_only:sys.exit(0)
@@ -86,9 +87,22 @@ if __name__=="__main__":
                 master.wait(timeout=10)
     if "physical_callback_checks 6 3 12345678" not in data.stdout:
         raise ValueError("Missing real production callback evidence")
-    if a.phase_model and "terminal_hold_missing_map_retired 87654321" not in data.stdout:
-        raise ValueError("Missing real terminal-hold brake takeover")
+    if a.phase_model and ("terminal_hold_missing_map_retired 87654321" not in data.stdout or
+            "issued_phase_handoff 1 2 8 16 31" not in data.stdout):
+        raise ValueError("Missing native issued-phase history or terminal-hold brake takeover")
+    snapshots=[]
+    if a.phase_model:
+        sys.path.insert(0,str(work/"src/egocentric_arm_planner/scripts"))
+        from phase_envelope import issued_phase_at
+        for line,encoded in re.findall(r"^phase_snapshot (.+?)\n(.*?)^phase_snapshot_end$",data.stdout,re.M|re.S):
+            t,mask,stamp,owner=map(int,line.split())
+            actual=issued_phase_at(encoded,sha(a.phase_model),t,t)
+            if actual[:3]!=(mask,stamp,owner):raise ValueError("Different native and Python issued-phase attestation")
+            snapshots.append(dict(source_ns=t,native_mask=mask,python_mask=actual[0],last_actual_issue_ns=stamp,issued_owner_ns=owner))
+        if len(snapshots)!=7:raise ValueError('Missing native cold-start, hold/handoff, start, decel, brake, or unknown trace')
     save_json(out/("tracker_terminal_hold.json" if a.phase_model else "tracker_fault.json"),dict(callback_tests=6,observed_over_cap_samples=3,
         retired_execution=12345678,terminal_owned_brake=87654321 if a.phase_model else None,
+        issued_handoff_phases=["hold","start","decel","brake","unknown"] if a.phase_model else [],
+        closed_issued_reference_snapshots=snapshots,
         production_object_sha256=sha(native/"trajectory_execution_manager.o"),
         log=data.stdout+data.stderr,scope="Supplied JointState messages to the compiled production callback; no physical overspeed was induced"))

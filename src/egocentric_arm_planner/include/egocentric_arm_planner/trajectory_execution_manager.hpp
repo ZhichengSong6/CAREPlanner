@@ -4,6 +4,7 @@
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
 #include <care_confidence_map/unified_margin.hpp>
+#include <care_confidence_map/issued_reference_phase.hpp>
 #include <care_confidence_map/stop_interval_refinement.hpp>
 #include <map>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
@@ -15,6 +16,7 @@
 #include <std_msgs/Bool.h>
 #include <std_msgs/Float64MultiArray.h>
 #include <std_msgs/String.h>
+#include <std_srvs/Trigger.h>
 #include <trajectory_msgs/JointTrajectory.h>
 #include <trajectory_msgs/JointTrajectoryPoint.h>
 
@@ -68,6 +70,9 @@ private:
   std::string stopSweepReason();
   care_confidence_map::UnifiedMargin unified_;
   care_confidence_map::ReferencePhaseSchedule active_reference_phases_;
+  care_confidence_map::IssuedReferenceHistory issued_phases_;
+  ros::ServiceServer issued_phases_service_;
+  bool issuedPhaseSnapshot(std_srvs::Trigger::Request&,std_srvs::Trigger::Response&);
   bool phased_reference_issued_=false;
   bool supervisesTerminalHold() const {
     return unified_.phased() && phased_reference_issued_ && active_execution_stamp_ns_ &&
@@ -169,7 +174,8 @@ private:
   void publishVelocityCommand(const Eigen::VectorXd& dq_cmd);
 
   void publishReferenceState(const Eigen::VectorXd& q_ref,
-                             const Eigen::VectorXd& dq_ref);
+                             const Eigen::VectorXd& dq_ref,const char* source="unresolved",
+                             uint64_t owner=0,double sampled_phase=0.);
 
   void publishSummary(bool trajectory_active,
                       bool trajectory_complete,

@@ -9,7 +9,7 @@ import numpy as np
 W=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(W/"experiments/online_handoff_612"))
 sys.path.insert(0,str(W/"src/egocentric_arm_planner/scripts"))
-from phase_envelope import PHASES,covering_phases,signed_phase_spans
+from phase_envelope import PHASES,covering_phases,signed_phase_spans,issued_phase_at
 from fit_phase_envelope import fit,score
 from h2_phase_measurement import ObservedStopDisplacement,native_stop,signed_reference
 from unified_margin import EDGES,JOINTS,LINKS
@@ -17,6 +17,15 @@ from unified_verification import UnifiedVerification
 
 
 class H2PhaseTests(unittest.TestCase):
+    def test_closed_issued_intervals_never_reuse_cold_or_stale_states(self):
+        row="0 0 0 0 0 0 0"
+        evidence="issued_phase_v1 abc 140000000 2\n100000000 17 1 "+row+"\n110000000 19 2 "+row+"\n"
+        self.assertEqual(issued_phase_at(evidence,"abc",104000000,107000000)[:3],(1,100000000,17))
+        self.assertEqual(issued_phase_at(evidence,"abc",104000000,116000000)[:3],(3,110000000,19))
+        self.assertEqual(issued_phase_at(evidence,"wrong",104000000,107000000)[:3],(31,0,0))
+        self.assertEqual(issued_phase_at(evidence,"abc",90000000,107000000)[:3],(31,0,0))
+        self.assertEqual(issued_phase_at(evidence,"abc",135000000,145000000)[:3],(31,0,0))
+
     def test_signing_requires_the_exact_phase_and_speed_tables(self):
         base="a"*64;frozen="b"*64
         gate=UnifiedVerification(base,phase_sha=frozen)
@@ -30,7 +39,12 @@ class H2PhaseTests(unittest.TestCase):
             output=dict(state)
             self.assertEqual(gate.check(incoming,output,101,102),"state_evidence")
             self.assertEqual(output["failure_kind"],"phase_envelope_hash_mismatch")
-        self.assertEqual(gate.check(dict(native,phase_envelope_sha256=frozen),dict(state),101,102),"pass")
+        receipt=dict(native,phase_envelope_sha256=frozen,measured_issued_phase_mask="1",
+                     measured_phase_source_ns="99",measured_phase_checked_ns="101",measured_reference_stamp_ns="97")
+        self.assertEqual(gate.check(receipt,dict(state),101,102),"pass")
+        bad=dict(receipt,measured_reference_stamp_ns="0")
+        self.assertEqual(gate.check(bad,dict(state),101,102),"state_evidence")
+        self.assertEqual(gate.check(dict(bad,measured_issued_phase_mask="31"),dict(state),101,102),"pass")
 
     def test_prior_native_guard_retains_owner_and_beats_later_research_stop(self):
         record=dict(begin_ros_ns=10,execution_stamp_ns=7,trigger_ros_ns=200,settled_native_ros_ns=206,

@@ -28,6 +28,25 @@ void phaseGeometryChecks(UnifiedMargin& table,const std::string& urdf) {
     std::fill_n(clear.data.begin()+TrackingEvidenceGrid::offset(clear,x,y,0),111,1);
   clear.data[TrackingEvidenceGrid::offset(clear,1,1,1)]=0;
   clear.data[TrackingEvidenceGrid::offset(clear,109,109,109)]=2;
+  Eigen::VectorXd settled=Eigen::VectorXd::Zero(7);
+  std::vector<VbcPrimitiveFrame> actual;
+  if(!model.computeTrajectory(fk,{settled},&actual,&error)) throw std::runtime_error(error);
+  IssuedReferenceHistory issued;
+  uint64_t observed=1000000000ULL;
+  for(int i=0;i<120;++i,observed+=10000000) issued.record(observed,17,Decel|Hold,settled,true,table.settleTime());
+  auto eligible=issued.covering(observed-20000000,observed-10000000,observed-10000000);
+  auto copy=IssuedReferenceHistory::fromSnapshot(issued.snapshot(observed,table.phaseSha()),table.phaseSha(),
+                                                observed-20000000,observed-10000000);
+  std::string condition;UnifiedWitness actual_receipt;
+  auto allowed=[&](const IssuedReferencePhase& p){return measuredIssuedFrame(table,actual.front(),settled,clear,
+                                                    full,occupied,p,model,fk,actual_receipt,condition);};
+  if(eligible.phases!=Hold || copy.phases!=Hold || eligible.owner!=17 || !allowed(eligible) || !allowed(copy))
+    throw std::runtime_error("measured settled source did not clear both native gates");
+  auto wrong=eligible;wrong.q[0]+=.02;
+  if(allowed(wrong) || condition.find("phase_hold_tracking_error")!=0) throw std::runtime_error("wrong fixed reference accepted");
+  auto later=issued.covering(observed+100000000,observed+100000000,observed+100000000);
+  if(later.stamp || later.phases!=allReferencePhases) throw std::runtime_error("stale reference inferred a phase");
+  std::cout<<"issued_controls 2 1 1\n";
   for(unsigned phase:{Hold,Start,Cruise,Decel,Brake}) {
     int eligible=0,veto=0,unsupported=0,mismatch=0;
     for(unsigned n=0;n<250;++n) {

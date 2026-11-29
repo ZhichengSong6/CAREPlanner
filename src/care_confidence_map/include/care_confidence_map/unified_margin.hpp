@@ -3,6 +3,7 @@
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/reference_phase.hpp>
+#include <care_confidence_map/issued_reference_phase.hpp>
 #include <array>
 #include <algorithm>
 
@@ -294,6 +295,44 @@ inline bool unifiedGrid(const sensor_msgs::PointCloud2& cloud,VbcGrid& grid) {
   grid.resolution=meta[3];
   grid.max=grid.min+meta[3]*Eigen::Vector3d(cloud.height-1,cloud.width-1,cloud.fields[4].count-1);
   return grid.min.allFinite() && grid.max.allFinite() && std::abs(grid.resolution-.05)<=1e-12;
+}
+
+// Both the final verifier and tracker consume an actual issued history through
+// the measured source time. An unknown predecessor keeps every phase active.
+inline bool measuredIssuedFrame(const UnifiedMargin& table,const VbcPrimitiveFrame& measured,
+    const Eigen::VectorXd& velocity,const sensor_msgs::PointCloud2& cloud,const VbcGrid& grid,
+    const TrackingMargins& occupied,const IssuedReferencePhase& issued,const VbcPrimitiveModel& model,
+    TrajectoryRiskEvaluator& fk,UnifiedWitness& witness,std::string& reason) {
+  const bool held=table.phased() && issued.phases==Hold;
+  Eigen::VectorXd v=velocity;
+  if(held) {
+    if(issued.q.size()!=7 || v.lpNorm<Eigen::Infinity>()>.001) {
+      reason="phase_hold_outside_physical_stationarity";return false;
+    }
+    v.setZero();
+  }
+  if(!unifiedFrame(table,measured,v,cloud,grid,occupied,false,0.,witness,issued.phases)) return false;
+  if(!held) return true;
+  std::vector<VbcPrimitiveFrame> ref;std::string error;
+  if(!model.computeTrajectory(fk,{issued.q},&ref,&error) ||
+      ref.front().primitives.size()!=measured.primitives.size()) {
+    reason="phase_hold_reference_fk_unavailable";return false;
+  }
+  for(size_t j=0;j<measured.primitives.size();++j) {
+    const auto& physical=measured.primitives[j];
+    const double actual=heldMaterialErrorUpper(physical,ref.front().primitives[j]);
+    const double bound=table.atPhaseSpeed(physical.link_name,0.,Hold).e;
+    if(!std::isfinite(actual) || actual>bound) {
+      std::ostringstream out;
+      out<<std::setprecision(17)<<"phase_hold_tracking_error link="<<physical.link_name
+         <<" actual_upper_m="<<actual<<" frozen_e_hold_m="<<bound;
+      reason=out.str();return false;
+    }
+  }
+  if(!unifiedFrame(table,ref.front(),v,cloud,grid,occupied,true,0.,witness,Hold)) {
+    reason="phase_hold_reference_clearance link="+witness.link;return false;
+  }
+  return true;
 }
 
 } // namespace care_confidence_map
