@@ -38,6 +38,32 @@ class Margins(unittest.TestCase):
         self.assertEqual(list(m["count"]), [2, 0, 0, 0, 1, 0])
         self.assertAlmostEqual(m["upper"][0, 0], 0.011)
 
+    def test_three_mm_fixture_retains_measured_static_margin_and_inflates_moving(self):
+        from report_f2_study import three_mm
+        from f2_speed_calibration import EDGES
+        from f2_speed_margins import SCHEMA
+
+        w = Path(__file__).resolve().parents[1]
+        g = RobotGeometry(
+            w / "src/arm_description/urdf/Arm_with_self_filter_collision.urdf"
+        )
+        links = set(g.geometry_by_link) - set(g.fixed_links)
+        cfg = dict(
+            schema=SCHEMA,
+            urdf_sha256=g.sha,
+            speed_edges_mps=list(EDGES),
+            links={
+                l: dict(margin_m=[0.002, 0.004, 0.005, 0.006, 0.007, 0.009])
+                for l in links
+            },
+        )
+        view = three_mm(g, cfg)
+        self.assertAlmostEqual(
+            view["distances_to_moving_link_solids_m"]["link1"], 0.003
+        )
+        self.assertTrue(view["static"]["accept"])
+        self.assertFalse(view["moving"]["accept"])
+
     def test_crossed_interior_bin_max_is_used(self):
         a = {
             "links": {
