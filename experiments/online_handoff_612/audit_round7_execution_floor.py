@@ -194,7 +194,20 @@ def candidate_cell_bound(geom, levers, master, cells, qobs):
     return float(low)
 
 
-def audit(stage, case, tag, archive, bounds, signature, speed_model, dest):
+def unified_receipt_matches(record, table_sha256):
+    try:
+        h = float(record["unified_h_m"])
+    except (KeyError, ValueError, TypeError):
+        return False
+    return (
+        record.get("success") == "1"
+        and record.get("unified_check") == "pass"
+        and record.get("unified_envelope_sha256") == table_sha256
+        and h == HARD_FLOOR_M
+    )
+
+
+def audit(stage, case, tag, archive, bounds, signature, speed_model, dest, table_sha256):
     target = dest / "execution_floor" / (tag + ".json")
     physical = stage / (tag + "_physical.npz")
     method = sha(Path(__file__))
@@ -205,6 +218,7 @@ def audit(stage, case, tag, archive, bounds, signature, speed_model, dest):
             prev.get("method_sha256") == method
             and prev.get("archive_sha256") == signature
             and prev.get("physical_sha256") == src
+            and prev.get("expected_g2_table_sha256") == table_sha256
         ):
             return prev
     legacy = stage.name == "baseline"
@@ -277,7 +291,7 @@ def audit(stage, case, tag, archive, bounds, signature, speed_model, dest):
                             outcome = "reported_cells_geometrically_above_h"
             counts[outcome] += 1
             if not legacy:
-                if r.get("unified_check") == "pass":
+                if unified_receipt_matches(r, table_sha256):
                     native_available += 1
                 else:
                     native_missing += 1
@@ -311,6 +325,7 @@ def audit(stage, case, tag, archive, bounds, signature, speed_model, dest):
     res = dict(
         archive_sha256=signature,
         method_sha256=method,
+        expected_g2_table_sha256=table_sha256,
         physical_sha256=src,
         tag=tag,
         native_reports=total,

@@ -587,7 +587,9 @@ def compile_window(root, d, dest, chosen, tablefile, speed_model):
     s4 = reserve_table(stage, case, tag, hard, tablefile, dest, phase)
     s5 = stop_result(stops, hard)
     start = starts_result(starts)
-    audit = audit_exec(stage, case, tag, ar, win, signature, speed_model, dest)
+    audit = audit_exec(
+        stage, case, tag, ar, win, signature, speed_model, dest, s4["table_sha256"]
+    )
     l1 = g3(d / "g3", tag, signature)
     n = hard["physical_frames"]
     s2 = dict(

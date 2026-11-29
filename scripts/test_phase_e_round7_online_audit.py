@@ -9,7 +9,11 @@ import numpy as np
 
 W = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(W / "experiments/online_handoff_612"))
-from audit_round7_execution_floor import classify_unsafe, master_enclosure
+from audit_round7_execution_floor import (
+    classify_unsafe,
+    master_enclosure,
+    unified_receipt_matches,
+)
 from report_round7_online import (
     out_of_range,
     parse_tag,
@@ -115,6 +119,20 @@ class ReportTests(unittest.TestCase):
         states, material_half_arc = master_enclosure(a, lever)
         self.assertGreaterEqual(states[:, 0].max(), 0.0499)
         self.assertLessEqual(material_half_arc.max(), 0.0005)
+
+    def test_g2_execution_pass_requires_frozen_h_table_and_native_success(self):
+        digest = "ab" * 32
+        receipt = dict(
+            success="1", unified_check="pass", unified_h_m="0.005",
+            unified_envelope_sha256=digest,
+        )
+        self.assertTrue(unified_receipt_matches(receipt, digest))
+        for changed in (
+            dict(success="0"), dict(unified_envelope_sha256="cd" * 32),
+            dict(unified_h_m="0.004"), dict(unified_h_m="nan"),
+            dict(unified_check="unavailable"),
+        ):
+            self.assertFalse(unified_receipt_matches(dict(receipt, **changed), digest))
 
     def test_stage_outcome_requires_three_windows_and_exiting_prior_range(self):
         self.assertEqual(
