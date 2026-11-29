@@ -3,12 +3,14 @@
 
 import gzip
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 import sys
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
@@ -96,6 +98,23 @@ class RetentionTest(unittest.TestCase):
             original.write_bytes(data)
             with self.assertRaises(ValueError):
                 archive.map_evidence([original], self.root / "invalid.gz")
+
+    def test_missing_execution_map_needs_zero_native_signature_and_all_wire_denominators(self):
+        def check(wires, result):
+            scratch = BytesIO()
+            with ZipFile(scratch, 'w') as z:
+                for topic, data in zip(('committed_trajectory','execution_audit_identity','execution_vbc_summary'), wires):
+                    z.writestr('run/' + topic + '.csv', data)
+            with ZipFile(scratch) as z:
+                return archive.empty_execution_queries(z, result)
+        blank = b'WARNING: no messages received and simulated time is active.\n'
+        result = dict(commits=0, execution_vbc=dict(records=0))
+        proof = check([blank]*3, result)
+        self.assertIsNone(proof['path'])
+        self.assertEqual(len(proof['empty_original_streams_sha256']), 3)
+        self.assertIsNone(check([blank]*2, result))
+        self.assertIsNone(check([blank, blank, b'%time,x\n1,1\n'], result))
+        self.assertIsNone(check([blank]*3, dict(result, commits=1)))
 
     def test_verify_detects_removed_run_and_preserves_pinned_index(self):
         index = self.root / "retention_manifest.json"

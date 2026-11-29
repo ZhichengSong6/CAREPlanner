@@ -494,8 +494,8 @@ def score(
         M8_own_commit_s=own,
         M8_task_prefix_retries=retries,
         M8_repeated_vbc_candidates=reaudited,
-        M9_mean_committed_prefix_ros_s=float(
-            np.mean([r["prefix_ros_s"] for r in committed])
+        M9_mean_committed_prefix_ros_s=(
+            float(np.mean([r["prefix_ros_s"] for r in committed])) if committed else None
         ),
         M9_commits=len(committed),
         M9_commits_per_wall_s=len(committed) / d["dur"],

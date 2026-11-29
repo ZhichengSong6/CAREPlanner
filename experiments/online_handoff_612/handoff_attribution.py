@@ -823,7 +823,7 @@ def dd(d, n):
         "rebase_clamped": sum(bool(r["handoff_rebase_clamped"]) for r in cr),
         "nonzero_rebase_gt_1e-6": sum(r["handoff_rebase_shift_inf"] > 1e-6 for r in cr),
         "rebase_shift_rad": pa(cr, "handoff_rebase_shift_inf"),
-        "max_rebase_shift_rad": max(r["handoff_rebase_shift_inf"] for r in cr),
+        "max_rebase_shift_rad": max((r["handoff_rebase_shift_inf"] for r in cr), default=None),
         "precommit_suffix_shift_nonzero": sum(
             abs(r["precommit_suffix_start_shift_inf"] or 0) > 1e-6 for r in cr
         ),

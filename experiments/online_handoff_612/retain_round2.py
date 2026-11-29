@@ -191,6 +191,23 @@ def map_evidence(candidate_files, dest):
     return dict(raw_sha256=checksum, records=len(stamps))
 
 
+def empty_execution_queries(zipped, result):
+    if result.get('commits') != 0 or result.get('execution_vbc', {}).get('records') != 0:
+        return None
+    proof = {}
+    for topic in ('committed_trajectory', 'execution_audit_identity', 'execution_vbc_summary'):
+        name = 'run/' + topic + '.csv'
+        if name not in zipped.namelist():
+            return None
+        payload = zipped.read(name)
+        if (not payload.startswith((b'%time,', b'WARNING: no messages received'))
+            or any(line[:1].isdigit() for line in payload.splitlines())):
+            return None
+        proof[name] = hashlib.sha256(payload).hexdigest()
+    return dict(records=0, path=None, raw_sha256=None, availability='no_execution_queries',
+                empty_original_streams_sha256=proof)
+
+
 def reuse_core(legacy, new, tag):
     evidence = read(legacy / "evidence_manifest.json")
     if evidence["tag"] != tag:
@@ -281,6 +298,7 @@ def retain(workspace, old, output, tag):
                     raise ValueError(f"Empty required member in {tag}: {member}")
             with zipped.open("run/geometry_observations.bag") as stream:
                 bag_sha = stream_sha(stream)
+            no_exec = empty_execution_queries(zipped, receipt['result'])
         required = [
             case / "native_tracker_events.log",
             case / "deployment.json",
@@ -308,6 +326,9 @@ def retain(workspace, old, output, tag):
                 sorted(output.glob("a3*/individual/*/map_receipts/" + filename))
             )
             relative = Path("receipts") / ("map.jsonl." + node + ".jsonl.gz")
+            if node == NODES[1] and no_exec and not any(p.is_file() for p in candidates):
+                maps[node] = no_exec
+                continue
             maps[node] = dict(
                 path=str(relative), **map_evidence(candidates, case / relative)
             )
@@ -386,6 +407,7 @@ def expose_replay_inputs(output, tag, manifest, verify_only=False):
     equivalents = {
         output / "map_receipts" / (tag + "." + node + ".jsonl.gz"): case / item["path"]
         for node, item in manifest["map_receipts"].items()
+        if item.get('path') is not None
     }
     if not manifest["retained_rosout"]["files"]:
         # The original clutter run retained normalized native events before its full rotations

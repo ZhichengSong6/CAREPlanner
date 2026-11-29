@@ -388,16 +388,25 @@ def receipt_scope(case, record, geometry, t, q, start, end):
             + node
             + ".jsonl"
         )
-        path = next(
-            p
+        path = next((p
             for p in (
                 local,
                 Path(str(local) + ".gz"),
                 original,
                 Path(str(original) + ".gz"),
             )
-            if p.is_file()
-        )
+            if p.is_file()), None)
+        if path is None:
+            manifest = case / 'round2_evidence.json'
+            source = (json.loads(manifest.read_bytes()).get('map_receipts', {}).get(node, {})
+                      if manifest.is_file() else {})
+            if source.get('availability') != 'no_execution_queries' or source.get('records') != 0:
+                raise FileNotFoundError('Missing original map queries for ' + node)
+            result[node] = dict(in_window_replies=0, at_measured_header_stamp=0,
+                                queries_including_unknown=0, simultaneous_unknown_witnesses=0,
+                                explicit_upper_bound_m_at_witnesses=quantiles([]),
+                                max_queried_points_in_one_reply=0, availability='no_execution_queries')
+            continue
         opened = gzip.open if path.suffix == ".gz" else open
         count = unknown_count = exact = 0
         point_counts = []
