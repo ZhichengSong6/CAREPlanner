@@ -21,10 +21,10 @@ from slow_motion_attribution import write_csv
 
 W = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(W / "src/egocentric_arm_planner/scripts"))
-from unified_margin import UnifiedMargin, JOINTS
+from unified_margin import JOINTS, UnifiedMargin, UnsupportedSpeed
 
 
-PATTERN = re.compile(r"c617(b[a-z]*|g2?[a-z]*)(clutter|empty)([123])([a-z]*)$")
+PATTERN = re.compile(r"c617(b[a-z]*|g2?[a-z]*)(clutter|empty)([123])(?:[a-z]*|retry[1-9][0-9]*)$")
 PARTS = ("hold_s", "executing_slow_s", "executing_tracking_lag_s", "missing_evidence_s")
 CLEAN_REPEATS = {("baseline", "clutter", 1), ("baseline", "empty", 1), ("g2", "clutter", 1)}
 
@@ -334,12 +334,39 @@ def reserve_table(folder, case, tag, hard, envelope, dest, phase):
     if (
         saved.get("measured_evidence_sha256") == sig
         and saved.get("table_sha256") == m.sha256
+        and 'maximum_witness' in saved
     ):
         return saved
     with np.load(p) as a:
         n = len(a["t_ns"])
         links = a["links"].tolist()
         v = reserve_entries(a["distances_m"], a["dq"], links, m)
+        witness = None
+        largest = v['maximum_reserved_penetration_m']
+        if largest > 0:
+            d, dq = a['distances_m'], a['dq']
+            physical = np.flatnonzero(d.min(axis=1) >= HARD_FLOOR_M)
+            for j, link in enumerate(links):
+                if v['by_link'][link]['max_depth_m'] < largest - 1e-12:
+                    continue
+                for i in physical:
+                    try:
+                        entry = m.at(link, dq[i])
+                    except UnsupportedSpeed:
+                        continue
+                    if abs(entry.r_m - d[i, j] - largest) <= 1e-12:
+                        speed = sum(k * abs(x) for k, x in zip(m.rows[link][0], dq[i]))
+                        witness = dict(link=link, measured_header_ns=int(a['t_ns'][i]),
+                                       grid_header_ns=int(a['map_stamp_ns'][i]), grid_seq=int(a['map_seq'][i]),
+                                       cell=a['nearest_cells'][i, j].tolist(), speed_bound_mps=float(speed),
+                                       velocity_bin_upper_mps=next(edge for edge in m.edges if speed <= edge),
+                                       actual_clearance_m=float(d[i, j]), e_m=entry.e_m, s_m=entry.s_m,
+                                       r_m=entry.r_m, reserve_depth_m=largest)
+                        break
+                if witness:
+                    break
+            if not witness:
+                raise ValueError('No physical witness for maximum reserve entry: ' + tag)
     if hard["physical_frames"] != n:
         raise ValueError("S4 frame mismatch")
     native = hard.get("measured_reserve_entry")
@@ -349,6 +376,7 @@ def reserve_table(folder, case, tag, hard, envelope, dest, phase):
         )
     v.update(
         measured_evidence_sha256=sig,
+        maximum_witness=witness,
         physical_frames=n,
         scope="retrospective actual G2 table on baseline measurements"
         if phase == "baseline"
@@ -401,6 +429,9 @@ def starts_result(start):
     s = start["signed_moving_zero_ros_s"]
     return dict(
         signed=signed,
+        actuator_clock=start.get('actuator_clock'),
+        recorder_time_signed_moving_zero_ros_s=start.get('recorder_time_signed_moving_zero_ros_s'),
+        recorder_time_missing_ros_s=start.get('recorder_time_missing_ros_s'),
         accepted=start["tracker_accepted_in_window"],
         signed_without_acceptance=miss,
         accepted_moving_opportunities=len(moves),
@@ -818,6 +849,30 @@ def summarize(root, d, dest, rows, stage_status):
     flat = [flatten(x) for x in rows]
     idfields = ["stage", "scene", "repeat", "tag", "archive_sha256"]
     table(dest / "windows.csv", flat, idfields)
+    schedule = d / 'startup/paired_schedule.jsonl'
+    launches = {}
+    if schedule.is_file():
+        with schedule.open() as f:
+            for line in f:
+                record = json.loads(line)
+                launches[record['tag']] = record
+    load_rows = []
+    for row in rows:
+        tag = row['tag']
+        record = launches.get(tag, {})
+        source = record.get('background_before_launch') or {}
+        dated = next(r for r in stage_status if r['tag'] == tag)
+        load_rows.append(dict(
+            tag=tag, stage=row['stage'], scene=row['scene'], repeat=row['repeat'],
+            native_start_utc=dated['started_utc'], measured_before_launch=bool(source),
+            cpu_count=source.get('cpu_count'), live_process_groups=source.get('live_process_groups'),
+            load_1_5_15min=source.get('load_average_1_5_15'),
+            provenance='scheduler pre-launch process and load sample' if source
+            else 'Earlier trial preceded G1 process cleanup; no pre-launch load average was recorded'
+            if tag in ('c617btclutter1', 'c617btempty1', 'c617g2clutter1')
+            else 'No source pre-launch background sample recorded',
+        ))
+    table(dest / 'load_context.csv', load_rows, idfields[:4])
     decisions = []
     guard_counts = []
     aggregate = []
@@ -1048,6 +1103,7 @@ def markdown(out, result):
         "",
         ("本组以相同种子重测了清场前的三个窗口。每个有效窗都在清理 G1 遗留 Gazebo 后启动，本轮 M1 和 M2 的主判断使用这组。[原预定组](../online_comparison.md)" if result['cohort'] == 'clean_host' else
          "原预定组保留清场前两次基线和一次 G2 的实测。主机负载对交接和近静止的影响另以同种子的统一负载组对照。[统一负载主比较](clean_host/online_comparison.md)"),
+        "清场后的调度器记录了每次启动前存活的 Gazebo/ROS 进程组和主机 1、5、15 分钟负载。[逐窗主机负载](load_context.csv)",
         "",
         "|配置与场景|实测窗数|60 s 达成|刹车前接上|近静止（墙钟 s）|末端位置误差（cm）|绝对 5 mm 最小净距（mm）|",
         "|---|---:|---:|---:|---:|---:|---:|",

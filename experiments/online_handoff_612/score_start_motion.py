@@ -17,6 +17,27 @@ REFUSAL = re.compile(r"\[EXECUTION_START_REFUSED\]\s+([^\r\n]+)")
 COMMAND_EPS = 1e-6
 
 
+def applied_samples(records, clock, value_prefix):
+    samples = {}
+    for item in records:
+        t = int(item[clock])
+        values = tuple(float(item[value_prefix + str(j)]) for j in range(7))
+        if not all(np.isfinite(values)):
+            raise ValueError("Invalid actuator command sample")
+        if clock == 'field.header.stamp' and t in samples and samples[t] != values:
+            raise ValueError("Conflicting Gazebo applied commands for one native timestamp")
+        # A recorder can receive two messages at one ROS timestamp. Retain
+        # their combined nonzero witness without inventing an order.
+        if t in samples and clock != 'field.header.stamp':
+            samples[t] = tuple(max(abs(a), abs(b)) for a, b in zip(samples[t], values))
+        else:
+            samples[t] = values
+    times = sorted(samples)
+    if not times:
+        raise ValueError("Missing physical actuator command stream")
+    return np.asarray(times), np.asarray([max(map(abs, samples[t])) for t in times])
+
+
 def command_owners(signed, accepted, commands, lo, hi):
     """Each owner has disjoint time up to replacement or its signed endpoint."""
     t, v = commands
@@ -50,6 +71,7 @@ def score(root, tag, out):
     case, archive, observation = archive_case(root, tag)
     r = read(case / "baseline/runs" / (tag + ".json"))
     win = r["result"]["benchmark_window"]
+    lo, hi = win["start_ros_ns"], win["end_ros_ns"]
     if not win["valid"] or sha(archive) != r["result"]["archive_sha256"]:
         raise ValueError("Unqualified input")
     stop_logs, native_owners, refusal_logs = [], {}, []
@@ -71,15 +93,19 @@ def score(root, tag, out):
         accepted = {int(owner):round(float(t)*1e9) for t, owner in ACCEPT.findall(log)}
         accepted.update(native_owners)
         signed = trajectories(z, "committed_trajectory")
-        command = []
-        for item in rows(z, "actuator_command"):
-            command.append((int(item["%time"]), max(abs(float(item["field.data"+str(j)])) for j in range(7))))
-        if not command:
-            raise ValueError("Missing actuator command stream")
-        command.sort()
-    t, v = zip(*command)
-    lo, hi = win["start_ros_ns"], win["end_ros_ns"]
-    records = command_owners(signed, accepted, (np.asarray(t), np.asarray(v)), lo, hi)
+        recorded = applied_samples(rows(z, 'actuator_command'), '%time', 'field.data')
+        native = r.get('actual_environment', {}).get('CARE_CALIBRATION_CONTROLLER') == 'true'
+        commands = (applied_samples(rows(z, 'actuator_watchdog_state'), 'field.header.stamp',
+                                    'field.applied_velocity') if native else recorded)
+    records = command_owners(signed, accepted, commands, lo, hi)
+    original = command_owners(signed, accepted, recorded, lo, hi) if native else records
+    if native:
+        for owner, old in zip(records, original):
+            if owner['execution_stamp_ns'] != old['execution_stamp_ns']:
+                raise ValueError('Physical and recorder command owners differ')
+            owner['recorder_time_all_commands_zero'] = old['all_commands_zero']
+            owner['recorder_time_sample_count'] = old['sample_count']
+            owner['recorder_time_max_sample_gap_ms'] = old['max_sample_gap_ms']
     decisions = {}
     for msg in REFUSAL.findall(log + "\n" + "".join(refusal_logs)):
         fields = dict(word.split("=", 1) for word in msg.split() if "=" in word)
@@ -93,7 +119,7 @@ def score(root, tag, out):
         if (e.get("native_stop_t_s") == 0 and len(e.get("used_dq", [])) == 7
                 and max(map(abs, e["used_dq"])) <= COMMAND_EPS and lo <= e["stamp_ns"] <= hi):
             blocked_at[e["execution_stamp_ns"]] = e.get("decision_ros_ns", e["stamp_ns"])
-    t, v = np.asarray(t), np.asarray(v)
+    t, v = commands
     groups, current = [], []
     for row in records:
         stamp = blocked_at.get(row["execution_stamp_ns"])
@@ -112,8 +138,14 @@ def score(root, tag, out):
     missing = sorted(stamp for stamp in signed if lo <= stamp < hi and stamp not in accepted)
     measure = dict(
         tag=tag, archive_sha256=r["result"]["archive_sha256"], command_threshold_rad_s=COMMAND_EPS,
-        source="Real Gazebo controller applied command when stamped watchdog is enabled; otherwise "
-               "the active limiter output delivered to the group controller. Recorder sample time is ROS.",
+        source=("Native Gazebo CommandStatus.header.stamp / applied_velocity from the calibrated "
+                "controller. Per-owner counts from the applied-command recorder clock are retained."
+                if native else "Active command stream at the ROS recorder timestamp."),
+        actuator_clock='physical_command_status_header' if native else 'recorder_ros_time',
+        recorder_time_signed_moving_zero_ros_s=sum(row['span_ros_s'] for row in original
+            if row['motion_reference'] and row['all_commands_zero'] is True),
+        recorder_time_missing_ros_s=sum(row['span_ros_s'] for row in original
+            if row['all_commands_zero'] is None),
         signed_in_window=sum(lo <= stamp < hi for stamp in signed),
         tracker_accepted_in_window=sum(lo <= at < hi for at in accepted.values()),
         signed_without_acceptance=missing, explicit_start_refusals=in_window,

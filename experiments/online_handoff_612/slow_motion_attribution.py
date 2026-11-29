@@ -46,6 +46,8 @@ def archive_case(root, tag):
         root / STUDY / "612_round3/window_inputs" / tag,
         root / STUDY / "612_round2/window_inputs" / tag,
         root / ".runtime_tmp" / tag,
+        root / STUDY / "612_round7/baseline/window_inputs" / tag,
+        root / STUDY / "612_round7/g2/window_inputs" / tag,
     ):
         run = folder / "baseline/fixed/runtime"
         files = list(run.glob("*live_" + tag + ".zip"))

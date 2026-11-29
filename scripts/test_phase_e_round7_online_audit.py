@@ -23,6 +23,7 @@ from report_round7_online import (
     starts_result,
     stop_result,
 )
+from score_start_motion import applied_samples, command_owners
 
 
 class ReportTests(unittest.TestCase):
@@ -30,6 +31,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(parse_tag("c617btclutter1"), ("baseline", "clutter", 1))
         self.assertEqual(parse_tag("c617bmclutter1"), ("baseline", "clutter", 1))
         self.assertEqual(parse_tag("c617g2empty3"), ("g2", "empty", 3))
+        self.assertEqual(parse_tag("c617btcleanclutter1retry2"), ("baseline", "clutter", 1))
         self.assertIsNone(parse_tag("c617g5clutter1"))
 
     def test_clean_comparison_replaces_exactly_three_prescribed_trials(self):
@@ -162,6 +164,23 @@ class ReportTests(unittest.TestCase):
             dict(unified_check="unavailable"),
         ):
             self.assertFalse(unified_receipt_matches(dict(receipt, **changed), digest))
+
+    def test_native_applied_command_time_resolves_recorder_gap(self):
+        p = np.zeros((2, 22))
+        p[-1, 0], p[-1, -1] = .04, 100_000_000
+        rows = []
+        for header, record in [(0, 0), (40_000_000, 60_000_000), (80_000_000, 80_000_000)]:
+            row = {'field.header.stamp': header, '%time': record}
+            row.update({'q' + str(j): '0' for j in range(7)})
+            rows.append(row)
+        def owners(clock):
+            return command_owners({1: p}, {1: 0}, applied_samples(rows, clock, 'q'),
+                                  0, 100_000_000)[0]
+        self.assertIsNone(owners('%time')['all_commands_zero'])
+        self.assertIs(owners('field.header.stamp')['all_commands_zero'], True)
+        rows.append(dict(rows[-1], q0='0.02'))
+        with self.assertRaises(ValueError):
+            owners('field.header.stamp')
 
     def test_stage_outcome_requires_three_windows_and_exiting_prior_range(self):
         self.assertEqual(
