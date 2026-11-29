@@ -405,8 +405,16 @@ def release_timing(root, stage, case, out):
         for r in details["final_failures"]
         if not r["within_2s"]
     ]
+    onset = None
+    if stage.name in ("g2", "g5"):
+        from audit_start_refusal_recovery import score_onsets
+
+        onset = score_onsets(root, stage, case, details, out)
     return dict(
         tag=case["tag"],
+        physical_start_refusals=onset["physical_refusals"] if onset else None,
+        refusals_joined_to_native_owner=onset["matched"] if onset else None,
+        refusals_with_following_actual_work=onset["resolved"] if onset else None,
         L1_confirmed_s=details["L1_confirmed_s"],
         L1_possible_s=details["L1_possible_s"],
         L2_total=details["L2_total"],
@@ -497,6 +505,11 @@ def summary(out, table, generations, pairs, liveness):
                 f"| {r['tag']} | {r['L1_confirmed_s']:.3f}–{r['L1_possible_s']:.3f} | {l2} |"
             )
         result.append("\n[逐窗分母、晚到与截尾](liveness_by_window.csv)")
+        if any(r["physical_start_refusals"] is not None for r in liveness):
+            result.append(
+                "\nG2 另按记录包中的执行起步拒绝、同一签发轨迹的规划器回执及后续实际起算做关联。"
+                "可恢复的 start_refused_hold 继续计入静默。[逐次起步回执](execution_start_refusals/)"
+            )
     (out / "r1_and_liveness.md").write_text("\n".join(result) + "\n")
 
 
