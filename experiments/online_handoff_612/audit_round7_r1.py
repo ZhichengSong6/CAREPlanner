@@ -555,10 +555,10 @@ def main():
 
                 run = stage / "window_inputs" / tag / "baseline/runs" / (tag + ".json")
                 receipt = json.loads(run.read_bytes())
+                real = receipt["result"]["benchmark_window"]["actuator_readiness"]
                 try:
                     verify_calibration_controller(receipt)
                 except ValueError as mismatch:
-                    real = receipt["result"]["benchmark_window"]["actuator_readiness"]
                     individual = out / "windows" / (tag + ".json")
                     if individual.is_file():
                         archive_dir = out / "excluded"
@@ -566,6 +566,7 @@ def main():
                         individual.replace(archive_dir / individual.name)
                     excluded.append(dict(tag=tag, configuration=name, reason=str(mismatch),
                                          receiver_counts=real["receiver_counts"],
+                                         controller_application=real.get("controller_application"),
                                          archive_sha256=receipt["result"]["archive_sha256"]))
                     continue
             case = samples(stage, tag)
