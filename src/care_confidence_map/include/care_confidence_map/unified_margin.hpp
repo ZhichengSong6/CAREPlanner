@@ -221,6 +221,31 @@ struct UnifiedWitness {
   bool has_cell=false;
 };
 
+// Same rigid material geometry and 32-vertex cylinder rim correction as the
+// empirical calibration. At a physical hold the signed q must still own e_hold.
+inline double heldMaterialErrorUpper(const VbcPrimitive& measured,const VbcPrimitive& target) {
+  if(measured.link_name!=target.link_name || measured.collision_index!=target.collision_index ||
+     measured.kind!=target.kind) throw std::invalid_argument("different held collision primitive");
+  const Eigen::Matrix3d rotation=measured.rotation-target.rotation;
+  const Eigen::Vector3d offset=measured.center-target.center;
+  double upper=0.;
+  if(measured.kind==PrimitiveKind::Box) {
+    for(int x:{-1,1}) for(int y:{-1,1}) for(int z:{-1,1}) {
+      const Eigen::Vector3d p(x*measured.half_size.x(),y*measured.half_size.y(),z*measured.half_size.z());
+      upper=std::max(upper,(offset+rotation*p).norm());
+    }
+  } else if(measured.kind==PrimitiveKind::Cylinder) {
+    const double pi=std::acos(-1.);
+    for(int j=0;j<32;++j) for(int z:{-1,1}) {
+      const Eigen::Vector3d p(measured.radius*std::cos(2.*pi*j/32),measured.radius*std::sin(2.*pi*j/32),
+                              z*measured.half_length);
+      upper=std::max(upper,(offset+rotation*p).norm());
+    }
+    upper+=rotation.norm()/std::sqrt(2.)*measured.radius*(1.-std::cos(pi/32.));
+  } else throw std::invalid_argument("unsupported phase calibration primitive");
+  return upper;
+}
+
 // The radius s encloses every material-point displacement from the trigger
 // through settling, including command latency. Subtract it once from the
 // instantaneous solid clearance. A physical measurement has no tracking error.

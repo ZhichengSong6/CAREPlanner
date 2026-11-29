@@ -68,6 +68,11 @@ private:
   std::string stopSweepReason();
   care_confidence_map::UnifiedMargin unified_;
   care_confidence_map::ReferencePhaseSchedule active_reference_phases_;
+  bool phased_reference_issued_=false;
+  bool supervisesTerminalHold() const {
+    return unified_.phased() && phased_reference_issued_ && active_execution_stamp_ns_ &&
+           !has_active_trajectory_ && has_last_reference_ && hold_last_reference_when_no_trajectory_ && !stop_state_.token;
+  }
   bool envelope_speed_cap_=false;
   bool measured_cap_fault_=false;
   uint64_t measured_cap_exceedances_=0;

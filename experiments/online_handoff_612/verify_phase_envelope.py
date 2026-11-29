@@ -12,7 +12,7 @@ from calibrate_tracking_envelope import save_json,sha
 from replay_f3_braking_decision import build
 W=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(W/"src/egocentric_arm_planner/scripts"))
-from phase_envelope import PHASES,PhaseEnvelope,signed_phase_spans
+from phase_envelope import PHASES,PhaseEnvelope,signed_phase_spans,covering_final_hold
 from unified_margin import JOINTS,LINKS,UnsupportedSpeed
 
 
@@ -53,13 +53,15 @@ def verify(binary,model,g1,urdf):
         commands.append("trajectory "+str(len(path)))
         for p in path:
             commands.append(" ".join(map(str,[p["t_s"],*p["q"],*p["v"]])))
+    commands.append("geometry")
     # Native test binaries use the same archived runtime libraries as the launched tracker.
     old_run=g1.parents[3]/"baseline/fixed/runtime/devel/lib"
     env=dict(os.environ)
+    env["CARE_TRACKING_ENVELOPE_FILE"]=str(g1.parents[2]/"612_round5/e1/tracking_envelope.json")
     env["LD_LIBRARY_PATH"]=str(old_run)+":"+env.get("LD_LIBRARY_PATH","")
     proc=subprocess.run([binary,urdf,g1,model],input="\n".join(commands)+"\n",text=True,
                         capture_output=True,check=True,env=env)
-    out=iter([l.split() for l in proc.stdout.splitlines() if l.startswith(("row ","outside","schedule ","span "))])
+    out=iter([l.split() for l in proc.stdout.splitlines() if l.startswith(("row ","outside","schedule ","span ","terminal ","phase_geometry "))])
     accepted=0
     for row in known:
         emitted=next(out)
@@ -78,11 +80,27 @@ def verify(binary,model,g1,urdf):
         for obs,(lo,hi,roles) in zip(native,py):
             assert np.allclose([float.fromhex(obs[1]),float.fromhex(obs[2])],[lo,hi],rtol=0.,atol=1.1e-9)
             assert int(obs[3])==sum(bits[p] for p in roles)
+        end=path[-1]["t_s"];late=end+2*phase_model.t_settle_s
+        tail=[sum(bits[p] for p in covering_final_hold(path,lo,hi,phase_model.t_settle_s,phase_model.t_start_s))
+              for lo,hi in ((end-.0001,end+.0001),(late,late+.001))]
+        extra=next(out)
+        assert extra[0]=="terminal" and list(map(int,extra[1:]))==tail
         curve_results.append(dict(signed_spans=len(native),within_all_speed_caps=head[2]=="1"))
     assert curve_results[-1]["within_all_speed_caps"] and not curve_results[-2]["within_all_speed_caps"]
+    geometry={}
+    for p in PHASES:
+        line=next(out)
+        assert line[0]=="phase_geometry" and int(line[1])==bits[p]
+        accepted,denied,unavailable,mismatches,open_signed,open_monitored=map(int,line[2:])
+        assert not mismatches and denied and open_signed==open_monitored==1
+        geometry[p]=dict(random_physical_poses=250,signed=accepted,monitor_veto=denied,
+                         unsupported=unavailable,signed_then_denied=mismatches,
+                         open_grid_signed_and_allowed=bool(open_signed and open_monitored))
     assert next(out,None) is None
-    return dict(native_lookup_queries=len(known),bitwise_equal_supported=accepted,
-                identical_unsupported=len(known)-accepted,continuous_path_tests=curve_results,
+    finite=sum(row is not None for row in known)
+    return dict(native_lookup_queries=len(known),bitwise_equal_supported=finite,
+                identical_unsupported=len(known)-finite,continuous_path_tests=curve_results,
+                same_grid_phase_geometry=geometry,
                 model_sha256=sha(model),native_sha256=sha(binary),K2=True)
 
 

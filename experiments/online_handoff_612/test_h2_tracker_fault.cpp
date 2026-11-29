@@ -6,7 +6,11 @@
 #include <stdexcept>
 
 int main(int argc,char**argv) {
-  if (argc!=3) return 2;
+#ifdef H2_TERMINAL_MONITOR_FIXTURE
+  if(argc!=4) return 2;
+#else
+  if(argc!=3) return 2;
+#endif
   ros::init(argc,argv,"h2_speed_callback_fixture",ros::init_options::NoSigintHandler|ros::init_options::NoRosout);
   ros::Time::setNow(ros::Time(2,0));
   egocentric_arm_planner::TrajectoryExecutionManager m;
@@ -35,4 +39,22 @@ int main(int argc,char**argv) {
   m.envelope_speed_cap_=false;m.execution_vbc_stop_stamp_ns_=0;
   feed(1.08);insist(!m.measured_cap_fault_ && m.measured_cap_exceedances_==3 && !m.execution_vbc_stop_stamp_ns_);
   std::cout<<"physical_callback_checks 6 "<<m.measured_cap_exceedances_<<" 12345678\n";
+#ifdef H2_TERMINAL_MONITOR_FIXTURE
+  m.unified_.loadPhase(argv[3],argv[1],m.joint_names_);
+  ros::NodeHandle local("~");
+  m.velocity_command_pub_=local.advertise<std_msgs::Float64MultiArray>("zero_command",1);
+  m.reference_state_pub_=local.advertise<sensor_msgs::JointState>("reference",1);
+  m.summary_pub_=local.advertise<std_msgs::String>("summary",1);
+  m.has_active_trajectory_=false;m.has_last_reference_=true;
+  m.hold_last_reference_when_no_trajectory_=true;m.phased_reference_issued_=true;
+  m.active_start_issued_=true;m.active_execution_stamp_ns_=87654321;
+  m.active_trajectory_duration_s_=1.;m.active_trajectory_start_time_=ros::Time(1,0);
+  m.stop_margins_["link1"]=.005;
+  ros::Time::setNow(ros::Time(3,0));
+  feed(0.);m.latest_joint_state_.header.stamp=ros::Time(3,0);
+  insist(m.supervisesTerminalHold());
+  m.executionTimerCallback(ros::TimerEvent{});
+  insist(m.stop_state_.token==87654321 && !m.has_last_reference_ && !m.supervisesTerminalHold());
+  std::cout<<"terminal_hold_missing_map_retired 87654321\n";
+#endif
 }

@@ -25,6 +25,7 @@ struct ReferenceSpan {double lo,hi;unsigned mask;};
 // Multiple simultaneous phase roles take the componentwise larger reserves.
 class ReferencePhaseSchedule {
   std::vector<ReferenceSpan> spans_;
+  double terminal_settle_=0.;
 public:
   const std::vector<ReferenceSpan>& spans() const {return spans_;}
   void reset(const trajectory_msgs::JointTrajectory& t,const std::vector<int>& map,
@@ -85,6 +86,7 @@ public:
       }
     }
     if(spans_.empty()) append(origin,origin,Decel);
+    terminal_settle_=(last_moving?spans_.back().hi:zero_at)+settle;
   }
   unsigned covering(double lo,double hi) const {
     if(!std::isfinite(lo) || !std::isfinite(hi) || hi<lo || spans_.empty())
@@ -96,6 +98,16 @@ public:
     }
     if(!mask || lo<spans_.front().lo-1e-9 || hi>spans_.back().hi+1e-9)
       return allReferencePhases;
+    return mask;
+  }
+  unsigned coveringWithFinalHold(double lo,double hi) const {
+    if(spans_.empty() || hi<=spans_.back().hi) return covering(lo,hi);
+    if(!std::isfinite(lo) || !std::isfinite(hi) || hi<lo)
+      throw std::invalid_argument("invalid held phase interval");
+    const double end=spans_.back().hi;
+    unsigned mask=lo<=end?covering(lo,end):0;
+    if(std::max(lo,end)<=terminal_settle_+1e-12) mask|=Decel;
+    if(hi>=terminal_settle_-1e-12) mask|=Hold;
     return mask;
   }
 };

@@ -342,7 +342,7 @@ void TrajectoryExecutionManager::jointStateCallback(
                          <<" speed_mps="<<std::setprecision(17)<<unified_.speed(link,dq)
                          <<" cap_mps="<<unified_.cap(link));
       measured_cap_fault_=true;
-      if(has_active_trajectory_ && active_execution_stamp_ns_) {
+      if((has_active_trajectory_ || supervisesTerminalHold()) && active_execution_stamp_ns_) {
         execution_vbc_stop_stamp_ns_=active_execution_stamp_ns_;
         external_safety_hold_start_time_=ros::Time::now();
       }
@@ -462,13 +462,19 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
     if (!stop_geometry_.computeTrajectory(stop_fk_,{q_measured_},&physical,&error)) return "stop_fk_unavailable";
     try {
       unsigned phases=allReferencePhases;
-      if(unified_.phased() && has_active_trajectory_ && active_start_issued_) {
+      Eigen::VectorXd lookup_speed=dq_measured_;
+      if(unified_.phased() && phased_reference_issued_ && (has_active_trajectory_ || supervisesTerminalHold())) {
         const double lo=(latest_joint_state_.header.stamp-active_trajectory_start_time_).toSec();
         const double hi=(now-active_trajectory_start_time_).toSec();
         // Preserve both roles if a speed source predates a phase transition.
-        phases=active_reference_phases_.covering(lo,std::min(hi,active_trajectory_duration_s_));
+        phases=active_reference_phases_.coveringWithFinalHold(lo,hi);
+        if(phases==Hold) {
+          if(dq_measured_.lpNorm<Eigen::Infinity>()>.001)
+            return "phase_hold_outside_physical_stationarity";
+          lookup_speed.setZero();
+        }
       }
-      if (!unifiedFrame(unified_,physical.front(),dq_measured_,cloud,checked,stop_margins_,false,0.,stop_witness_,phases)) {
+      if (!unifiedFrame(unified_,physical.front(),lookup_speed,cloud,checked,stop_margins_,false,0.,stop_witness_,phases)) {
         const auto& w=stop_witness_;
         std::ostringstream cause;
         cause<<std::setprecision(17)<<w.blocker<<" link="<<w.link<<" center="<<w.point.transpose()
@@ -480,6 +486,26 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
         if(unified_.phased()) cause<<" phase_envelope_sha256="<<unified_.phaseSha()
                                     <<" reference_phase_mask="<<w.phase_mask;
         return cause.str();
+      }
+      if(unified_.phased() && phases==Hold) {
+        std::vector<VbcPrimitiveFrame> target;
+        if(!stop_geometry_.computeTrajectory(stop_fk_,{last_q_ref_},&target,&error))
+          return "phase_hold_reference_fk_unavailable";
+        const auto& actual=physical.front().primitives;
+        const auto& intended=target.front().primitives;
+        if(actual.size()!=intended.size()) return "phase_hold_material_geometry_mismatch";
+        for(size_t j=0;j<actual.size();++j) {
+          const double material=heldMaterialErrorUpper(actual[j],intended[j]);
+          const double bound=unified_.atPhaseSpeed(actual[j].link_name,0.,Hold).e;
+          if(!std::isfinite(material) || material>bound) {
+            std::ostringstream cause;
+            cause<<std::setprecision(17)<<"phase_hold_tracking_error link="<<actual[j].link_name
+                 <<" actual_upper_m="<<material<<" frozen_e_hold_m="<<bound;
+            return cause.str();
+          }
+        }
+        if(!unifiedFrame(unified_,target.front(),lookup_speed,cloud,checked,stop_margins_,true,0.,stop_witness_,Hold))
+          return "phase_hold_reference_clearance link="+stop_witness_.link;
       }
     } catch (const UnsupportedUnifiedSpeed&) {return "unsupported_speed";}
     const auto end=ros::Time::now();
@@ -764,6 +790,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
     }
 
     active_start_issued_=false;
+    phased_reference_issued_=false;
     active_trajectory_ = *msg;
     stop_state_=ExecutionStopState{};
     active_trajectory_mapping_ = mapping;
@@ -859,7 +886,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
             (now - latest_joint_state_.header.stamp).toSec();
       }
     }
-    if (!stop_margins_.empty() && has_active_trajectory_ && active_execution_stamp_ns_ &&
+    const bool supervise_owner=has_active_trajectory_ || supervisesTerminalHold();
+    if (!stop_margins_.empty() && supervise_owner && active_execution_stamp_ns_ &&
         !stop_state_.token && !external_safety_hold) {
       std::string reason;
       try { reason=stopSweepReason(); }
@@ -875,7 +903,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
     // A genuine execution safety stop retires its reference; it is not a
     // paused trajectory which may resume after a later clear message.
     if ((external_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0) &&
-        has_active_trajectory_ && active_execution_stamp_ns_ > 0 && !stop_state_.token) {
+        supervise_owner && active_execution_stamp_ns_ > 0 && !stop_state_.token) {
       const double stopped_phase = std::max(0.0, (now-active_trajectory_start_time_).toSec());
       if (!active_start_issued_) startRefusalLocked(active_trajectory_,active_trajectory_mapping_,
           external_safety_hold_?"external_hold":"execution_safety_stop",&stop_witness_,stop_grid_stamp_);
@@ -1167,9 +1195,12 @@ void TrajectoryExecutionManager::executionTimerCallback(
       computeVelocityCommand(q_ref, dq_ref, q_measured);
   dq_cmd = clampVelocityCommand(dq_cmd);
 
-  if (unified_.enabled() && dq_cmd.lpNorm<Eigen::Infinity>()>1e-6) {
+  if (unified_.enabled() && (unified_.phased() || dq_cmd.lpNorm<Eigen::Infinity>()>1e-6)) {
     std::lock_guard<std::mutex> lock(data_mutex_);
-    if (active_execution_stamp_ns_==execution_stamp_ns) active_start_issued_=true;
+    if (active_execution_stamp_ns_==execution_stamp_ns) {
+      if(dq_cmd.lpNorm<Eigen::Infinity>()>1e-6) active_start_issued_=true;
+      if(execution_stamp_ns && unified_.phased() && (active || complete)) phased_reference_issued_=true;
+    }
   }
   publishVelocityCommand(dq_cmd);
   publishReferenceState(q_ref, dq_ref);

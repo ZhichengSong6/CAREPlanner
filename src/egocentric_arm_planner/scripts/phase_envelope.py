@@ -188,3 +188,11 @@ def covering_phases(spans, lo, hi):
         return PHASES
     roles={p for l,h,phases in spans if l<=hi+1e-12 and h>=lo-1e-12 for p in phases}
     return tuple(p for p in PHASES if p in roles) or PHASES
+
+
+def covering_final_hold(knots, lo, hi, t_settle, t_start):
+    """Include the owner's constant terminal reference after its last signed knot."""
+    if hi<=knots[-1]["t_s"]:
+        return covering_phases(signed_phase_spans(knots,t_settle,t_start),lo,hi)
+    held=dict(t_s=max(hi,knots[-1]["t_s"]+t_settle),q=knots[-1]["q"],v=[0.]*7)
+    return covering_phases(signed_phase_spans([*knots,held],t_settle,t_start),lo,hi)
