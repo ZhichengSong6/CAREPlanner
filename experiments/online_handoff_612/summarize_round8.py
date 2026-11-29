@@ -106,6 +106,18 @@ def report(folder):
             "",
             f"全新独立试验的 K1（速度覆盖）{verdict(valid['K1'])}，{valid['actual_over_cap_frames']} 个物理帧超过速度上限。K3（分阶段包络覆盖）{verdict(valid['K3'])}。{valid['bound_exceeding_trials']}/{valid['trials']} 次至少一项跟踪、刹停或响应时延实测超过冻结分档值，{valid['unsupported_trials']} 次涉及未标定的组合。这些计数按试次分别统计。原始 G2 表在同批试次中的超限数为 {valid['original_g1_contract']['trials_with_old_bound_exceedance']}。分量超限与任务中实测越过 5 mm 硬底线分别计量。[独立验证](h2/independent_validation.json)",
         ]
+        path = folder / "h2/independent_combined_radius.json"
+        if path.is_file():
+            combined = read(path)
+            if combined["frozen_phase_model_sha256"] != calibration["model_sha256"]:
+                raise ValueError("Combined displacement uses a different model")
+            groups = combined["cohorts"].values()
+            confirmed = sum(x["confirmed_exceeding_trials"] for x in groups)
+            excess = max(x["max_positive_lower_excess_m"] for x in groups)
+            lines += [
+                "",
+                f"按同一连杆材料点、同一参考来源和制动时刻复算，{confirmed}/{valid['trials']} 次实际位移超过 e+s，最大确认超额 {1000 * excess:.3f} mm。这批标定在空场测量机械响应，没有任务 UNKNOWN 地图。[逐物理时刻联合核查](h2/independent_combined_radius.json)",
+            ]
     else:
         lines += [
             "",
@@ -127,6 +139,11 @@ def report(folder):
         "",
         "[冻结实验协议](experiment_protocol.json) · [机器可读状态](round8_status.json)",
     ]
+    if (folder / "changes/manifest.json").is_file():
+        lines += [
+            "",
+            "各步的源码变更和测试均保留在本地研究分支。两个步骤共用的提交在索引中双列，完整补丁按实际提交顺序导出。[源代码与测试补丁](changes/round8.patch) · [逐步提交索引](changes/commits.csv) · [基点、版本和 SHA256](changes/manifest.json)",
+        ]
     (folder / "report.md").write_text("\n".join(lines) + "\n")
 
 
