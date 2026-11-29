@@ -27,7 +27,7 @@ class RoundThreeWindowTest(unittest.TestCase):
         self.assertEqual(recovered,dict(static,CARE_FINAL_FAILURE_RECOVERY="true"))
         moving=round3_switches("speed_margin")
         self.assertEqual(moving,dict(recovered,CARE_SPEED_SCHEDULED_MARGIN="true",CARE_TRACKING_INPUT_TRACE="true"))
-        self.assertEqual(round3_switches("stop_recovery"),dict(moving,CARE_TRACKING_GRID_FAST_PUBLISH="true"))
+        self.assertEqual(round3_switches("stop_recovery"),dict(moving,CARE_STOP_SWEEP_REFINEMENT="true"))
         self.assertNotIn("CARE_LOCAL_OBSERVATION_CHAIN",moving)
 
     def test_chain_directed_run_preserves_frozen_configuration(self):

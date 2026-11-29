@@ -51,7 +51,7 @@ private:
   double tracking_resolution_=0.;
   bool trace_tracking_inputs_=false;
   uint64_t tracking_grid_received_mono_ns_=0,tracking_joint_received_mono_ns_=0;
-  ros::Time stop_decision_stamp_;
+  bool refine_stop_sweep_=false;
   std::string stop_input_record_;
   care_confidence_map::VbcPrimitiveModel stop_geometry_;
   care_confidence_map::TrajectoryRiskEvaluator stop_fk_;

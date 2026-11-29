@@ -50,7 +50,7 @@ def round3_switches(stage):
         switches["CARE_SPEED_SCHEDULED_MARGIN"] = True
         switches["CARE_TRACKING_INPUT_TRACE"] = True
     if fix:
-        switches["CARE_TRACKING_GRID_FAST_PUBLISH"] = True
+        switches["CARE_STOP_SWEEP_REFINEMENT"] = True
     if viewpoint:
         switches["CARE_VIEWPOINT_GOAL"] = True
     if chain:

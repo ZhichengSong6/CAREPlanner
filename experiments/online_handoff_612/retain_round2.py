@@ -48,6 +48,7 @@ ROS_MARKERS = (
     b"[F1_",
     b"[TRACKING_GRID_STAGE]",
     b"[TRACKING_STOP_SWEEP]",
+    b"[STOP_SWEEP_REFINED]",
     b"[EXECUTION_SEGMENT]",
     b"[LIVENESS_SAMPLE]",
     b"[LIVENESS_STALL]",

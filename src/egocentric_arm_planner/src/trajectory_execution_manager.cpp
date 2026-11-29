@@ -1,3 +1,4 @@
+#include <care_confidence_map/stop_interval_refinement.hpp>
 #include "egocentric_arm_planner/trajectory_execution_manager.hpp"
 #include <care_confidence_map/trajectory_motion.hpp>
 #include <care_confidence_map/tracking_safety.hpp>
@@ -68,6 +69,8 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
       if (care_confidence_map::speedMarginEnabled())
         stop_speed_schedule_.load(urdf,joint_names_,stop_margins_);
       trace_tracking_inputs_=care_confidence_map::trackingInputTraceEnabled();
+      const char* refinement=std::getenv("CARE_STOP_SWEEP_REFINEMENT");
+      refine_stop_sweep_=stop_speed_schedule_.enabled() && refinement && std::string(refinement)=="true";
       if (!stop_geometry_.load(urdf,{"base_link"},&error) ||
           !stop_fk_.initializeKinematics(urdf,"base_link",&error) ||
           stop_fk_.activeJointNames()!=joint_names_) throw std::runtime_error("stop FK: "+error);
@@ -380,7 +383,7 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
   // Timestamp the joined inputs after latching both. A new clock tick while
   // the control timer was waiting for this lock does not make a sample future-dated.
   const ros::Time now=ros::Time::now();
-  stop_decision_stamp_=now;
+  const auto steady_start=refine_stop_sweep_?ros::SteadyTime::now():ros::SteadyTime();
   if (trace_tracking_inputs_) {
     std::ostringstream out;
     const Eigen::IOFormat values(Eigen::FullPrecision,Eigen::DontAlignCols,",",",");
@@ -434,6 +437,16 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
     const auto current=stop_speed_schedule_.range(speed,speed);
     for (auto& link:scheduled.front()) link.second=std::max(link.second,current.at(link.first));
   }
+  const double proof_budget_s=std::min(.002,.25/execution_rate_);
+  const auto within_budget=[&] {
+    const double elapsed_ros=(ros::Time::now()-now).toSec();
+    return (ros::SteadyTime::now()-steady_start).toSec()<=proof_budget_s &&
+           elapsed_ros>=0. && elapsed_ros<=proof_budget_s;
+  };
+  constexpr int max_proof_fk=24;
+  int remaining_fk=max_proof_fk, proved=0;
+  std::string first_enclosure;
+  double minimum_proved_gap=std::numeric_limits<double>::infinity();
   for(size_t k=0;k<frames.size();++k) {
     const auto& unknown=scheduled.empty()?stop_margins_:scheduled[k];
     TrackingMargins combined;
@@ -456,9 +469,35 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
               << " tracking_margin_m=" << margin << " stop_t_s=" << frame_times[k]
               << " reaction_s=" << reaction << " measured_stamp_ns=" << latest_joint_state_.header.stamp.toNSec()
               << " map_stamp_ns=" << cloud.header.stamp.toNSec();
+        const bool mapped_cell=x>=0 && y>=0 && z>=0 && unsigned(x)<cloud.height &&
+            unsigned(y)<cloud.width && unsigned(z)<cloud.fields[4].count;
+        if(refine_stop_sweep_ && state==0 && mapped_cell && remaining_fk>0 && within_budget()) {
+          double clearance=0.;
+          const double right=k+1<frame_times.size()?frame_times[k+1]:times.back();
+          if (proveStopInterval(stop_geometry_,stop_fk_,q_measured_,dq_measured_,stop_acceleration_,
+                                reaction,frame_times[k],right,point,margin,&remaining_fk,&clearance) &&
+              clearance>1e-12 && within_budget()) {
+            if (first_enclosure.empty()) first_enclosure=cause.str();
+            minimum_proved_gap=std::min(minimum_proved_gap,clearance);
+            ++proved;
+            return true;  // This centre only. Continue checking every other solid and centre.
+          }
+        }
         error=cause.str();return false;
       });
     if(!clear) return error;
+  }
+  if (proved) {
+    std::lock_guard<std::mutex> lock(tracking_grid_mutex_);
+    const ros::Time end=ros::Time::now();
+    if (!within_budget() || snapshot!=tracking_grid_ || (end-cloud.header.stamp).toSec()>tracking_grid_max_age_s ||
+        (end-latest_joint_state_.header.stamp).toSec()>.05)
+      return first_enclosure+" refinement=decision_changed_or_deadline";
+    ROS_INFO_STREAM("[STOP_SWEEP_REFINED] execution_stamp_ns="<<active_execution_stamp_ns_
+        <<" decision_ns="<<now.toNSec()<<" grid_seq="<<cloud.header.seq<<" tests="<<proved
+        <<" fk="<<max_proof_fk-remaining_fk<<" min_proved_gap_m="<<minimum_proved_gap
+        <<" elapsed_wall_s="<<(ros::SteadyTime::now()-steady_start).toSec()
+        <<" first_enclosure="<<first_enclosure);
   }
   return {};
 }
