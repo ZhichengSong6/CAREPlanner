@@ -27,6 +27,40 @@ def owner_interval(decision, settled, next_receive, end):
     )
 
 
+def measured_stop_verdict(projected, outcomes):
+    """A measured tube entry under the same braking owner contradicts a projected false stop."""
+    from score_tracking_stops import s4_decision
+
+    if len(outcomes) != projected["total_logged_stops"]:
+        raise ValueError(
+            "Measured braking decisions do not cover the signed stop population"
+        )
+    matched = []
+    corrected = []
+    for sample in outcomes:
+        outcome = dict(sample["native"])
+        if sample["measured_unknown_certain_inside"]:
+            outcome.update(
+                spatial_status="within", lower_extra_m=0.0, upper_extra_m=0.0
+            )
+            matched.append(sample["owner"])
+        elif (
+            sample["actual_samples"] == 0 or sample["measured_unknown_possibly_inside"]
+        ) and outcome["spatial_status"] == "far":
+            outcome.update(spatial_status="unresolved", lower_extra_m=None)
+        corrected.append(outcome)
+    result = s4_decision(corrected, projected["owner_receipts_complete"])
+    # At the nominal floor a measured crossing cannot be a possible false alert.
+    result["sensitivity_extra_clearance_mm"]["0"] = dict(
+        confirmed=result["confirmed_far"], possible=result["possibly_far"]
+    )
+    result["measured_entry_owners"] = matched
+    result["method"] = (
+        "Ideal stopping projection, corrected by confirmed or ambiguous physical UNKNOWN entries while the same braking owner remains active. Reports measured samples; no intersample physical trajectory is implied."
+    )
+    return result
+
+
 def audit(root, phase, tag):
     d = root / STUDY / "612_round6"
     stage = d / phase
@@ -161,16 +195,19 @@ def audit(root, phase, tag):
                     speed_bins=bins.tolist(),
                 )
     out = d / "f3/physical_sweeps"
+    projected = record.get("S4_ideal_projection", record["S4"])
     write(
         out / (tag + ".json"),
         dict(
             tag=tag,
             phase=phase,
             window_ros_ns=[original["start_ros_ns"], original["end_ros_ns"]],
-            S4=record["S4"],
+            S4_ideal_projection=projected,
+            S4=measured_stop_verdict(projected, outcomes),
             source="Whole moving body to native-knowledge UNKNOWN at actual physics timestamps, with the unique per-frame deployed speed band. Original native trigger position is evaluated separately at every measured pose. Inter-frame positions are not reconstructed from desired commands.",
             bag_sha256=f2["bag_sha256"],
             clearance_frames_sha256=f2["clearance_frames_sha256"],
+            braking_response_sha256=record.get("braking_response_sha256"),
             stops=outcomes,
             out_of_window=record["out_of_window_monitor_events"],
         ),
@@ -200,6 +237,13 @@ def audit(root, phase, tag):
                 S4=req["S4"]["status"],
                 S4_mistaken_lower=req["S4"]["confirmed_far"],
                 S4_mistaken_upper=req["S4"]["possibly_far"],
+                S4_ideal_lower=req.get("S4_ideal_projection", req["S4"])[
+                    "confirmed_far"
+                ],
+                S4_ideal_upper=req.get("S4_ideal_projection", req["S4"])[
+                    "possibly_far"
+                ],
+                S4_measured_entry_owners=req["S4"].get("measured_entry_owners"),
             )
         )
         for event in req["stops"]:

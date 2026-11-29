@@ -1,8 +1,33 @@
 """Projected stop clearance under the deployed F2 swept speed bands and typed map states."""
 
 import numpy as np
-from f2_speed_margins import interval_margins, margin_at_state
+from f2_speed_calibration import ee_speed, group_speed
+from f2_speed_margins import interval_margins, margin_at_state, speed_offset_lengths
 from signed_path_clearance import center_curve
+
+
+def deployed_braking_response(root, stage, tag):
+    from observation_gain import read, sha
+
+    source = stage.parent / "f3/braking_response.json"
+    case = stage / "window_inputs" / tag
+    capture = case / "baseline/fixed/runtime/braking_response.json"
+    if not capture.exists():
+        capture = (
+            root / ".runtime_tmp" / tag / "baseline/fixed/runtime/braking_response.json"
+        )
+    digest = sha(source.read_bytes())
+    if (
+        sha(capture.read_bytes()) != digest
+        or read(case / "deployment.json")["handoff_612_changes"].get(
+            "braking_response.json"
+        )
+        != digest
+    ):
+        raise ValueError(
+            "Independent braking-response calibration does not match native deployment"
+        )
+    return read(source), digest
 
 
 def masks_at_stamp(t, knowledge, certified_unknown, certified_known, observed_state):
@@ -60,6 +85,63 @@ def native_segments(q, v, t, lever, braking_accel=None):
     return knot, curvature[knot], begin, end
 
 
+def physical_response_floors(
+    robot, q, v, accel, reaction, begin, end, artifact, response, nominal
+):
+    calibrated = (
+        abs(v).max() <= response["max_abs_joint_speed_rad_s"] + 1e-12
+        and reaction <= response["max_reaction_s"] + 1e-12
+    )
+    if not calibrated:
+        return {
+            link: np.maximum(series, artifact["links"][link]["fallback_m"])
+            + max(
+                response["links"][link]["reserve_m"],
+                artifact["links"][link]["fallback_m"],
+            )
+            for link, series in nominal.items()
+        }, False
+    mid = (0.5 * (begin + end))[:, None]
+    brake = np.minimum(np.maximum(0.0, mid - reaction), abs(v) / accel)
+    qm = (
+        q
+        + v * np.minimum(mid, reaction)
+        + v * brake
+        - 0.5 * np.sign(v) * accel * brake**2
+    )
+
+    def velocity(stamp):
+        return np.sign(v) * np.maximum(
+            0.0, abs(v) - accel * np.maximum(0.0, stamp[:, None] - reaction)
+        )
+
+    left, right = velocity(begin), velocity(end)
+    speed = ee_speed(robot, qm, 0.5 * (left + right))
+    lengths = speed_offset_lengths(
+        robot.path.with_name("Arm.urdf"), robot.frame, tuple(robot.joints)
+    )
+    a_bound = (
+        np.cumsum(np.maximum(abs(left), abs(right)), axis=1) ** 2
+        + np.cumsum(abs(right - left) / (end - begin)[:, None], axis=1)
+    ) @ lengths[1:]
+    error = response["max_ee_speed_error_mps"] + 0.5 * (end - begin) * a_bound
+    i, j = group_speed(np.maximum(0.0, speed - error)), group_speed(speed + error)
+    out = {}
+    for link, series in nominal.items():
+        band = artifact["links"][link]["margin_m"]
+        widened = np.max(
+            np.array(
+                [
+                    np.where((i <= k) & (j >= k), val, -np.inf)
+                    for k, val in enumerate(band)
+                ]
+            ),
+            axis=0,
+        )
+        out[link] = np.maximum(series, widened) + response["links"][link]["reserve_m"]
+    return out, True
+
+
 def speed_stop_bounds(
     robot,
     signed,
@@ -70,6 +152,7 @@ def speed_stop_bounds(
     bound,
     brake_accel=None,
     native_trigger=None,
+    response=None,
 ):
     # The generic replay adds one stationary sample for reporting. The native detector ends
     # exactly when its last joint reaches zero speed. That final observed velocity may retain
@@ -86,6 +169,25 @@ def speed_stop_bounds(
     _, _, at_start = margin_at_state(robot, artifact, q[0], v[0])
     for link, series in margins.items():
         series[0] = max(series[0], at_start[link])
+    protected = None
+    calibrated = None
+    if response is not None:
+        if brake_accel is None:
+            raise ValueError(
+                "Missing deployed joint deceleration for braking-response check"
+            )
+        protected, calibrated = physical_response_floors(
+            robot,
+            q[0],
+            v[0],
+            brake_accel,
+            t[1],
+            t[knot] + a * h,
+            t[knot] + b * h,
+            artifact,
+            response,
+            margins,
+        )
     d = q[knot + 1] - q[knot]
 
     def at(s):
@@ -106,7 +208,11 @@ def speed_stop_bounds(
             if kind == "occupied" and not maybe.any():
                 continue
             applied = (
-                scheduled
+                (
+                    {ln: float(values[n]) for ln, values in protected.items()}
+                    if protected is not None
+                    else scheduled
+                )
                 if kind == "unknown"
                 else {ln: max(value, fixed[ln]) for ln, value in scheduled.items()}
             )
@@ -138,26 +244,38 @@ def speed_stop_bounds(
     low = min(checks, key=lambda x: x["lower_extra_m"])
     witnessed = [x for x in checks if x["upper_extra_m"] is not None]
     top = min(witnessed, key=lambda x: x["upper_extra_m"]) if witnessed else None
+    expected = (
+        native_trigger.get("physical_proof_floor_m")
+        if response is not None and native_trigger
+        else None
+    )
+    if expected is None and native_trigger:
+        expected = native_trigger["native_margin_m"]
     verified = (
         None
         if not native_trigger
         else any(
-            np.isclose(v, native_trigger["native_margin_m"], rtol=5e-6, atol=1e-12)
-            for v in trigger_candidates
+            np.isclose(v, expected, rtol=5e-6, atol=1e-12) for v in trigger_candidates
         )
     )
-    if verified is False:
+    if (
+        verified is False
+        or response is not None
+        and native_trigger
+        and native_trigger.get("calibrated_brake") != calibrated
+    ):
         return dict(
             status="unresolved",
             lower_extra_m=None,
             upper_extra_m=None,
             native_trigger_margin_verified=False,
-            native_observed_margin_m=native_trigger["native_margin_m"],
+            native_observed_margin_m=expected,
             native_observed_time_s=native_trigger["native_stop_t_s"],
             reconstructed_margin_candidates_m=trigger_candidates,
             cause="The archived signed native link/time/margin does not match this sweep schedule.",
         )
     return dict(
+        physical_response_calibrated=calibrated,
         native_trigger_margin_verified=verified,
         lower_extra_m=low["lower_extra_m"],
         upper_extra_m=top["upper_extra_m"] if top else None,

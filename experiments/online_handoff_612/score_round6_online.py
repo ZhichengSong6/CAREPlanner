@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from attribute_hold_causes import audit
-from observation_gain import STUDY, read, write
+from observation_gain import STUDY, read, sha, write
 from replacement_timing import measure, set_grant_metrics
 from round5_online_results import aggregate, quartiles, row_score
 from slow_motion_attribution import write_csv
@@ -99,6 +99,27 @@ def six_metrics(online, rating, parts, supplement=None):
         )
     }
     online["F2_measurement"]["status"] = "scored"
+    s2 = online["S2"]
+    original = online.setdefault(
+        "S2_raw", dict(s2, status=s2.get("raw_body_status", s2["status"]))
+    )
+    raw_status = s2["raw_body_status"] = original["status"]
+    if supplement["actual_speed_schedule_enabled"]:
+        b = supplement["s2_inflated"]
+        s2.update(
+            deployed_confirmed_frames=b["confirmed_violating_frames"],
+            deployed_possible_frames=b["possible_violating_frames"],
+            confirmed_unknown_samples=b["confirmed_violating_frames"],
+            confirmed_unknown_episodes=b["confirmed_episodes"],
+            uncertain_samples=b["possible_violating_frames"]
+            - b["confirmed_violating_frames"],
+            contract="Measured body with deployed F2 speed margins",
+            status="fail"
+            if b["confirmed_violating_frames"] or raw_status == "fail"
+            else "unresolved"
+            if b["possible_violating_frames"] or raw_status != "pass"
+            else "pass",
+        )
     return online
 
 
@@ -111,6 +132,8 @@ def flat_window(row):
         tag=row["tag"],
         strict_success=row["strict_success"],
         S2=row["S2"]["status"],
+        S2_raw=row["S2"].get("raw_body_status", row["S2"]["status"]),
+        S2_raw_confirmed=row.get("S2_raw", row["S2"])["confirmed_unknown_samples"],
         S2_confirmed=row["S2"]["confirmed_unknown_samples"],
         S2_unresolved=row["S2"]["uncertain_samples"],
         S2_samples=row["S2"]["samples"],
@@ -119,6 +142,12 @@ def flat_window(row):
         S4_far_confirmed=s4["confirmed_far"],
         S4_far_upper=s4["possibly_far"],
         S4_stops=s4["total_logged_stops"],
+        S4_ideal_projection=row.get("S4_ideal_projection", s4)["status"],
+        S4_ideal_far_confirmed=row.get("S4_ideal_projection", s4)["confirmed_far"],
+        S4_ideal_far_upper=row.get("S4_ideal_projection", s4)["possibly_far"],
+        S4_measured_entry_owners=json.dumps(s4["measured_entry_owners"])
+        if "measured_entry_owners" in s4
+        else None,
         G=row["guard_relative"]["passed"],
         G_failures=json.dumps(row["failed_relative"]),
         O3=row["O3_fixed_roi"]["status"],
@@ -160,7 +189,7 @@ def report(root, stage):
     combined = read(task)
     combined.update(
         schema="round6_online_v1",
-        safety_policy="S2 uses actual body positions and causal native knowledge. F2_measurement gives the separate model-inflated result and whether it was active. S4 uses the stop detector actually deployed in that window.",
+        safety_policy="S2 uses actual native body occupancy plus the F2 speed margin when deployed. S2_raw keeps the physical solid-only result. From F2, primary S4 incorporates actual tube entries during each owner's braking; S4_ideal_projection retains the fifth-round model comparison.",
     )
     write(task, combined)
     allrows = []
@@ -247,6 +276,11 @@ def main():
             if existing
             and existing.get("archive_sha256")
             == read(stage / "c0" / (tag + ".json"))["archive_sha256"]
+            and (
+                a.stage != "f3"
+                or existing.get("braking_response_sha256")
+                == sha((d / "f3/braking_response.json").read_bytes())
+            )
             else row_score(root, stage, tag, original)
         )
         write(target, six_metrics(rows, rating, parts, supplement))
@@ -255,10 +289,17 @@ def main():
             if (
                 not physical.exists()
                 or read(physical)["bag_sha256"] != rows["bag_sha256"]
+                or "S4_ideal_projection" not in read(physical)
+                or read(physical).get("braking_response_sha256")
+                != rows.get("braking_response_sha256")
             ):
                 from actual_f2_stop_sweeps import audit as actual_stop_outcomes
 
                 actual_stop_outcomes(root, a.stage, tag)
+            review = read(physical)
+            rows["S4_ideal_projection"] = review["S4_ideal_projection"]
+            rows["S4"] = review["S4"]
+            write(target, rows)
             if (
                 a.stage == "f3"
                 and not (d / "f3/refined_proofs" / (tag + ".json")).is_file()

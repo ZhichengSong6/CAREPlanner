@@ -8,7 +8,9 @@ import unittest
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from actual_f2_stop_sweeps import owner_interval
+from actual_f2_stop_sweeps import measured_stop_verdict, owner_interval
+from replay_f3_braking_decision import result as native_replay_result
+from score_tracking_stops import s4_decision
 from score_refined_stop_proofs import decisions, group_by_owner
 
 
@@ -60,6 +62,79 @@ class Tests(unittest.TestCase):
         self.assertEqual(owner_interval(1, 6, 6, 9), (6, "replaced"))
         self.assertEqual(owner_interval(1, 7, None, 6), (6, "right_censored"))
         self.assertEqual(owner_interval(1, 5, 9, 12), (5, "settled"))
+
+    def test_only_true_original_f2_trigger_can_count_as_avoided_braking(self):
+        reserve = (
+            receipt(51, 60)
+            .replace("first_enclosure=", "original_coarse_tests=0 first_enclosure=")
+            .replace("distance_lower_m=.0157", "distance_lower_m=.017")
+            + " stop_response_reserve_m=.002 calibrated_brake=1 physical_proof_floor_m=.018"
+        )
+        self.assertEqual(decisions(reserve)[0]["original_coarse_tests"], 0)
+        self.assertEqual(decisions(receipt(51, 60))[0]["original_coarse_tests"], 2)
+        with self.assertRaises(ValueError):
+            decisions(reserve.replace("calibrated_brake=1", "calibrated_brake=0"))
+        with self.assertRaises(ValueError):
+            decisions(
+                reserve.replace(
+                    "physical_proof_floor_m=.018", "physical_proof_floor_m=.019"
+                )
+            )
+
+    def test_observed_unknown_under_braking_overrides_the_same_owners_ideal_far(self):
+        model = dict(
+            trigger="geometry",
+            spatial_status="far",
+            lower_extra_m=0.001,
+            upper_extra_m=0.003,
+        )
+        old = s4_decision([model, model])
+        self.assertEqual(old["status"], "fail")
+        a = dict(
+            owner=10,
+            native=model,
+            actual_samples=24,
+            measured_unknown_certain_inside=8,
+            measured_unknown_possibly_inside=8,
+        )
+        b = dict(
+            a,
+            owner=11,
+            measured_unknown_certain_inside=0,
+            measured_unknown_possibly_inside=0,
+        )
+        measured = measured_stop_verdict(old, [a, b])
+        self.assertEqual(
+            (
+                measured["status"],
+                measured["confirmed_far"],
+                measured["possibly_far"],
+                measured["measured_entry_owners"],
+            ),
+            ("pass", 1, 1, [10]),
+        )
+        uncertain = measured_stop_verdict(
+            old, [dict(a, measured_unknown_certain_inside=0), b]
+        )
+        self.assertEqual(
+            (
+                uncertain["status"],
+                uncertain["confirmed_far"],
+                uncertain["possibly_far"],
+            ),
+            ("unresolved", 1, 2),
+        )
+
+    def test_native_full_grid_without_an_original_trigger_differs_from_successful_refinement(
+        self,
+    ):
+        clear = native_replay_result("decision 1 0 0 .001")
+        self.assertEqual(clear["events"], [])
+        old = native_replay_result(
+            "test 1 link4 17 19 14 0 .022771 .022918 .1 .16 1 .00000086 1 .022918\ndecision 1 1 1 .0002"
+        )
+        self.assertTrue(old["all_geometry_clear"])
+        self.assertEqual(len(old["events"]), 1)
 
 
 if __name__ == "__main__":

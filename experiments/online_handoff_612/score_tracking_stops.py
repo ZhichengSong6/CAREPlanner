@@ -30,6 +30,30 @@ EVIDENCE = {
 }
 
 
+def stop_response_fields(detail, original):
+    names = ("stop_response_reserve_m", "calibrated_brake", "physical_proof_floor_m")
+    found = {
+        k: float(v)
+        for k, v in re.findall(r"\b(" + "|".join(names) + r")=([-.\d+eE]+)", detail)
+    }
+    if not found:
+        return {}
+    if (
+        set(found) != set(names)
+        or found["calibrated_brake"] not in (0.0, 1.0)
+        or found["stop_response_reserve_m"] < 0
+        or not np.isclose(
+            found["physical_proof_floor_m"],
+            original + found["stop_response_reserve_m"],
+            atol=2e-7,
+            rtol=1e-5,
+        )
+    ):
+        raise ValueError("Inconsistent braking-response floor at the native decision")
+    found["calibrated_brake"] = bool(found["calibrated_brake"])
+    return found
+
+
 def tracker_events(log):
     events = {}
     for match in STOP.finditer(log):
@@ -86,6 +110,8 @@ def tracker_events(log):
                     measured_stamp_ns=int(measured),
                     map_stamp_ns=int(snapshot),
                 )
+        if "native_margin_m" in event:
+            event.update(stop_response_fields(detail, event["native_margin_m"]))
         if (
             event["execution_stamp_ns"] in events
             and events[event["execution_stamp_ns"]] != event
@@ -740,6 +766,14 @@ def safety_replay(workspace, stage, tag, calibration):
     record = read(case / "baseline/runs" / (tag + ".json"))
     speed_artifact = None
     speed_sha = None
+    response_model = None
+    response_digest = None
+    if record["actual_environment"].get("CARE_STOP_SWEEP_REFINEMENT") == "true":
+        from score_speed_stops import deployed_braking_response
+
+        response_model, response_digest = deployed_braking_response(
+            workspace, stage, tag
+        )
     if record["actual_environment"].get("CARE_SPEED_SCHEDULED_MARGIN") == "true":
         from unknown_distance_tracking import endpoint_transform
 
@@ -892,6 +926,37 @@ def safety_replay(workspace, stage, tag, calibration):
         ]
         for s in result:
             key = (s.get("grid_stamp_ns"), s.get("grid_seq"))
+            if (
+                response_model
+                and s.get("center_m")
+                and key in native_grids
+                and s.get("measured_stamp_ns") in frames
+            ):
+                from score_speed_stops import speed_stop_bounds
+
+                if "physical_proof_floor_m" not in s:
+                    raise ValueError(
+                        "Missing physical response floor on a strengthened tracker decision"
+                    )
+                _, sq, sv = frames[s["measured_stamp_ns"]]
+                age = (s["replayed_decision_ns"] - s["measured_stamp_ns"]) * 1e-9
+                pg = native_grids[key]
+                typed = {
+                    label: (pg == k, pg == k)
+                    for k, label in ((0, "unknown"), (2, "occupied"))
+                }
+                s["effective_physical_stop_proof"] = speed_stop_bounds(
+                    robot,
+                    geom,
+                    stop_path(sq, sv, acl, age, 1 / rate),
+                    typed,
+                    margins,
+                    speed_artifact,
+                    stop_bounds,
+                    acl,
+                    s,
+                    response_model,
+                )
             s["selected_native_grid_recorded"] = key in native_grids
             s["signed_geometry_uses_exact_native_grid"] = key in native_grids and s[
                 "reason"
@@ -1005,6 +1070,7 @@ def safety_replay(workspace, stage, tag, calibration):
         calibration_sha256=deployment["tracking_envelope.json"],
         speed_schedule_active=speed_artifact is not None,
         speed_artifact_sha256=speed_sha,
+        braking_response_sha256=response_digest,
         native_gate_counts=counts,
         targeted_native_first_known=dict(
             watch_enabled=record["actual_environment"].get("CARE_VIEWPOINT_GOAL")

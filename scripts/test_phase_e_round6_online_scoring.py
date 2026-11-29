@@ -120,6 +120,56 @@ class ScoringTests(unittest.TestCase):
                 dict(raw, archive_sha256="different"),
             )
 
+    def test_inflated_s2_failure_keeps_independent_zero_raw_result_on_rescore(self):
+        src = dict(
+            tag="x", stage="f2", archive_sha256="a", bag_sha256="b", urdf_sha256="u"
+        )
+        s2 = dict(
+            samples=31,
+            status="pass",
+            confirmed_unknown_samples=0,
+            confirmed_unknown_episodes=0,
+            uncertain_samples=0,
+        )
+        row = dict(src, S2=s2, speed_schedule_active=True, speed_artifact_sha256="f")
+        body = dict(
+            confirmed_violating_frames=0,
+            possible_violating_frames=0,
+            confirmed_episodes=0,
+        )
+        supplement = dict(
+            src,
+            s2_raw=body,
+            s2_inflated=dict(
+                body,
+                confirmed_violating_frames=8,
+                possible_violating_frames=8,
+                confirmed_episodes=1,
+            ),
+            s5={},
+            coverage={},
+            physical_frames=31,
+            artifact_sha256="f",
+            actual_speed_schedule_enabled=True,
+            speed_bins_measured_counts={},
+        )
+        m = {"M" + str(i) + "_x": 0 for i in range(12)}
+        m["M2_near_static_s"] = 0
+        parts = {k: 0 for k in PARTS}
+        parts.update(tag="x", M2_s=0)
+        for _ in range(2):
+            out = six_metrics(row, dict(tag="x", metrics=m), parts, supplement)
+            self.assertEqual(
+                (
+                    out["S2"]["status"],
+                    out["S2"]["confirmed_unknown_samples"],
+                    out["S2"]["deployed_possible_frames"],
+                    out["S2_raw"]["status"],
+                    out["S2_raw"]["confirmed_unknown_samples"],
+                ),
+                ("fail", 8, 8, "pass", 0),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

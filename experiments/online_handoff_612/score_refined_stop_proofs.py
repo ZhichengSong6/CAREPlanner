@@ -15,8 +15,8 @@ from compute_fixed_mount_mask import RobotGeometry
 from monitor_grid_replay import GRID, states_from_grid
 from observation_gain import STUDY, read, sha, write
 from replay_tracking_envelope_incident import stop_path
-from score_speed_stops import speed_stop_bounds
-from score_tracking_stops import GEO, stop_bounds
+from score_speed_stops import deployed_braking_response, speed_stop_bounds
+from score_tracking_stops import GEO, stop_bounds, stop_response_fields
 from signed_path_clearance import SignedGeometry
 from slow_motion_attribution import write_csv
 
@@ -58,12 +58,22 @@ def decisions(text):
             grid_stamp_ns=int(ms),
             reason="unknown",
         )
+        row.update(stop_response_fields(detail, row["native_margin_m"]))
+        old = re.findall(r"\boriginal_coarse_tests=(\d+)", detail)
+        if len(old) > 1 or bool(old) != ("physical_proof_floor_m" in row):
+            raise ValueError(
+                "Missing identity of original-F2 versus physical-reserve tests"
+            )
+        row["original_coarse_tests"] = int(old[0]) if old else row["tests"]
+        threshold = row.get("physical_proof_floor_m", row["native_margin_m"])
         if (
             row["min_proved_gap_m"] <= 0
             or row["tests"] < 1
             or row["fk"] < 1
             or row["fk"] > 24
-            or row["native_distance_lower_m"] > row["native_margin_m"] + 1e-6
+            or row["native_distance_lower_m"] > threshold + 1e-6
+            or row["original_coarse_tests"] > row["tests"]
+            or not row.get("calibrated_brake", True)
         ):
             raise ValueError("Unverified native F3 certificate")
         key = (
@@ -145,7 +155,13 @@ def verify(root, phase, tag):
     in_window = [
         x for x in receipt if w["start_ros_ns"] <= x["decision_ns"] <= w["end_ros_ns"]
     ]
-    owners = group_by_owner(in_window, actual["stops"])
+    trigger_ticks = [q for q in in_window if q["original_coarse_tests"]]
+    original_owners = group_by_owner(trigger_ticks, actual["stops"])
+    all_owners = group_by_owner(in_window, actual["stops"])
+    unique = {
+        (o["owner"], o["first"]["decision_ns"]): o for o in all_owners + original_owners
+    }
+    owners = list(unique.values())
     sys.path.insert(
         0,
         str(
@@ -162,6 +178,7 @@ def verify(root, phase, tag):
         ].items()
     }
     art = read(d / "f2/tracking_speed_envelope.json")
+    response, response_digest = deployed_braking_response(root, stage, tag)
     if (
         sha((d / "f2/tracking_speed_envelope.json").read_bytes())
         != actual["speed_artifact_sha256"]
@@ -240,12 +257,33 @@ def verify(root, phase, tag):
         o["independent_replay"] = speed_stop_bounds(
             model, geom, curve, types, fixed, art, stop_bounds, a, f
         )
+        o["independent_response_proof"] = speed_stop_bounds(
+            model, geom, curve, types, fixed, art, stop_bounds, a, f, response
+        )
     out = d / "f3/refined_proofs"
     out.mkdir(parents=True, exist_ok=True)
     evidence = out / (tag + ".txt.gz")
     with gzip.open(evidence, "wt") as f:
         f.write(signed_text)
-    status = [o["independent_replay"]["status"] for o in owners]
+
+    def joined(group):
+        for o in group:
+            witness = unique[o["owner"], o["first"]["decision_ns"]]
+            for key in (
+                "same_tracker_owner",
+                "independent_replay",
+                "independent_response_proof",
+            ):
+                if key in witness:
+                    o[key] = witness[key]
+        return group
+
+    original_owners, all_owners = joined(original_owners), joined(all_owners)
+    status = [o["independent_replay"]["status"] for o in original_owners]
+    physics = [
+        o.get("independent_response_proof", {}).get("status", "unresolved")
+        for o in all_owners
+    ]
     result = dict(
         tag=tag,
         scene=actual["scene"],
@@ -254,15 +292,29 @@ def verify(root, phase, tag):
             archive_sha256=actual["archive_sha256"],
             physical_bag_sha256=actual["bag_sha256"],
             native_receipts_sha256=sha(signed_text.encode()),
+            braking_response_sha256=response_digest,
         ),
         proved_control_ticks=len(in_window),
         cleared_coarse_enclosures=sum(r["tests"] for r in in_window),
-        distinct_execution_owners=len(owners),
-        unique_later_stopped=sum(bool(o["later_native_stops"]) for o in owners),
-        distinct_joined_to_actual_tracker=sum(o["same_tracker_owner"] for o in owners),
+        original_F2_enclosures_cleared=sum(
+            r["original_coarse_tests"] for r in in_window
+        ),
+        original_F2_would_stop_ticks=len(trigger_ticks),
+        only_added_buffer_test_ticks=len(in_window) - len(trigger_ticks),
+        distinct_execution_owners=len(original_owners),
+        distinct_owners_with_any_proof=len(all_owners),
+        unique_later_stopped=sum(
+            bool(o["later_native_stops"]) for o in original_owners
+        ),
+        distinct_joined_to_actual_tracker=sum(
+            o["same_tracker_owner"] for o in original_owners
+        ),
         independent_all_sweep_far=status.count("far"),
         independent_all_sweep_within=status.count("within"),
         independent_unresolved=status.count("unresolved"),
+        independent_physical_floor_far=physics.count("far"),
+        independent_physical_floor_within=physics.count("within"),
+        independent_physical_floor_unresolved=physics.count("unresolved"),
         minimum_native_proved_gap_m=min(
             (r["min_proved_gap_m"] for r in in_window), default=None
         ),
@@ -271,7 +323,8 @@ def verify(root, phase, tag):
         ),
         window_receipts=in_window,
         out_of_window=[x for x in receipt if x not in in_window],
-        owners=owners,
+        owners=original_owners,
+        all_proof_owners=all_owners,
     )
     write(out / (tag + ".json"), result)
     records = [read(p) for p in sorted(out.glob("c616*.json"))]
@@ -286,6 +339,7 @@ def verify(root, phase, tag):
                     "sources",
                     "window_receipts",
                     "owners",
+                    "all_proof_owners",
                     "out_of_window",
                     "window_ros_ns",
                 )
