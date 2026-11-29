@@ -16,11 +16,13 @@ from slow_motion_attribution import messages, rows
 
 
 CATEGORIES=("actuator_braking_or_latched","duplicate_shape","state_evidence","replacement_observation",
-            "safety_or_no_progress","other_native_block","gcdf_review","vbc_review","admission_before_review",
+            "safety_or_no_progress","min_replan_interval","other_native_block","gcdf_review","vbc_review","admission_before_review",
             "actual_local_solve","request_queued","ready_without_request","unresolved")
 
 
 def block_reason(reason):
+    if reason=="min_replan_interval":return "min_replan_interval"
+    if reason=="running_plan":return "actual_local_solve"
     if "duplicate" in reason:return "duplicate_shape"
     if "state_evidence" in reason:return "state_evidence"
     if "replacement" in reason or "observation" in reason:return "replacement_observation"
@@ -63,8 +65,20 @@ def cover(hold,observations):
     return dict(sums),dict(exposure),events
 
 
+def original_paths(root,stage,tag):
+    retained,archive,bounds=paths(root,stage,tag)
+    live=root/".runtime_tmp"/tag/"baseline/fixed/runtime"
+    log=live/"outputs/cdf_model_ab"/(tag+"_ros_logs")/"latest"
+    if list(log.glob("rosout.log*")):
+        actual,=live.glob("*live_"+tag+".zip")
+        if actual.resolve()!=archive.resolve() and digest(actual)!=digest(archive):
+            raise ValueError("Retained and original archive differ for "+tag)
+        return live,actual,bounds
+    return retained,archive,bounds
+
+
 def summarize_window(root,stage,tag,dest):
-    runtime,archive,bounds=paths(root,stage,tag)
+    runtime,archive,bounds=original_paths(root,stage,tag)
     trace=runtime/"outputs/cdf_model_ab"/(tag+"_observation.jsonl")
     origin=bounds["start_wall_unix_s"]
     timed=sorted((runtime/"outputs/cdf_model_ab"/(tag+"_ros_logs")/"latest").glob("rosout.log*"))
@@ -90,7 +104,7 @@ def summarize_window(root,stage,tag,dest):
         for e,n in zip(samples,samples[1:]):
             l,r=(int(q["wall_ns"])*1e-9-origin for q in (e,n));s=native_state(e)
             if r-l>.75 or s is None or s!=native_state(n) or e.get("mode_epoch")!=n.get("mode_epoch"):continue
-            priority=2 if s[0] in CATEGORIES[1:6] else 7
+            priority=2 if s[0] in CATEGORIES[1:7] else 7
             add_span(obs,priority,s[0],l*clock.scale,r*clock.scale,s[1]+":"+e["wall_ns"]+"-"+n["wall_ns"])
         def inner(a,b):return clock.inner(a*1e-9,b*1e-9)
         grants={(r.get("request_id"),r.get("mode_epoch"),r.get("query_stamp_ns")):t
