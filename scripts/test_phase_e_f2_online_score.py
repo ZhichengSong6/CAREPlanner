@@ -71,7 +71,7 @@ class Window(unittest.TestCase):
         t = np.array([7, 8])
         q = np.zeros((2, 7))
         mps = np.array([0.0, 0.035])
-        raw, tube, gaps = score_clearance(
+        raw, tube, deployed, gaps = score_clearance(
             g, t, q, mps, art, (prior, all_known, last, never, INF)
         )
         poses = g.poses(art["links"], q[:1])
@@ -89,6 +89,13 @@ class Window(unittest.TestCase):
             raw["possible_violating_frames"], raw["confirmed_violating_frames"]
         )
         self.assertEqual(tube["identical_clearance_bounds_frames"], 2)
+        self.assertEqual(tube, deployed)
+        fixed = {link: 0.009 for link in art["links"]}
+        _, _, other, sg = score_clearance(
+            g, t, q, mps, art, (prior, all_known, last, never, INF), fixed
+        )
+        np.testing.assert_allclose(sg[2], np.full((2, 2), direct - 0.009))
+        self.assertAlmostEqual(other["worst_definite_unknown"]["margin_m"], 0.009)
 
 
 if __name__ == "__main__":

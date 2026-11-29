@@ -102,7 +102,9 @@ def grid_near(center, reach):
     return replay.LO + replay.RES * ijk, cid, inside
 
 
-def score_clearance(geometry, times, q, speeds, artifact, knowledge):
+def score_clearance(
+    geometry, times, q, speeds, artifact, knowledge, deployed_fixed=None
+):
     """Exact nearest in each evidence set; a bounding sphere proves all omitted centers farther."""
     prior, known_by, through, possible, complete = knowledge
     prior = np.array(prior, bool)
@@ -112,11 +114,18 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
     plist = [p for p in geometry.primitives if p["link"] in links]
     poses = geometry.poses(links, q)
     bands = group_speed(speeds)
-    # axes [raw/inflated, definite/possible, physical frame]
+    # Axes: raw/F2/deployed, definite/possible, physical frame.
     n = len(times)
-    gap = np.full((2, 2, n), np.inf)
-    nearest_link = np.zeros((2, 2, n), np.int16)
-    nearest_xyz = np.zeros((2, 2, n, 3))
+    per_link = {}
+    for link in links:
+        dynamic = np.asarray(artifact["links"][link]["margin_m"])[bands]
+        deployed = (
+            dynamic if deployed_fixed is None else np.full(n, deployed_fixed[link])
+        )
+        per_link[link] = np.stack([np.zeros(n), dynamic, deployed])
+    gap = np.full((3, 2, n), np.inf)
+    nearest_link = np.zeros((3, 2, n), np.int16)
+    nearest_xyz = np.zeros((3, 2, n, 3))
     within_eps = 1e-8
     pending = np.arange(n)
     for cap in (0.035, 0.065, 0.12, 0.24, 0.5, 1.0, 2.5):
@@ -128,7 +137,7 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
             for p in plist:
                 link = p["link"]
                 li = links.index(link)
-                m = np.asarray(artifact["links"][link]["margin_m"])[bands[sel]]
+                m = per_link[link][:, sel]
                 mat = poses[link][sel] @ p["origin"]
                 cut = radius(p) + cap + m.max() + within_eps
                 xyz, cid, inside = grid_near(mat[:, :3, 3], cut)
@@ -147,7 +156,7 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
                     reduced = np.where(mask, ds, np.inf)
                     best = reduced.argmin(axis=1)
                     mins = reduced[np.arange(len(sel)), best]
-                    for level, value in enumerate((mins, mins - m)):
+                    for level, value in enumerate(mins - m):
                         improve = value < gap[level, k, sel]
                         use = sel[improve]
                         gap[level, k, use] = value[improve]
@@ -156,7 +165,7 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
         pending = pending[np.max(gap[:, :, pending], axis=(0, 1)) > cap]
     if len(pending) or not np.isfinite(gap).all():
         raise ValueError("Nearest unknown center is outside the search certificate")
-    if np.any(gap[:, 1] - gap[:, 0] > 1e-10) or np.any(gap[1] - gap[0] > 1e-10):
+    if np.any(gap[:, 1] - gap[:, 0] > 1e-10) or np.any(gap[1:] - gap[0] > 1e-10):
         raise ValueError("Clearance bounds are inconsistent")
 
     def summarize(level):
@@ -179,9 +188,7 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
                 link=link,
                 end_effector_speed_mps=float(speeds[j]),
                 bin=int(bands[j]),
-                margin_m=float(artifact["links"][link]["margin_m"][bands[j]])
-                if level
-                else 0.0,
+                margin_m=float(per_link[link][level, j]),
                 net_signed_clearance_m=float(gap[level, k, j]),
             )
 
@@ -203,7 +210,7 @@ def score_clearance(geometry, times, q, speeds, artifact, knowledge):
             source="full moving body; outward positive signed Euclidean solid-to-center distance less selected link margin; lower clearance uses all not-proven-known cells, upper uses guaranteed UNKNOWN, including outside the native grid",
         )
 
-    return summarize(0), summarize(1), gap
+    return summarize(0), summarize(1), summarize(2), gap
 
 
 def run(root, stage, tag, dst, s5_only=False):
@@ -235,12 +242,36 @@ def run(root, stage, tag, dst, s5_only=False):
     if endpoint[2] != artifact["endpoint_urdf_sha256"]:
         raise ValueError("EE extrinsic model mismatch")
     active = rec["actual_environment"].get("CARE_SPEED_SCHEDULED_MARGIN") == "true"
-    if active:
-        deployed = runtime / "tracking_speed_envelope.json"
-        if not deployed.exists():
-            deployed = tmp / "baseline/fixed/runtime/tracking_speed_envelope.json"
-        if not deployed.is_file() or sha(deployed) != sha(artifact_file):
-            raise ValueError("Unverified active F2 model")
+    old = root / STUDY / "612_round5/e1/tracking_envelope.json"
+    deployed_name = (
+        "tracking_speed_envelope.json" if active else "tracking_envelope.json"
+    )
+    deployed = next(
+        (
+            p / deployed_name
+            for p in (runtime, tmp / "baseline/fixed/runtime")
+            if (p / deployed_name).is_file()
+        ),
+        None,
+    )
+    expected = artifact_file if active else old
+    deployment_info = case / "deployment.json"
+    retained_signature = (
+        read(deployment_info)["handoff_612_changes"].get(deployed_name)
+        if deployment_info.is_file()
+        else None
+    )
+    if (
+        deployed is None or sha(deployed) != sha(expected)
+    ) and retained_signature != sha(expected):
+        raise ValueError("Unverified deployed tracking margin")
+    if rec["actual_environment"].get("CARE_TRACKING_SAFETY_MARGIN") != "true":
+        raise ValueError("Tracking safety margin inactive")
+    fixed = (
+        None
+        if active
+        else {l: r["tracking_inflation_m"] for l, r in read(old)["links"].items()}
+    )
     with ZipFile(archive) as z:
         data, times, q, speeds, align, bhash = aligned_tracking(g, z, lo, hi)
         s5, byrole, trans = evaluate({tag: data}, artifact)
@@ -250,6 +281,7 @@ def run(root, stage, tag, dst, s5_only=False):
             tag=tag,
             artifact_sha256=sha(artifact_file),
             actual_speed_schedule_enabled=active,
+            deployed_tracking_artifact_sha256=sha(expected),
             archive_sha256=sha(archive),
             bag_sha256=bhash,
             urdf_sha256=g.sha,
@@ -278,13 +310,16 @@ def run(root, stage, tag, dst, s5_only=False):
                 )
             prior, possible, _hit, complete = possible_inputs(z, stage, tag)
             known, through, _occupied, files = native_knowledge(case, prior, initial)
-            out["s2_raw"], out["s2_inflated"], gaps = score_clearance(
-                g,
-                times,
-                q,
-                speeds,
-                artifact,
-                (prior, known, through, possible, complete),
+            out["s2_raw"], out["s2_inflated"], out["s2_deployed"], gaps = (
+                score_clearance(
+                    g,
+                    times,
+                    q,
+                    speeds,
+                    artifact,
+                    (prior, known, through, possible, complete),
+                    fixed,
+                )
             )
             out["coverage"] = dict(
                 map_epoch=files,
@@ -312,6 +347,8 @@ def run(root, stage, tag, dst, s5_only=False):
                 raw_possible=gaps[0, 1],
                 inflated_definite=gaps[1, 0],
                 inflated_possible=gaps[1, 1],
+                deployed_definite=gaps[2, 0],
+                deployed_possible=gaps[2, 1],
             )
             out["clearance_frames_sha256"] = sha(target)
     save_json(dst, out)
@@ -329,7 +366,7 @@ def run(root, stage, tag, dst, s5_only=False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
-    p.add_argument("--stage", choices=["base", "f1", "f2", "f3"], required=True)
+    p.add_argument("--stage", choices=["base", "f1", "f2", "f3", "f5"], required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--s5-only", action="store_true")
     p.add_argument("--output", type=Path)
