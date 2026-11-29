@@ -119,7 +119,16 @@ def inspect(optics, body, heads, target, source_map=None):
     return why, rays, pix, obj, hits, self_free
 
 
-def inverse(scene, sid, n, rng, world_guided, ground_corner=False):
+def inverse(
+    scene,
+    sid,
+    n,
+    rng,
+    world_guided,
+    ground_corner=False,
+    target_flat=TARGET,
+    start_q=None,
+):
     optics = scene.optics
     robot = optics.robot
     head = FRAMES[sid]
@@ -134,16 +143,22 @@ def inverse(scene, sid, n, rng, world_guided, ground_corner=False):
         cursor = joint.parent
     active = np.array([i for i, j in enumerate(joints) if j.name in path])
     q = np.clip(
-        rng.normal(size=(n, 7)) * rng.choice([0.08, 0.20, 0.40, 0.8, 1.6], size=(n, 1)),
+        (0.0 if start_q is None else start_q)
+        + rng.normal(size=(n, 7))
+        * rng.choice([0.08, 0.20, 0.40, 0.8, 1.6], size=(n, 1)),
         scene.cert.lower,
         scene.cert.upper,
     )
     q[n * 3 // 4 :] = rng.uniform(
         scene.cert.lower, scene.cert.upper, (n - n * 3 // 4, 7)
     )
-    target = replay.COORDS[TARGET] + rng.uniform(-0.023, 0.023, (n, 3))
+    target = replay.COORDS[target_flat] + rng.uniform(-0.023, 0.023, (n, 3))
     px = rng.integers(len(optics.pixels), size=n)
     if ground_corner:
+        if target_flat != TARGET:
+            raise ValueError(
+                "This extreme ground tangent sampler is specific to the 20623 cube height"
+            )
         # For a ground return below this high target, only the outer pixel
         # angles can span 0.725 m between near and far optical-z limits.
         target[:, 2] = rng.uniform(0.725001, 0.742, n)

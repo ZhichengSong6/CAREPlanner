@@ -130,7 +130,12 @@ def run(s, c):
     arrays = [
         ("native_starts", np.array([a["q"] for a in s.map_info["source_windows"]]))
     ]
-    for f in ("target_views.npz", "refined_views.npz", "collision_refined_views.npz"):
+    for f in (
+        "target_views.npz",
+        "refined_views.npz",
+        "collision_refined_views.npz",
+        "original_goal_targeted_ik.npz",
+    ):
         if (out / f).is_file():
             arrays.append((f, np.load(out / f)["q"]))
     arrays.append(("goal_branches", s.branches))

@@ -72,6 +72,12 @@ def summarize(root):
                 mt = source["native_starts"][0]
                 s6 = source["S6"]
                 left = study["certifiable_goal_Pose_lower_blockers"]
+                physical_history = directory / "h2_source_preceding_history.json"
+                targeted = directory / (name + "_" + m + "_targeted_original_goal.json")
+                extra_study = read(targeted) if targeted.is_file() else None
+                qualified_goal = bool(
+                    goal or (extra_study and extra_study["complete_certified_task"])
+                )
                 extra = directory / (name + "_" + m + "_dependencies.json")
                 deps = read(extra) if extra.exists() else None
                 approach = directory / (name + "_" + m + "_goal_approach.json")
@@ -123,8 +129,37 @@ def summarize(root):
                     original_goal_all_q_on_initial_map=study[
                         "measured_start_unknown_goal_theorem"
                     ],
-                    original_pose_and_approach_received_certificate=bool(goal),
-                    original_goal_witness=goal,
+                    original_pose_and_approach_received_certificate=qualified_goal,
+                    supplemental_goal_focused_test=dict(
+                        path=str(targeted.relative_to(out)),
+                        sha256=sha(targeted),
+                        terminal_remaining=extra_study[
+                            "remaining_for_this_specific_goal_after_supplementary_views"
+                        ],
+                        certified_task=extra_study["complete_certified_task"],
+                        tested=extra_study["counters"],
+                        overlapping_held_failure_reasons=extra_study[
+                            "overlapping_held_failure_reasons"
+                        ],
+                    )
+                    if extra_study
+                    else None,
+                    recorded_preceding_hold_history=dict(
+                        path=str(physical_history.relative_to(out)),
+                        sha256=sha(physical_history),
+                        all_initial_zero_hold=all(
+                            r["observed_initial_zero_hold"]
+                            for r in read(physical_history)["cases"]
+                        ),
+                        signed_owners=sum(
+                            r["has_signed_owner"]
+                            for r in read(physical_history)["cases"]
+                        ),
+                    )
+                    if physical_history.is_file()
+                    else None,
+                    original_goal_witness=goal
+                    or (extra_study["complete_task_receipt"] if extra_study else None),
                     original_task_closest_endpoint_and_approach=dict(
                         path=str(approach.relative_to(out)),
                         sha256=sha(approach),
@@ -133,6 +168,17 @@ def summarize(root):
                         map_known=prev["known"],
                         prior_accepted_actions=len(prev["preceding_accepted_steps"]),
                         physically_clear_approach_profiles=len(clear_profiles),
+                        physical_and_grid_problems=dict(
+                            Counter(
+                                issue
+                                for r in prev["full_approach_from_preceding_endpoint"]
+                                for issue in r["issues"]
+                            )
+                        ),
+                        with_known_occupied=sum(
+                            bool(r["occupied_cells_and_link_bits"])
+                            for r in prev["full_approach_from_preceding_endpoint"]
+                        ),
                         min_remaining_approach_unknowns_among_clear_profiles=min_approach,
                     )
                     if prev
@@ -212,7 +258,15 @@ def summarize(root):
                         eight_heads_held_and_fused_s_max=max(
                             (r["all_head_settled_s"] for r in tag), default=None
                         ),
-                        original_goal_approach_and_hold_verified=bool(goal),
+                        original_goal_approach_and_hold_verified=qualified_goal,
+                        extra_body_targeted_task=extra_study["complete_certified_task"]
+                        if extra_study
+                        else None,
+                        extra_body_targeted_remaining=extra_study[
+                            "remaining_for_this_specific_goal_after_supplementary_views"
+                        ]
+                        if extra_study
+                        else None,
                         terminal_IK_branches=study["verified_tolerance_ik_branches"],
                         goal_candidate_approach_profiles_clear=len(clear_profiles)
                         if prev
@@ -265,6 +319,7 @@ def summarize(root):
             if validation
             else None,
             one_gridded_camera_model="8 physical heads × 1260 measured stride-8 directions, no fabricated sky return, persistent occupied, source-authenticated 291-cell q0 prior, no map exemption for 22 installation voxels.",
+            counterfactual_start="Both alternative mappers start from identical actual per-scene map snapshots. Only free-cell traversal on subsequent rays changes; all original directions, external/self returns, near/far cutoffs, physical masks and endpoint protection are preserved. The 16937 comparison separately replays actual same-token G5 payloads and adapter outputs.",
             physical_time="All reported motion time is simulated time. Frames are acquired at original physical-head times and become available no earlier than the fused packet stamp. New ROS scheduling time and any native signature require an online experiment.",
         ),
     )
@@ -307,13 +362,41 @@ def summarize(root):
             "",
             "原 G5 的 16937 已对同一批原始和过滤后点云重算。原生 25 mm 的三次自由写格射线数均为 0，10 mm 也均为 0，精确穿格有 49、77、78 条，分布在 7、11、11 个有效包。三种规则均保留 25 mm 端点保护。原目标是否可达仍需独立检查轨迹和终点。",
             "",
+            "三种写格实验从每个场景同一张真实起始地图出发，只改变之后回波的穿格规则。G5 的 16937 单独使用历史原始射线和原时间戳。20623 使用的是在待测试姿态下对原 Gazebo 场景的物理光线预测，首次融合时间是此前真实源包时钟给出的下界。",
+            "",
             "路径搜索在同一张前序图上先检查完整的连杆扫掠，再按源包时刻更新运动途中和保持姿态的栅格，最后复查新增占据。动作采用同步梯形速度曲线。已接纳的节点按累计时间出队，每层有明示的构型和扩展预算。各 mapper 的 search.json 保存每一层的数量、拒绝原因、初始地图上与 IK 无关的阻挡证明及仍有缺格的实际候选。未取得原目标证书时，有限搜索之外的路线仍待查。",
             "",
             "实际速度的路径认证和 H3 全速度域预检分别保存在各场景的 source_checks 文件。G2 在最高支持速度下有五条连杆的半径超过地图短边的一半，整个工作区均无法通过这个全域判据。全部复核样本上，link1 的 10 mm 包络与四块安装体素完整方盒的最小净距各为 19.5 mm。阶段保持实验使用原 Gazebo 模型，运动连杆的重力项为关闭状态。",
             "",
+            "三个 G5 源窗和空场起点各有连续 104 帧真实参考覆盖此前 1.03 s。各窗参考保持在同一位置，实测关节速度绝对值均小于 2.3×10⁻¹⁵ rad/s。跟踪器记录了 initial_zero_hold 且签发时间戳始终为零。H4 从这段已观测历史计算分阶段余量。线上 measured-start 缺少前一段签发身份时使用全相位，七条运动连杆均缺少巡航零速档。",
+            "",
+            "原目标表的最后一列只计没有自碰、物理世界接触、已知占据及地图越界的直达方案。横线表示所有已测试速度另有上述阻挡，逐速的体素集合、连杆及误差保存在相应 goal_approach.json。",
+            "",
             "逐姿态的终点及直达路径阻挡集合包含体素索引和连杆位标，分片文件的 SHA256 见 results.json。实际源包的计数见 g5_actual_16937.csv。可执行目标保存在相邻 h5 目录，每次运行仍由实时审核决定签发。",
         ]
     )
+    if any(r["extra_body_targeted_remaining"] is not None for r in rows):
+        paragraphs.extend(
+            [
+                "",
+                "对原始目标仍缺证据的机体栅格又按空间最远点选取代表，分别对八个物理头作逆解和真实射线重放。逐构型的物理首失原因及原图上能够认证的后续路径见各场景的 original_goal_targeted_ik.json 和 targeted_original_goal.json。",
+            ]
+        )
+        for e in cases:
+            audit = e["supplemental_goal_focused_test"]
+            if e["envelope"] == "h2" and e["mapper"] == "native25" and audit:
+                counts = audit["tested"]
+                fail = audit["overlapping_held_failure_reasons"]
+                paragraphs.append(
+                    f"{e['scene']} 原生 25 mm 的定向逆解中，{counts.get('optically_valid_and_physically_clear', 0)} 个观测构型有真实世界回波且通过原几何碰撞检查。满足当前地图上分阶段保持包络的有 {counts.get('also_phase_hold_clear_on_preceding_map', 0)} 个，{fail.get('only_missing_free_evidence', 0)} 个只缺自由证据，{fail.get('known_occupied', 0)} 个还与已知占据格的预算相交。逐构型阻挡清单另存为压缩 JSON。"
+                )
+    if (out / "optical_histogram.svg").exists():
+        paragraphs.extend(
+            [
+                "",
+                "七类首失原因按通过物理碰撞检查的姿态与传感器头计数。[八头光路失败分布](optical_histogram.svg)",
+            ]
+        )
     if validation:
         paragraphs.extend(
             [

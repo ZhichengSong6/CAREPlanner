@@ -13,11 +13,24 @@ sys.path.insert(0, str(W / "experiments/online_handoff_612"))
 from h4_route_replay import measure
 from h4_scene import TARGET, replay
 from h4_certification import Contract, motion_knots
+from h4_residual_views import representatives
+from h4_start_phase import covering_samples
 from oracle_path import LINKS
 from unified_margin import UnsupportedSpeed
 
 
 class SourceClockTest(unittest.TestCase):
+    def test_residual_sampling_retains_distinct_spatial_extremes_and_preceding_clock(
+        self,
+    ):
+        self.assertEqual(representatives([10, 9, 11, 9, 10], 3), [9, 11, 10])
+        self.assertEqual(representatives([], 4), [])
+        times = np.array([10, 22, 35, 49, 55])
+        sl = covering_samples(times, 24, 50)
+        self.assertEqual(times[sl].tolist(), [22, 35, 49])
+        with self.assertRaises(ValueError):
+            covering_samples([10, 22, 20], 15, 30)
+
     def test_triangular_motion_has_one_apex_and_unsupported_crossed_bins_reject(self):
         self.assertEqual(
             motion_knots([0.0, 0.5, 0.5 + 2e-16, 1.0]).tolist(), [0.0, 0.5, 1.0]

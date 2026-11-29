@@ -9,12 +9,15 @@ from h4_blocker_receipts import run as receipts
 from h4_certification import Contract
 from h4_dependencies import run as dependencies
 from h4_fast_profiles import run as fast
+from h4_goal_approach import audit as goal_approach
 from h4_optical_ledger import read_view_bank
 from h4_paired_witness import run as pair
 from h4_plan import Search
 from h4_route_replay import verify
+from h4_residual_views import audit as residual_routes, make_bank as residual_ik
 from h4_scene import Scene
 from h4_source_checks import run as checks
+from h4_start_phase import audit as reference_history
 from h4_view_search import MODES
 
 
@@ -93,7 +96,19 @@ if __name__ == "__main__":
     p.add_argument(
         "--stage",
         required=True,
-        choices=["seed", "fast", "dependency", "graph", "source", "receipts", "paired"],
+        choices=[
+            "seed",
+            "fast",
+            "dependency",
+            "graph",
+            "source",
+            "receipts",
+            "paired",
+            "goal",
+            "residual-ik",
+            "residual-routes",
+            "reference-history",
+        ],
     )
     p.add_argument("--expanded-limit", type=int, default=30)
     p.add_argument("--degree", type=int, default=8)
@@ -117,5 +132,15 @@ if __name__ == "__main__":
         Search(s, c, a.mode, "certified_graph").run(a.expanded_limit, a.degree)
     elif a.stage == "source":
         checks(s, c)
+    elif a.stage == "goal":
+        goal_approach(s, c, a.mode, "certified_graph")
+    elif a.stage == "residual-ik":
+        residual_ik(s, 96)
+    elif a.stage == "residual-routes":
+        residual_routes(s, c, a.mode, 32)
+    elif a.stage == "reference-history":
+        if not a.phase_table:
+            p.error("reference-history requires the frozen phase durations")
+        reference_history(s, a.phase_table)
     else:
         receipts(s, c, 0.1, a.start, a.stop)
