@@ -68,6 +68,43 @@ class SourceClockTest(unittest.TestCase):
         self.assertIsNone(receipt["first_target_external_free_write"])
         self.assertEqual(state[TARGET], 2)
 
+    def test_a_nonprior_free_cell_can_expire_while_the_original_prior_stays_known(self):
+        grid = np.zeros(replay.N, np.uint8)
+        grid[[TARGET, TARGET + 1]] = 1
+        prior = np.zeros_like(grid)
+        prior[TARGET + 1] = 1
+        scene = SimpleNamespace(
+            clock=SimpleNamespace(
+                duration=100.0,
+                settle_until=lambda x, y: 1.0,
+                events=lambda x, y: {0.9: [0]},
+            ),
+            full_image=lambda *args: (np.zeros_like(grid), []),
+            clock_identity={},
+            tick=dict(map_origin_ros_ns=10**9),
+            prior=prior,
+            max_free_age=1.0,
+        )
+        seen = np.zeros(replay.N)
+        seen[TARGET] = -0.5
+        seen[TARGET + 1] = np.inf
+        c = SimpleNamespace(settle=0.0, table=SimpleNamespace(sha256="0" * 64))
+        out, r = measure(
+            scene,
+            c,
+            "native25",
+            grid,
+            np.zeros(7),
+            np.zeros(7),
+            0.1,
+            0.0,
+            last_seen=seen,
+            needed=np.array([TARGET, TARGET + 1]),
+        )
+        self.assertEqual(out[TARGET], 0)
+        self.assertEqual(out[TARGET + 1], 1)
+        self.assertEqual(r["source_expiry_unconfirmed_required_centres"], [TARGET])
+
 
 if __name__ == "__main__":
     unittest.main()

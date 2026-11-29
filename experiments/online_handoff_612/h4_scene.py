@@ -1,6 +1,7 @@
 """Source identities and calibrated eight-head geometry for round-eight case014."""
 
 from pathlib import Path
+import re
 from zipfile import ZipFile
 
 import numpy as np
@@ -81,6 +82,7 @@ class Scene:
             )
         self.q0 = np.zeros(7)
         self.grid, self.map_info = self.native_map()
+        self.max_free_age = self.source_free_age()
         own = self.map_info["source_windows"][0]["tag"]
         if (self.out / "source_clocks" / (own + ".json")).is_file():
             self.load_source_clock(own)
@@ -90,6 +92,55 @@ class Scene:
         for folder in sorted((self.old / "exploration").glob(scene + "_617*")):
             branches.extend(read(folder / "goal_branches.json")["q"])
         self.branches = np.unique(np.array(branches), axis=0)
+
+    def source_free_age(self):
+        path = self.out / ("source_decay_" + self.scene + ".json")
+        if path.is_file():
+            record = read(path)
+            if record["grid_file_sha256"] != self.map_info["states_file_sha256"]:
+                raise ValueError("Temporal source contract belongs to another map")
+            return record["last_free_age_s"]
+        rows = []
+        for sample in self.map_info["source_windows"]:
+            case, arc, _ = archive_case(self.root, sample["tag"])
+            with ZipFile(arc) as z:
+                log = z.read("logs/controlled.log").decode(errors="replace")
+            expr = (
+                r"/confidence_map_node/confidence_map/temporal_decay_time:\s*([0-9.]+)"
+            )
+            decay = float(re.search(expr, log).group(1))
+            header = (
+                case
+                / "baseline/fixed/runtime/src/care_confidence_map/include/care_confidence_map/tracking_evidence_grid.hpp"
+            )
+            max_age = float(
+                re.search(
+                    r"tracking_grid_max_age_s\s*=\s*([.0-9]+)", header.read_text()
+                ).group(1)
+            )
+            rows.append(
+                dict(
+                    tag=sample["tag"],
+                    archive_sha256=sample["archive_sha256"],
+                    source_header_sha256=sha(header),
+                    temporal_decay_time_s=decay,
+                    tracking_grid_max_age_s=max_age,
+                    last_free_age_s=decay * np.log(2.0) - max_age,
+                )
+            )
+        ages = {r["last_free_age_s"] for r in rows}
+        if len(ages) != 1:
+            raise ValueError("The source maps require separate membership clocks")
+        age = ages.pop()
+        save_json(
+            path,
+            dict(
+                source_windows=rows,
+                last_free_age_s=age,
+                grid_file_sha256=self.map_info["states_file_sha256"],
+            ),
+        )
+        return age
 
     def load_source_clock(self, tag):
         source = next(r for r in self.map_info["source_windows"] if r["tag"] == tag)
@@ -214,11 +265,19 @@ class Scene:
 
     def full_image(self, q, mode, heads=None):
         body, cameras = self.optics.frames(np.atleast_2d(q))
+        return self.image_at_frames(body[0], cameras[0], mode, heads)
+
+    def image_at_frames(self, body, cameras, mode, heads=None):
         image = np.zeros(replay.N, np.uint8)
         witness = []
         for sid in range(8) if heads is None else heads:
-            head = cameras[0, sid]
-            rays = self.optics.rays(body[0], head)
+            head = cameras[sid]
+            rays = self.optics.rays(body, head)
+            if mode == "native25":
+                ordinary = self.optics.map_rays(head, rays)[0]
+                np.maximum(image, ordinary, out=image)
+                if not ordinary[TARGET]:
+                    continue
             rows, a, b, occupied = adapt(head, self.optics.pixels, rays)
             _, flags, dist = trace(a, b, occupied, mode, TARGET, image)
             for j in np.flatnonzero(flags):

@@ -58,8 +58,30 @@ def before_target_cells(w):
     return flat[flat != TARGET]
 
 
+def initial_last_seen(scene):
+    # All originals have nonnegative ROS time. Using zero absolute stamp for
+    # un-timestamped native free cells is conservative and requires no backdating.
+    anchor = scene.tick.get(
+        "map_origin_ros_ns", scene.map_info["source_windows"][0]["grid_header_ns"]
+    )
+    seen = np.full(replay.N, -float(anchor) * 1e-9)
+    seen[(scene.prior > 0) | (scene.grid == 2)] = np.inf
+    return seen
+
+
 def measure(
-    scene, contract, mode, state, a, b, peak, start, min_hold=0.0, detail=False
+    scene,
+    contract,
+    mode,
+    state,
+    a,
+    b,
+    peak,
+    start,
+    min_hold=0.0,
+    detail=False,
+    last_seen=None,
+    needed=None,
 ):
     motion = Motion(a, b, peak)
     end = start + motion.duration
@@ -70,6 +92,7 @@ def measure(
     after = state.copy()
     counts = [0] * 8
     total_pos = [0] * 8
+    uncertain = set()
     deliveries = []
     for t, heads in sorted(scene.clock.events(start, final).items()):
         for h in heads:
@@ -83,9 +106,31 @@ def measure(
                 else t
             )
             deliveries.append((fused, t, h, identity))
+    epochs = np.unique([d[1] for d in deliveries])
+    qs = motion.sample(epochs - start)[0]
+    frames = (
+        scene.optics.frames(qs)
+        if len(qs) and hasattr(scene, "image_at_frames")
+        else None
+    )
     for fused, t, h, identity in sorted(deliveries, key=lambda x: x[:3]):
-        q = motion.sample(t - start)[0]
-        packet, w = scene.full_image(q, mode, [h])
+        if (
+            last_seen is not None
+            and fused + scene.tick.get("map_origin_ros_ns", 0) * 1e-9
+            >= scene.max_free_age
+        ):
+            old = (after == 1) & (last_seen <= fused - scene.max_free_age)
+            if needed is not None:
+                uncertain.update(needed[old[needed]].tolist())
+            after[old] = 0
+        index = int(np.searchsorted(epochs, t))
+        q = qs[index]
+        if frames is not None:
+            packet, w = scene.image_at_frames(
+                frames[0][index], frames[1][index], mode, [h]
+            )
+        else:
+            packet, w = scene.full_image(q, mode, [h])
         counts[h] += 1
         if detail:
             free = np.flatnonzero((after == 0) & (packet == 1))
@@ -131,10 +176,23 @@ def measure(
                     )
                 )
         np.maximum(after, packet, out=after)
+        if last_seen is not None:
+            last_seen[(packet == 1) & (after == 1) & (scene.prior == 0)] = fused
+            last_seen[packet == 2] = np.inf
     available = max([final] + [d[0] for d in deliveries])
+    if (
+        last_seen is not None
+        and available + scene.tick.get("map_origin_ros_ns", 0) * 1e-9
+        >= scene.max_free_age
+    ):
+        old = (after == 1) & (last_seen <= available - scene.max_free_age)
+        if needed is not None:
+            uncertain.update(needed[old[needed]].tolist())
+        after[old] = 0
     summary = dict(
         start_s=start,
         motion_end_s=end,
+        source_expiry_unconfirmed_required_centres=sorted(uncertain),
         all_heads_observed_at_end_s=final,
         all_exposures_fused_s=available,
         calibration_sha256=contract.table.sha256,
@@ -178,6 +236,7 @@ def verify(scene, contract, mode, moves, out):
     state = scene.grid.copy()
     steps = []
     packets = []
+    last_seen = initial_last_seen(scene)
     for item in moves:
         b = np.asarray(item["q"])
         v = item["speed"]
@@ -196,9 +255,14 @@ def verify(scene, contract, mode, moves, out):
             t,
             item.get("minimum_hold", 0.0),
             True,
+            last_seen,
+            cert.u,
         )
         final = cert.describe(next_state)
-        if not cert.allowed(next_state):
+        if (
+            not cert.allowed(next_state)
+            or step["source_expiry_unconfirmed_required_centres"]
+        ):
             raise ValueError(
                 "A route exposure introduced an occupied centre in its swept envelope: "
                 + str(final)
