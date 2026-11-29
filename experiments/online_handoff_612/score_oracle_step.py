@@ -1,12 +1,13 @@
 """Score the physical, map and packet outcomes of one directed G4 step under its actual E4 token."""
 import argparse
+import csv
 from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
 
 from audit_mount_envelope import open_bag
-from audit_viewpoint_windows import audit
+from audit_viewpoint_windows import audit, ros_fields
 from calibrate_tracking_envelope import save_json, sha
 from monitor_grid_replay import GRID, states_from_grid
 from observation_gain import STUDY, read
@@ -47,6 +48,59 @@ def nearest_stop(t,velocity,applied,target,lo,hi,require_target=False):
         if len(prev) and t[i]-prev[-1,0]<=50000000 and prev[-1,1]<=1e-6:
             return int(t[i])
     return None
+
+
+def report_sessions(root, out, tags):
+    """Preserve all original and corrected attempts with their actual ownership and decisions."""
+    table = []
+    details = []
+    for tag in tags:
+        case, archive, _ = archive_case(root, tag)
+        score_record = read(out/(tag+"_directed.json"))
+        audit_record = read(out/(tag+"_viewpoint.json"))
+        receipt = read(case/"baseline/runs"/(tag+".json"))
+        if receipt["result"]["archive_sha256"] != score_record["archive_sha256"]:
+            raise ValueError("Score belongs to a different archive for " + tag)
+        with ZipFile(archive) as z:
+            reviews = list(ros_fields(z, "verification_outcome"))
+        offers = {int(o["id"]):o for o in audit_record["sessions"]}
+        for session in score_record["sessions"] or [{}]:
+            offer = offers.get(int(session.get("id", 0)), {})
+            raws = set(offer.get("raw_segments", []))
+            decisions = []
+            for at, fields in reviews:
+                if int(fields.get("raw_candidate_stamp_ns", 0)) not in raws:
+                    continue
+                decisions.append(dict(stamp_ns=at, **{k:fields.get(k) for k in
+                    ("raw_candidate_stamp_ns", "audited_trajectory_stamp_ns", "execution_stamp_ns", "committed",
+                     "result", "safety_gate", "failure_kind", "blocker_cell", "unified_check", "path_signature")}))
+            gain = session.get("gain", {})
+            proofs = session.get("raw_packet_proofs", [])
+            row = dict(tag=tag, id=offer.get("id"), offer_epoch=offer.get("epoch"),
+                       reference_ready_epoch=offer.get("reference_ready_epoch"),
+                       first_exposure_ns=offer.get("first_exposure_ns"),
+                       initial_known_cells=offer.get("source_known_count"), accepted=session.get("accepted", False),
+                       token_ms=(session["end_ns"]-session["begin_ns"])/1e6 if session.get("accepted") else None,
+                       raw_candidates=len(raws), signed=session.get("issued_segments", 0),
+                       first_applied_ns=session.get("first_applied_nonzero_ns"),
+                       signed_to_first_command_ms=session.get("signed_to_first_nonzero_ms"),
+                       reached_q1_ns=session.get("first_measured_arrival_ns"), settled_at_q1_ns=session.get("settled_at_q1_ns"),
+                       d_min_mm=score_record["whole_window_d_min_m"]*1000,
+                       execution_violations=score_record["execution_audit_unsafe"],
+                       map_first_known_ns=(session.get("target_first_known_snapshot") or {}).get("stamp_ns"),
+                       proven_packets=len(proofs), predicted_gain=gain.get("expected"),
+                       actual_gain=gain.get("observed"), gain_relative_error=gain.get("relative_count_error"),
+                       end=session.get("end_reason", "no_accepted_directed_step"), O2=session.get("success", False))
+            table.append(row)
+            details.append(dict(**row, archive_sha256=score_record["archive_sha256"],
+                                raw_candidates_ns=sorted(raws), signed_reviews=decisions,
+                                packet_witnesses=proofs, native_outcomes=offer.get("native", [])))
+    save_json(out/"step_evidence.json", details)
+    with (out/"directed_results.csv").open("w",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=table[0].keys())
+        writer.writeheader()
+        writer.writerows(table)
+    return table
 
 
 def score(root,out,tag,oracle):
@@ -139,7 +193,10 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
     p.add_argument("--oracle",type=Path,required=True);p.add_argument("tags",nargs="+")
+    p.add_argument("--summary-only",action="store_true",help="Join completed scores to original raw candidate verdicts")
     a=p.parse_args()
-    for tag in a.tags:
-        x=score(a.workspace.resolve(),a.output.resolve(),tag,a.oracle.resolve())
-        print(tag,x["succeeded"],len(x["sessions"]),x["confirmed_packets"],flush=True)
+    if not a.summary_only:
+        for tag in a.tags:
+            x=score(a.workspace.resolve(),a.output.resolve(),tag,a.oracle.resolve())
+            print(tag,x["succeeded"],len(x["sessions"]),x["confirmed_packets"],flush=True)
+    report_sessions(a.workspace.resolve(),a.output.resolve(),a.tags)
