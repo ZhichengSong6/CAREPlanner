@@ -52,6 +52,24 @@ class RoundThreeWindowTest(unittest.TestCase):
             trial("c616f3empty3", "COMPLETE", False)
             self.assertEqual(completed_f3_windows(root), {("empty", "1"), ("empty", "2")})
 
+    def test_owner_retry_is_exclusive_to_finished_prearm_failure(self):
+        from run_final_owner_window import failed_before_arm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp) / "original"
+            runs = case / "baseline/runs"
+            runs.mkdir(parents=True)
+            receipt = runs / "original.json"
+            (case / "supervisor.cleanup.json").touch()
+            for armed, tripped, eligible in ((False, False, True), (True, False, False), (False, True, False)):
+                error = repr(AssertionError({"contact_guard": {
+                    "finished": True, "armed": armed, "tripped": tripped}}))
+                r = {"status": "ERROR_OR_CONTACT_ABORT", "error": error}
+                receipt.write_text(json.dumps(r))
+                self.assertEqual(failed_before_arm(case), eligible)
+                receipt.write_text(json.dumps(dict(r, result={"benchmark_window": {"valid": True}})))
+                self.assertFalse(failed_before_arm(case))
+
     def test_chain_directed_run_preserves_frozen_configuration(self):
         base = round3_switches("slow_measure")
         chain = round3_switches("chain")

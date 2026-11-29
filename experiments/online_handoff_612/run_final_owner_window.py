@@ -1,6 +1,7 @@
 """Freeze and run the single additional F1 owner-return window on the original F2 empty seed."""
 
 import argparse
+import ast
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ from run_baseline import checked_snapshot, round3_switches, run
 
 
 TAG = "c616ownerempty2"
+PREARM_RETRY = "c616ownerrempty2"
 CONTROL = "c616f2rempty2"
 PRODUCTION = "3ffb518"
 PLANNER = "local_sparse_scp_planner_node"
@@ -33,6 +35,26 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def failed_before_arm(case):
+    tag = case.name
+    if not (case / "supervisor.cleanup.json").is_file():
+        return False
+    record = read(case / "baseline/runs" / (tag + ".json"))
+    if record["status"] != "ERROR_OR_CONTACT_ABORT" or record.get("result", {}).get(
+        "benchmark_window"
+    ):
+        return False
+    error = re.fullmatch(r"AssertionError\((.*)\)", record.get("error", ""))
+    if not error:
+        return False
+    guard = ast.literal_eval(error[1]).get("contact_guard", {})
+    return (
+        guard.get("finished") is True
+        and guard.get("armed") is False
+        and guard.get("tripped") is False
+    )
+
+
 def completed_f3_windows(root):
     completed = set()
     for scratch in (root / ".runtime_tmp").glob("c616f3*"):
@@ -50,7 +72,7 @@ def completed_f3_windows(root):
     return completed
 
 
-def freeze(root):
+def freeze(root, tag=TAG):
     work = Path(__file__).resolve().parents[2]
     tmp = root / ".runtime_tmp"
     study = root / STUDY
@@ -94,9 +116,9 @@ def freeze(root):
         raise ValueError("More than one switch changed")
     out = phase / "f1r"
     save(
-        out / "frozen_inputs.json",
+        out / ("frozen_inputs.json" if tag == TAG else tag + "_frozen_inputs.json"),
         dict(
-            tag=TAG,
+            tag=tag,
             control=CONTROL,
             case=comparison["case"],
             scene=comparison["scene"],
@@ -139,7 +161,9 @@ def score(root, out, tag):
     }
     if delta != {"CARE_FINAL_FAILURE_OWNER_RETURN": [None, "true"]}:
         raise ValueError(f"Unexpected measured environment differences: {delta}")
-    frozen = read(out / "frozen_inputs.json")
+    frozen = read(
+        out / ("frozen_inputs.json" if tag == TAG else tag + "_frozen_inputs.json")
+    )
     expected = {
         **frozen["safety_native_sha256"],
         PLANNER: frozen["planner_sha256"],
@@ -282,8 +306,14 @@ def score(root, out, tag):
             L1_possible_s=recovery["L1_possible_s"],
             L2=recovery["L2_within_2s"],
             final_failures=recovery["L2_total"],
+            right_censored_before_two_seconds=sum(
+                1
+                for failure in recovery["final_failures"]
+                if failure["wait_wall_s"] is None and failure["censor_lower_wall_s"] < 2
+            ),
             M0=normal["metrics"]["M0_60s_qualified"],
             physical_goal=c0["goal"],
+            guardrail_basis="C0 fixed-mount and executed-trajectory audit",
             guardrails=c0["absolute"],
             guardrails_passed=c0["guardrails_passed"],
             authenticated_owner_actions=len(owners),
@@ -297,6 +327,7 @@ def score(root, out, tag):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", required=True, type=Path)
+    p.add_argument("--tag", choices=(TAG, PREARM_RETRY), default=TAG)
     p.add_argument(
         "--action", choices=("freeze", "wait", "run", "score"), required=True
     )
@@ -306,15 +337,19 @@ if __name__ == "__main__":
         while len(completed_f3_windows(root)) < 6:
             time.sleep(4)
         raise SystemExit(0)
-    tmp, out, snap, native, safety, tracking, speed = freeze(root)
+    tmp, out, snap, native, safety, tracking, speed = freeze(root, a.tag)
     if a.action == "run":
         if len(completed_f3_windows(root)) != 6:
             raise SystemExit(
                 "The six valid F3 simulators have not all completed cleanup"
             )
+        if a.tag == PREARM_RETRY and not failed_before_arm(tmp / TAG):
+            raise ValueError(
+                "A separately named retry requires a completed pre-arm failure"
+            )
         run(
             root,
-            TAG,
+            a.tag,
             "empty",
             "final_owner_return",
             native,
@@ -324,4 +359,4 @@ if __name__ == "__main__":
             speed,
         )
     elif a.action == "score":
-        score(root, out, TAG)
+        score(root, out, a.tag)
