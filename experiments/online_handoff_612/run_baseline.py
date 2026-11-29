@@ -100,6 +100,18 @@ def checked_snapshot(source_tree, native, digest):
     return manifest
 
 
+def verify_calibration_controller(receipt):
+    """Prove the Gazebo controller received the calibrated stamped command stream."""
+    ready = receipt["result"]["benchmark_window"]["actuator_readiness"]
+    topic = "/care_arm/arm_group_velocity_controller/command_stamped"
+    if not ready["ready"] or not any(
+        item["topic"] == topic and item["sender"] == "/joint_velocity_rate_limiter"
+        and item["receiver"] == "/gazebo" and item["received_messages"] > 0
+        for item in ready["receiver_counts"]
+    ):
+        raise ValueError("Task and calibration used different actuator receivers")
+
+
 def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
         speed_envelope=None, braking_response=None):
     lock_dir = workspace / ".runtime_tmp"
@@ -125,6 +137,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         else "false",
         "CARE_REPLACEMENT_GRANT_DISPATCH": "true" if stage == "dispatch" else "false",
     }
+    calibrated_controller = os.getenv("CARE_CALIBRATION_CONTROLLER") == "true"
+    if calibrated_controller:
+        changes["CARE_CALIBRATION_CONTROLLER"] = "true"
+        changes["ACTUATOR_COMMAND_WATCHDOG"] = "true"
     round3 = stage in ROUND3_STAGES
     snapshot = None
     if round3:
@@ -158,7 +174,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             == ("baseline" if scene == "empty" else "height_clutter")
             and all(
                 prior.get("actual_environment", {}).get(key, "false") == value
-                for key, value in changes.items()
+                for key, value in changes.items() if key != "ACTUATOR_COMMAND_WATCHDOG"
             )
         ):
             if round3:
@@ -189,6 +205,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                     pkg="egocentric_arm_planner" if name=="trajectory_execution_manager_node" else "care_confidence_map"
                     if installed.get("devel/lib/"+pkg+"/"+name)!=value:
                         raise ValueError("Existing E1 executable differs: "+name)
+            if calibrated_controller:
+                verify_calibration_controller(prior)
             return receipt
         raise ValueError(
             "This tag already belongs to a different or unfinished window: " + tag
@@ -335,7 +353,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if round3:
             deployment["round3_source_revision"] = snapshot["revision"]
         save(folder / "deployment.json", deployment)
-    return launch_diagnostic(folder, window, changes)
+    receipt = launch_diagnostic(folder, window, changes)
+    if calibrated_controller:
+        verify_calibration_controller(read(receipt))
+    return receipt
 
 
 if __name__ == "__main__":
