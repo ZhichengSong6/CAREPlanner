@@ -228,6 +228,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         changes.update(CARE_UNKNOWN_HARD_FLOOR_M="0.005",
             CARE_BRAKE_START_ENVELOPE_FILE=str(folder/"baseline/fixed/runtime/brake_start_envelope.json"),
             CARE_UNIFIED_COLLISION_URDF=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"))
+        if os.getenv("CARE_MONITOR_DUPLICATE_REPLAN") == "true":
+            changes["CARE_MONITOR_DUPLICATE_REPLAN"] = "true"
     if stage == "oracle_step":
         spec = Path(os.environ["CARE_ORACLE_STEP_FILE"])
         spec_sha = os.environ["CARE_ORACLE_STEP_SHA256"]

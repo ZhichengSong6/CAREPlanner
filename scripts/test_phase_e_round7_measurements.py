@@ -15,6 +15,29 @@ from run_baseline import record_controller_identity, verify_calibration_controll
 from replay_floor_stops import nominal_stop, stop_verdict
 from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown, reserve_entries
 from score_start_motion import command_owners
+from replay_oracle_first_edge import audited_variants, first_edge_queries
+
+
+class DirectedReplayTest(unittest.TestCase):
+    def test_reference_start_stop_and_independent_axis_and_timing_changes(self):
+        axis=np.eye(7)[2]
+        selection=dict(execution=[dict(start_q=np.zeros(7),end_q=.4*axis,peak_dq=.1*axis,time_s=4.2),
+                                  dict(action="certified_endpoint_hold",q=.4*axis)])
+        queries=first_edge_queries(selection)
+        np.testing.assert_array_equal(queries[0][2],np.zeros(7))
+        np.testing.assert_array_equal(queries[-1][2],.4*axis)
+        np.testing.assert_array_equal(queries[-1][3],np.zeros(7))
+        self.assertAlmostEqual(max(np.linalg.norm(x[3]) for x in queries),.1)
+        p=np.zeros((2,22));p[:,0]=.01;p[1,0]+=.025;p[1,2]=.03
+        p[1,7]=.125;p[1,9]=.125;p[1,-1]=250000000
+        comparisons=list(audited_variants(p,axis,.1))
+        self.assertEqual(len(comparisons),4)
+        orig,slow,proj,both=[v[3] for v in comparisons]
+        np.testing.assert_array_equal(orig[1][2],slow[1][2])
+        np.testing.assert_array_equal(proj[0][2],orig[0][2])
+        np.testing.assert_array_equal(proj[1][2]-proj[0][2],.03*axis)
+        self.assertAlmostEqual(slow[1][1],.3125)
+        self.assertAlmostEqual(both[1][3][2],.1)
 
 
 class FakeGeometry:
