@@ -12,6 +12,36 @@ def summarize(root):
     out = root / STUDY / "612_round8/h4"
     h2_validation = out.parent / "h2/independent_validation.json"
     validation = read(h2_validation) if h2_validation.is_file() else None
+    h2_parity = out.parent / "h2/native_phase_parity.json"
+    parity = read(h2_parity) if h2_parity.is_file() else None
+    second_offer = out.parent / "h5/target20623_h2"
+    if validation and parity and (second_offer / "q1_star.json").is_file():
+        offer = read(second_offer / "q1_star.json")
+        model = validation["model_sha256"]
+        if model != parity["model_sha256"] or offer["calibration_sha256"] != model:
+            raise ValueError(
+                "H2 release decision and offered path refer to different physical models"
+            )
+        save_json(
+            second_offer / "qualification.json",
+            dict(
+                spec_sha256=sha(second_offer / "q1_star.json"),
+                first_sources_sha256=sha(second_offer / "q1_step_first_sources.json"),
+                physical_model_sha256=model,
+                independent_validation_sha256=sha(h2_validation),
+                native_parity_sha256=sha(h2_parity),
+                K1=validation["K1"],
+                K2=parity["K2"],
+                K3=validation["K3"],
+                independent_trials=validation["trials"],
+                bound_exceeding_trials=validation["bound_exceeding_trials"],
+                unsupported_trials=validation["unsupported_trials"],
+                offline_fixed_profile_certified=True,
+                online_H3_full_speed_admission=False,
+                online_H5_authorized=False,
+                reason="Independent phase validation and the native all-speed workspace precondition are recorded separately. This exported configuration is retained as an offline witness.",
+            ),
+        )
     calibrated = [
         x
         for x in ("g2", "h2")
@@ -73,6 +103,7 @@ def summarize(root):
                 s6 = source["S6"]
                 left = study["certifiable_goal_Pose_lower_blockers"]
                 physical_history = directory / "h2_source_preceding_history.json"
+                final_held = directory / "frozen_held_only_diagnostic.json"
                 targeted = directory / (name + "_" + m + "_targeted_original_goal.json")
                 extra_study = read(targeted) if targeted.is_file() else None
                 qualified_goal = bool(
@@ -160,6 +191,11 @@ def summarize(root):
                     else None,
                     original_goal_witness=goal
                     or (extra_study["complete_task_receipt"] if extra_study else None),
+                    original_goal_static_IK_map_comparison=dict(
+                        path=str(final_held.relative_to(out)), sha256=sha(final_held)
+                    )
+                    if name == "h2" and final_held.exists()
+                    else None,
                     original_task_closest_endpoint_and_approach=dict(
                         path=str(approach.relative_to(out)),
                         sha256=sha(approach),
@@ -313,6 +349,10 @@ def summarize(root):
                 path="../h2/independent_validation.json",
                 sha256=sha(h2_validation),
                 table_sha256=validation["model_sha256"],
+                trials=validation["trials"],
+                K1=validation["K1"],
+                K2=parity["K2"] if parity else None,
+                K3=validation["K3"],
                 exceeding_trials=validation["bound_exceeding_trials"],
                 unsupported_trials=validation["unsupported_trials"],
             )
@@ -401,7 +441,7 @@ def summarize(root):
         paragraphs.extend(
             [
                 "",
-                f"H2 的独立物理验证中，{validation['bound_exceeding_trials']} 次试验超出数值包络，{validation['unsupported_trials']} 次试验进入缺少标定支持的速度或相位。离线几何计算使用的冻结表和物理验证数据均可按 SHA256 复核。",
+                f"H2 的 {validation['trials']} 次独立物理验证中，{validation['bound_exceeding_trials']} 次超出数值包络，{validation['unsupported_trials']} 次进入缺少标定支持的速度或相位。K3={str(validation['K3']).lower()}。H2 的观测动作包保存为离线证据，在线放行状态见 [H5b 资格回执](../h5/target20623_h2/qualification.json)。",
             ]
         )
     (out / "report.md").write_text("\n".join(paragraphs) + "\n")

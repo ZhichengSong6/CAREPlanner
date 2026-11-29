@@ -13,6 +13,57 @@ from oracle_exploration import read
 from oracle_path import LINKS
 
 
+def frozen_held_comparison(scene, contract):
+    """Retain the initial and one-view IK search under the authenticated final hold rows."""
+    if contract.name != "h2":
+        raise ValueError("A frozen phase table is required")
+    folder = scene.out / scene.scene
+    qs = np.vstack([scene.branches, np.load(folder / "additional_goal_ik.npy")])
+    held = [contract.rest(q) for q in qs]
+    regimes = [("original", scene.grid, scene.map_info["states_file_sha256"])]
+    for mode in ("native25", "exact_dda", "step10"):
+        for name in ("g2", "h2"):
+            file = folder / (name + "_" + mode) / "fastest_first_write.map.npz"
+            if file.is_file():
+                with np.load(file) as f:
+                    regimes.append(
+                        ("after_20623_" + name + "_" + mode, f["final"], sha(file))
+                    )
+    rows = []
+    for key, grid, identity in regimes:
+        ranked = []
+        for i, req in enumerate(held):
+            u, o = req.blocked(grid)
+            if not req.issues and not len(o):
+                ranked.append((len(u), i, u.tolist()))
+        ranked.sort()
+        rows.append(
+            dict(
+                map=key,
+                source_sha256=identity,
+                map_known=int(np.count_nonzero(grid)),
+                IK_tested=len(qs),
+                passes=sum(n == 0 for n, _, _ in ranked),
+                best_unknown_count=ranked[0][0] if ranked else None,
+                best_goal_id=ranked[0][1] if ranked else None,
+                best_remaining_cells=ranked[0][2] if ranked else None,
+            )
+        )
+    measured = scene.out.parent / "h2/held_endpoint_observations.json"
+    save_json(
+        folder / "frozen_held_only_diagnostic.json",
+        dict(
+            physical_table_sha256=contract.table.sha256,
+            held_original_physics_summary_sha256=sha(measured),
+            per_link_hold_r_m=contract.probed_margins(np.zeros(7), ("hold",))[
+                1:, 0
+            ].tolist(),
+            maps=rows,
+            scope="Static original-goal IK only. The same source table is used for full approaches separately.",
+        ),
+    )
+
+
 def per_link(scene, contract, q, state):
     body = scene.optics.frames(np.atleast_2d(q))[0][0]
     margins = contract.probed_margins(np.zeros(7), ("hold",))
@@ -175,6 +226,11 @@ if __name__ == "__main__":
     p.add_argument("--mode", required=True)
     p.add_argument("--phase-table", type=Path)
     p.add_argument("--variant", default="certified_graph")
+    p.add_argument("--frozen-held-compare", action="store_true")
     a = p.parse_args()
     s = Scene(a.workspace, a.scene)
-    audit(s, Contract(s, a.phase_table), a.mode, a.variant)
+    c = Contract(s, a.phase_table)
+    if a.frozen_held_compare:
+        frozen_held_comparison(s, c)
+    else:
+        audit(s, c, a.mode, a.variant)
