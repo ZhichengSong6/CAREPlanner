@@ -24,9 +24,53 @@ from brake_start_trials import MODEL, RobotGeometry, kinematics, profile
 from calibrate_brake_and_start import require_no_task
 from calibrate_tracking_envelope import primitive_samples, save_json, sha
 from brake_start_surface import export
+from brake_start_source_age import check as check_delayed_sources
+from brake_start_source_prefix import prefix_bounds
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_returned_to_trigger_pose_still_counts_pretrigger_excursion(self):
+        poses = np.repeat(np.eye(4)[None, :, :], 6, axis=0)
+        poses[:, 0, 3] = [0.0, 0.003, 0.003, 0.012, 0.012, 0.0]
+        primitives = [(np.array([[0.0, 0.0, 0.0]]), 0.0)]
+        arc, exact = prefix_bounds(poses, primitives, [0, 1, 2])
+        self.assertGreater(arc[0], 0.012)
+        self.assertEqual(exact[0][1].max(), 0.012)
+        for i, (lower, upper) in exact.items():
+            self.assertLessEqual(max(lower), max(upper))
+            self.assertLessEqual(max(upper), arc[i])
+
+    def test_delayed_source_keeps_upper_excesses_witnesses_and_domain_separate(self):
+        model = {
+            "links": {"L": {"s_m": [0.003, 0.010], "max_calibrated_speed_mps": 0.010}}
+        }
+        entry = {
+            "s_50ms_upper_m": [0.005, 0.012, 0.001],
+            "s_50ms_lower_m": [0.002, 0.011, 0.001],
+            "measured_seed_speed_mps": [0.0, 0.006, 0.005],
+            "signed_seed_speed_mps": [0.004, 0.006, 0.01],
+        }
+        result = check_delayed_sources(
+            model, [{"cohort": "independent", "index": 1, "links": {"L": entry}}]
+        )
+        self.assertEqual(
+            (
+                result["upper_bound_exceeding_trials"],
+                result["definite_exceeding_trials"],
+                result["trial_outside_domain"],
+            ),
+            (1, 1, 0),
+        )
+        entry["s_50ms_lower_m"][1] = 0.009
+        model["links"]["L"]["max_calibrated_speed_mps"] = 0.006
+        result = check_delayed_sources(
+            model, [{"cohort": "independent", "index": 1, "links": {"L": entry}}]
+        )
+        self.assertEqual(
+            (result["definite_exceeding_trials"], result["trial_outside_domain"]),
+            (0, 1),
+        )
+
     def test_planner_node_is_incompatible_with_private_calibration(self):
         for name in (
             "/local_sparse_scp_planner_node",
