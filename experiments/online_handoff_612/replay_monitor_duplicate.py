@@ -57,10 +57,19 @@ def extract(case, out):
                         + [bound["field.acceleration" + str(j)] for j in range(7)])]
         text.extend(flatten(row) for row in paths[raw])
         text.append(" ".join(k + "=" + v for k, v in wire.items()))
+        _, clearance = next((t, f) for t, f in messages(z, "verification_outcome") if f.get("seq") == "34")
+        if (clearance["safety_gate"], clearance["unified_check"], clearance["failure_kind"]) != (
+                "vbc", "tracking_clearance", "unified_tracking_clearance"):
+            raise ValueError("missing independent original clearance-only failure")
+        text.append(" ".join(k + "=" + v for k, v in clearance.items()))
     out.write_text("\n".join(text) + "\n")
     return dict(archive_sha256=digest(archive), event_file_sha256=digest(out), observation_sha256=digest(obs),
                 rejected_raw=raw, audited_stamp=audit, suppressed_stamp=attempt, veto_log=failure,
-                suppression_log=duplicate, original_signature=wire["path_signature"], original_target_token=observed)
+                suppression_log=duplicate, original_signature=wire["path_signature"], original_target_token=observed,
+                second_receipt=dict(real_seq=34, raw=int(clearance["raw_candidate_stamp_ns"]),
+                                    audit=int(clearance["audited_trajectory_stamp_ns"]),
+                                    cell=clearance["blocker_cell"], kind=clearance["failure_kind"],
+                                    scope="Original unmodified final wire, with an isolated alternate-owner fixture for routing only"))
 
 
 def main():
@@ -82,14 +91,16 @@ def main():
     if a.build_only:
         return
     geometry = case / "baseline/fixed/runtime/src/arm_description/urdf"
-    os.environ.update(CARE_G2_SOURCE=str(out), CARE_G2_GEOMETRY=str(geometry))
+    query_file = scratch / "alternate_query.txt"
+    os.environ.update(CARE_G2_SOURCE=str(out), CARE_G2_GEOMETRY=str(geometry), CARE_G2_QUERY_WIRE=str(query_file))
     exercise(exe, native, fixture, output, [
         "Recorded pre-sign veto, published raw, original prefix, measured q/dq, target and genuine R1 direction",
         "Historical suppressed shape is replayed using its last identical published raw; the suppressed bytes were never sent",
         "Switch off retains the duplicate hold; switch on withholds duplicate and publishes a new slower CDF query",
-        "Original token, goal, epoch, cell and audit are preserved; unsuccessful bounded solve waits for fresh evidence"])
+        "Original token, goal, epoch, cell and audit are preserved; unsuccessful bounded solve waits for fresh evidence",
+        "Original #34 pure tracking-clearance VBC receipt never consumes an unrelated trial; under a constructed matching alternate ownership, the same wire consumes exactly one level"])
     result = json.loads(output.read_text())
-    result.update(receipt, scope="Historical-input native component on an independent loopback master. The native CDF query is observed by a real subscriber. The final failure of the alternate is injected to exercise its bounded fallback. No signing, motion, or field release is claimed.")
+    result.update(receipt, actual_query_sha256=digest(query_file), actual_query_scope="Delivered native CDF seed before solver, signer and actuator", scope="Historical-input native component on an independent loopback master. The native CDF query is observed by a real subscriber. The final failure of the alternate is injected to exercise its bounded fallback. No signing, motion, or field release is claimed.")
     output.write_text(json.dumps(result, indent=2) + "\n")
 
 

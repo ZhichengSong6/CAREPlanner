@@ -4388,7 +4388,12 @@ void LocalSparseSCPPlanner::monitorRefusalReceipt(const std_msgs::StringConstPtr
   }
   using Id=MonitorStartRefusal::Id;
   const bool signed_candidate=!execution_feedback && f["committed"]=="1" && f["result"]=="safe" && f["safety_gate"]=="vbc";
-  const bool denied=!execution_feedback && f["committed"]=="0" && f["result"]=="unsafe" && f["safety_gate"]=="monitor_infeasible";
+  // A lower-speed trial can satisfy the stop check and still fail the independent tracking clearance.
+  // Only this exact capped raw joins its retry budget; unrelated VBC failures keep their original owner.
+  const bool clearance_only=monitor_duplicate_replan_ && f["safety_gate"]=="vbc" &&
+      f["unified_check"]=="tracking_clearance" && f["failure_kind"]=="unified_tracking_clearance";
+  const bool denied=!execution_feedback && f["committed"]=="0" && f["result"]=="unsafe" &&
+      (f["safety_gate"]=="monitor_infeasible" || clearance_only);
   if(!execution_feedback && !signed_candidate && !denied)return;
   MonitorStartRefusal::Receipt r;Id raw=0,audit=0;
   if(!FinalFailureRecovery::number(f["execution_stamp_ns"],&r.execution))return;
@@ -4406,7 +4411,7 @@ void LocalSparseSCPPlanner::monitorRefusalReceipt(const std_msgs::StringConstPtr
   {
     std::lock_guard<std::mutex> lock(mutex_);const auto goal=finalFailureGoalLocked();
     if(signed_candidate)a=monitor_start_refusal_.signedCandidate(goal,raw,audit,r.execution,f["path_signature"]);
-    else if(denied)a=monitor_start_refusal_.candidateDenied(goal,raw,audit,f["path_signature"],r);
+    else if(denied)a=monitor_start_refusal_.candidateDenied(goal,raw,audit,f["path_signature"],r,clearance_only);
     else a=monitor_start_refusal_.executionDenied(goal,r);
     if(!a.raw)return;
     requestPlanLocked(a.state);

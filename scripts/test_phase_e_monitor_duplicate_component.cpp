@@ -2,7 +2,9 @@
 
 #include <boost/make_shared.hpp>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -12,6 +14,7 @@ struct KnownGroundFixture {
   ros::NodeHandle node;
   ros::Subscriber query_sub;
   std::uint64_t observed=0;
+  trajectory_msgs::JointTrajectory delivered;
   static void require(bool value,const std::string& reason) {
     if(!value)throw std::runtime_error(reason);
   }
@@ -19,11 +22,42 @@ struct KnownGroundFixture {
   static Eigen::VectorXd vector(std::istream& in,int n=7) {
     Eigen::VectorXd x(n);for(int i=0;i<n;++i)require(bool(in>>x[i]),"incomplete source vector");return x;
   }
+  void exerciseClearanceReceipt(const std::string& wire) {
+    auto& p=planner;auto& ledger=p.monitor_start_refusal_;
+    ledger=MonitorStartRefusal(); // Separate receipt-routing exercise from the historical #91 replay.
+    std::map<std::string,std::string> f;std::istringstream fields(wire);std::string word;
+    while(fields>>word) {const auto pos=word.find('=');if(pos!=std::string::npos)f[word.substr(0,pos)]=word.substr(pos+1);}
+    require(f.at("safety_gate")=="vbc" && f.at("unified_check")=="tracking_clearance" && f.at("seq")=="34",
+            "missing original independent clearance-only receipt");
+    const auto raw=std::stoull(f.at("raw_candidate_stamp_ns")),audit=std::stoull(f.at("audited_trajectory_stamp_ns"));
+    MonitorStartRefusal::Receipt r;
+    std::string start=f.at("start_q");std::replace(start.begin(),start.end(),',',' ');std::istringstream qs(start);
+    for(double& q:r.start)require(bool(qs>>q),"bad original start");
+    r.map=std::stoull(f.at("map_stamp_ns"));r.has_point=true;r.cell=f.at("blocker_cell");r.blocker=f.at("blocker");
+    std::string point=f.at("blocker_point_m");std::replace(point.begin(),point.end(),',',' ');std::istringstream xyz(point);
+    for(double& x:r.point) require(bool(xyz>>x),"bad archived witness");
+    const auto goal=p.finalFailureGoalLocked(),epoch=p.mode_epoch_;const auto& token=p.latest_observation_token_;
+    const std::vector<double> prior{0.,.125,0.},alt{0.,.0625,0.};
+    require(ledger.offer(1,goal,epoch,r.start,prior) && ledger.candidateDenied(goal,1,2,"fixture_prior",r).raw,
+            "could not set up an isolated earlier monitor veto");
+    require(!ledger.offer(3,goal,epoch,r.start,prior) && ledger.beginSlower(goal,epoch,token,r.start,.125,.25),
+            "failed to establish controlled retry owner");
+    const auto msg=boost::make_shared<std_msgs::String>();msg->data=wire;
+    p.monitorRefusalReceipt(msg,false);
+    require(ledger.retry().level==1,"unowned pure tracking clearance consumed an attempt");
+    require(ledger.offer(raw,goal,epoch,r.start,alt,1),"could not register the receipt's raw as the fixture alternate");
+    p.monitorRefusalReceipt(msg,false);
+    require(ledger.retry().level==2 && ledger.retry().cap==.03125 && !ledger.paused,"matching clearance did not spend exactly one trial");
+    p.monitorRefusalReceipt(msg,false);
+    require(ledger.retry().level==2 && !ledger.paused,"duplicate pure clearance consumed both attempts");
+    std::cout<<"OBSERVED routing=clearance_only original_seq=34 raw="<<raw<<" audit="<<audit
+             <<" real_unmodified_wire=1 owner_fixture=1 unowned_level=1 owned_level=2 repeat_level=2 signed=0"<<std::endl;
+  }
   void run(bool on,std::istream& data) {
     auto& p=planner;
     std::uint64_t failure_time=0, measured=0, ref=0, raw=0,audit=0,owner=0,duplicate=0;
     int obligation=0;
-    std::string token,session,veto;
+    std::string token,session,veto,clearance;
     Eigen::VectorXd q,dq,goal,position,quaternion,q_vis,mask,cell;
     Eigen::MatrixXd original(21,22);
     std::string header;data>>header>>failure_time>>duplicate>>measured>>ref>>raw>>audit>>owner>>p.mode_epoch_>>token
@@ -35,6 +69,7 @@ struct KnownGroundFixture {
     const Eigen::VectorXd accel=vector(data);prefix.acceleration.assign(accel.data(),accel.data()+7);
     for(int i=0;i<21;++i)original.row(i)=vector(data,22).transpose();
     std::getline(data,veto);std::getline(data,veto);require(veto.size()>100,"incomplete original final verification wire");
+    std::getline(data,clearance);
     p.num_intervals_=20;p.dt_=.05;p.dof_=7;
     p.joint_names_={"joint1","joint2","joint3","joint4","wrist_joint1","wrist_joint2","wrist_joint3"};
     p.q_min_=Eigen::VectorXd::Constant(7,-3.);p.q_max_=Eigen::VectorXd::Constant(7,3.);
@@ -68,7 +103,7 @@ struct KnownGroundFixture {
     p.query_trajectory_pub_=node.advertise<trajectory_msgs::JointTrajectory>("query",2);
     p.local_r1_handoff_pub_=node.advertise<std_msgs::String>("handoff",2);
     p.candidate_replacement_trigger_pub_=node.advertise<std_msgs::String>("trigger",2);
-    query_sub=node.subscribe<trajectory_msgs::JointTrajectory>("query",2,[this](const trajectory_msgs::JointTrajectoryConstPtr& msg){observed=msg->header.stamp.toNSec();});
+    query_sub=node.subscribe<trajectory_msgs::JointTrajectory>("query",2,[this](const trajectory_msgs::JointTrajectoryConstPtr& msg){observed=msg->header.stamp.toNSec();delivered=*msg;});
     for(int i=0;i<200 && !p.query_trajectory_pub_.getNumSubscribers();++i)ros::WallDuration(.005).sleep();
     require(p.query_trajectory_pub_.getNumSubscribers()>0,"no private native query subscriber");
     Eigen::MatrixXd qs=original.leftCols(7).transpose(), us=original.block(1,7,20,7).transpose();
@@ -109,6 +144,19 @@ struct KnownGroundFixture {
     const auto speed=p.plan_u_bar_.cwiseAbs().maxCoeff();
     const auto span=(p.plan_q_bar_.colwise()-q).cwiseAbs().maxCoeff();
     require(speed<=cap+1.e-9 && span>.001,"native CDF seed did not change or exceeds lower limit");
+    if(const char* output=std::getenv("CARE_G2_QUERY_WIRE")) {
+      std::ofstream file(output);
+      file<<std::setprecision(17);
+      require(delivered.points.size()>=21 && delivered.joint_names==p.joint_names_,"incomplete real query");
+      for(const auto& knot:delivered.points) {
+        require(knot.positions.size()==7 && knot.velocities.size()==7,"missing query state");
+        file<<knot.time_from_start.toNSec();
+        for(double v:knot.positions)file<<" "<<v;
+        for(double v:knot.velocities)file<<" "<<v;
+        file<<"\n";
+      }
+      require(bool(file),"could not export actual native CDF query");
+    }
     // Safe fallback when an alternate has no solution. The selected failure is controlled, not an observed #91 outcome.
     p.abortPlan("fixture_capped_solver_no_solution");
     require(!p.plan_running_ && !p.plan_requested_ && p.monitor_start_refusal_.paused &&
@@ -119,6 +167,7 @@ struct KnownGroundFixture {
              <<" token="<<token<<" source_raw="<<raw<<" source_audit="<<audit<<" cell="<<p.monitor_start_refusal_.retry().cell
              <<" cap_rad_s="<<cap<<" query_peak_rad_s="<<speed<<" query_span_rad="<<span<<" elapsed_wall_s="<<elapsed
              <<" unresolved_hold="<<p.plan_request_reason_<<" signed=0"<<std::endl;
+    exerciseClearanceReceipt(clearance);
   }
 };
 }

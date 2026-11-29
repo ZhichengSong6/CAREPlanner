@@ -12,6 +12,7 @@ static void boundedSolve() {
   const uint64_t raw=42264000000, audit=42292000000;
   std::vector<double> refused{0.,.125,0.}, slower{0.,.0625,0.}, slowest{0.,.03125,0.};
   assert(l.offer(raw,1,3,q,refused));
+  assert(!l.candidateDenied(1,raw,audit,"ordinary_tracking_clearance",r,true).raw);
   assert(l.candidateDenied(1,raw,audit,"refused",r).raw==raw);
   assert(!l.offer(42452000000,1,3,q,refused));
   assert(l.beginSlower(1,3,"actual_token",q,.125,.25));
@@ -20,10 +21,13 @@ static void boundedSolve() {
   assert(l.offer(42460000000,1,3,q,slower,1));
   assert(!l.relevant(1,3,"retired_token",q));
   assert(!l.candidateDenied(1,raw,audit,"late_duplicate",r).raw);
-  assert(l.candidateDenied(1,42460000000,42461000000,"slow",r).raw);
+  auto stale=r;stale.has_point=false;
+  assert(!l.candidateDenied(1,42460000000,42461000000,"no_spatial_proof",stale,true).raw);
+  assert(l.candidateDenied(1,42460000000,42461000000,"tracking_clearance",r,true).raw);
+  assert(!l.candidateDenied(1,42460000000,42461000000,"duplicate_tracking_clearance",r,true).raw);
   assert(l.retry().level==2 && l.retry().cap==.03125 && !l.paused);
   assert(l.offer(42470000000,1,3,q,slowest,2));
-  assert(l.candidateDenied(1,42470000000,42471000000,"slowest",r).raw);
+  assert(l.candidateDenied(1,42470000000,42471000000,"tracking_clearance",r,true).raw);
   assert(l.paused && l.retry().cap==0. && l.pending_reason=="monitor_refused_wait_new_evidence");
   l.started();assert(l.paused);
   assert(!l.measuredChanged(q) && !l.observed({{.05,.05,.55}},r.map+1));

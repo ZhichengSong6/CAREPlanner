@@ -84,12 +84,16 @@ class MonitorStartRefusal {
     if(trial)c.retry_source=retry_.raw;
     candidates_.emplace(raw,std::move(c));return true;
   }
-  Action candidateDenied(Id goal,Id raw,Id audit,const std::string& signature,const Receipt& r) {
+  Action candidateDenied(Id goal,Id raw,Id audit,const std::string& signature,const Receipt& r,bool limited_trial_only=false) {
     auto i=candidates_.find(raw);
     if(!audit || i==candidates_.end() || i->second.goal!=goal || i->second.finished || i->second.execution)return {};
-    auto& c=i->second;c.audit=audit;c.signed_shape=signature;c.finished=true;
+    auto& c=i->second;
+    const bool active_trial=c.retry_level && c.retry_source==retry_.raw &&
+        c.epoch==retry_.epoch && c.retry_level==retry_.level && retry_.cap>0. && !paused;
+    if(limited_trial_only && (!active_trial || !r.has_point || !r.map || r.cell.empty()))return {};
+    c.audit=audit;c.signed_shape=signature;c.finished=true;
     remember(c,r);
-    if(c.retry_level && c.retry_source==retry_.raw && c.epoch==retry_.epoch && c.retry_level==retry_.level) {
+    if(active_trial) {
       advance();
       return {paused ? "monitor_refused_wait_new_evidence" : "monitor_refused_lower_speed",raw,audit,0,consecutive};
     }
