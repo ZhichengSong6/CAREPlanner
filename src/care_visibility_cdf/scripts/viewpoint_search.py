@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -302,6 +303,7 @@ class ViewpointSearch:
         pixel_stride=8,
         original_unknown_m=0.0,
         occupied_margin_m=0.0,
+        speed_envelope=None,
         known_ground_z=0.0,
         pose_count=8192,
     ):
@@ -336,6 +338,22 @@ class ViewpointSearch:
         ):
             raise ValueError("Invalid clearance contract")
         self.occupied_margin = float(occupied_margin_m)
+        self.occupied_floors = {}
+        if speed_envelope is not None:
+            speed = (json.loads(Path(speed_envelope).read_text())
+                     if isinstance(speed_envelope,(str,Path)) else speed_envelope)
+            if (speed.get("schema")!="care_tracking_speed_envelope_v1" or
+                    speed.get("urdf_sha256")!=self.model_sha or
+                    speed.get("endpoint_urdf_sha256")!=self.optics_sha or
+                    speed.get("speed_edges_mps")!=[.000001,.02,.05,.1,.2] or
+                    speed.get("speed_bins",[])[0:1]!=["stationary"]):
+                raise ValueError("Viewpoint speed calibration identity mismatch")
+            for link,old in list(self.margins.items()):
+                values=np.asarray(speed["links"][link]["margin_m"],dtype=float)
+                if values.shape!=(6,) or not np.isfinite(values).all() or np.any(values<.001):
+                    raise ValueError("Invalid viewpoint speed calibration for "+link)
+                self.margins[link]=max(float(original_unknown_m),float(values[0]))
+                self.occupied_floors[link]=max(old,self.margins[link],self.occupied_margin)
         self.ground = known_ground_z
         self.pixels = _pixels(runtime.reference_urdf_path, pixel_stride)
         self.radii = []
@@ -426,6 +444,8 @@ class ViewpointSearch:
             "/optimized_trajectory_continuity/final_occupied_hard_margin_m", 0.0
         )
         options=dict(pixel_stride=int(stride),original_unknown_m=float(floor),occupied_margin_m=float(occ))
+        if os.getenv("CARE_SPEED_SCHEDULED_MARGIN")=="true":
+            options["speed_envelope"]=os.environ["CARE_SPEED_ENVELOPE_FILE"]
         if torch.device(runtime.device).type=="cuda":
             return cls(runtime,envelope,**options)
         from viewpoint_gpu_process import GPUViewpointProcess
@@ -544,6 +564,7 @@ class ViewpointSearch:
             T = poses[i]
             o = T[:3, 3]
             margin = self.margins[link]
+            occupied_margin = getattr(self,"occupied_floors",{}).get(link,self.occupied_margin)
             # The exact oriented bounding box gives a conservative distance
             # to the exterior. A sphere around link1 would intersect the floor.
             radius = self.radii[i]
@@ -556,7 +577,7 @@ class ViewpointSearch:
             )
             if outside < margin:
                 return None
-            ids=scene.nearby(o,radius+max(bound,margin,self.occupied_margin))
+            ids=scene.nearby(o,radius+max(bound,margin,occupied_margin))
             distances = (
                 _sdf(p, (scene.points[ids] - o) @ T[:3, :3])
                 if len(ids)
@@ -572,18 +593,18 @@ class ViewpointSearch:
             o_dist = (
                 float(distances[occupied].min())
                 if occupied.any()
-                else max(bound, self.occupied_margin + 0.001)
+                else max(bound, occupied_margin + 0.001)
             )
-            if u <= margin + 1e-6 or o_dist <= self.occupied_margin + 1e-6:
+            if u <= margin + 1e-6 or o_dist <= occupied_margin + 1e-6:
                 if cuts is not None and len(ids):
                     reserves = distances - np.where(
-                        occupied, self.occupied_margin, margin
+                        occupied, occupied_margin, margin
                     )
                     j = int(np.argmin(reserves))
                     if reserves[j] <= 1e-6:
                         cuts[(i, int(ids[j]))] = (
                             tuple(scene.points[ids[j]]),
-                            float(self.occupied_margin if occupied[j] else margin),
+                            float(occupied_margin if occupied[j] else margin),
                         )
                 return None
             old = limits.setdefault(link, [bound, bound])
@@ -594,7 +615,7 @@ class ViewpointSearch:
                 unknown_clearance_lower_m=v[0],
                 occupied_clearance_lower_m=v[1],
                 required_unknown_m=self.margins[k],
-                required_occupied_m=self.occupied_margin,
+                required_occupied_m=getattr(self,"occupied_floors",{}).get(k,self.occupied_margin),
             )
             for k, v in limits.items()
         }
@@ -722,6 +743,7 @@ class ViewpointSearch:
         shape = torch.tensor(scene.shape, device=self.robot.device)
         measured = T(q0)
         floor_arr = T([self.margins.get(p["link"], 0.0) for p in self.robot.solids])
+        occupied_floor = T([self.occupied_floors.get(p["link"],self.occupied_margin) for p in self.robot.solids])
         sizes = T(
             np.asarray(
                 [
@@ -853,7 +875,7 @@ class ViewpointSearch:
                 true_sdf,
             )
             invalid = ((state == 0) & (true_sdf <= floor_arr[None, :, None])) | (
-                (state == 2) & (true_sdf <= self.occupied_margin)
+                (state == 2) & (true_sdf <= occupied_floor[None,:,None])
             )
             body_ok = ~invalid.index_select(1, active).any(dim=2).any(dim=1)
             slack = torch.where(
@@ -861,7 +883,7 @@ class ViewpointSearch:
                 true_sdf - floor_arr[None, :, None],
                 torch.where(
                     state == 2,
-                    true_sdf - self.occupied_margin,
+                    true_sdf - occupied_floor[None,:,None],
                     torch.full_like(true_sdf, 0.06),
                 ),
             )

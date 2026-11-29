@@ -200,6 +200,15 @@ class ViewpointTests(unittest.TestCase):
             links={k: dict(p999_m=0.001, tracking_inflation_m=0.002) for k in links},
         )
         solver = ViewpointSearch(runtime, env, pose_count=16, known_ground_z=None)
+        speed=dict(schema="care_tracking_speed_envelope_v1",urdf_sha256=env["urdf_sha256"],
+                   endpoint_urdf_sha256=hashlib.sha256(optical.read_bytes()).hexdigest(),
+                   speed_edges_mps=[.000001,.02,.05,.1,.2],speed_bins=["stationary"],
+                   links={k:{"margin_m":[.0011,.003,.004,.005,.006,.007]} for k in links})
+        stationary=ViewpointSearch(runtime,env,pose_count=16,known_ground_z=None,speed_envelope=speed)
+        self.assertTrue(all(v==.0011 for v in stationary.margins.values()))
+        self.assertTrue(all(v==.002 for v in stationary.occupied_floors.values()))
+        with self.assertRaises(ValueError):
+            ViewpointSearch(runtime,env,pose_count=16,speed_envelope=dict(speed,endpoint_urdf_sha256="wrong"))
         q = np.zeros(7)
         joint_map = dict(zip(DEFAULT_JOINT_NAMES, q))
         origin = np.array([-0.95, -0.95, 0.0])

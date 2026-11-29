@@ -137,6 +137,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             changes["CARE_SPEED_ENVELOPE_FILE"]=str(folder/"baseline/fixed/runtime/tracking_speed_envelope.json")
             changes["CARE_SPEED_KINEMATIC_URDF"]=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm.urdf")
         if stage in ("viewpoint_target","speed_viewpoint_target"):
+            if speed: changes["CARE_VIEWPOINT_REPLAY_INPUTS"]="true"
             if not os.environ.get("CARE_VIEWPOINT_TARGET_CELL"):
                 raise ValueError("Directed E4 requires a measured frontier cell")
             changes["CARE_VIEWPOINT_TARGET_CELL"]=os.environ["CARE_VIEWPOINT_TARGET_CELL"]

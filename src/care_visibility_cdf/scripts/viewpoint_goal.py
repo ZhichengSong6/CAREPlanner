@@ -1,5 +1,6 @@
 """Bind a rolling NORMAL reference to a live frontier and a source-proven map change."""
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -10,6 +11,16 @@ import time
 import numpy as np
 
 from local_chain_rays import RawRayJoin, raw_cloud, ray_counts, cell_key, cell_center, ORIGIN, CELL
+
+
+def save_search_input(directory,token,grid,q,cell,result):
+    directory.mkdir(parents=True,exist_ok=True)
+    dest=directory/(token+".npz")
+    meta=dict(token=token,cell=list(cell),stamp_ns=grid["stamp_ns"],origin=list(grid["origin"]),
+              resolution=grid["resolution"],frame=grid["frame"],result=result)
+    with dest.with_suffix(".tmp").open("wb") as f:
+        np.savez_compressed(f,state=grid["state"],joint_positions=q,metadata=json.dumps(meta))
+    dest.with_suffix(".tmp").replace(dest)
 
 
 def read_grid(message):
@@ -88,6 +99,10 @@ class ViewpointRuntime:
         self.node=node
         self.lock=threading.RLock()
         self.trace=Path(node.output_root)/"viewpoint_goal.jsonl"
+        self.input_writer=None
+        if os.getenv("CARE_VIEWPOINT_REPLAY_INPUTS")=="true":
+            self.input_writer=ThreadPoolExecutor(max_workers=1)
+            rospy.on_shutdown(self.input_writer.shutdown)
         self.trace_lock=threading.Lock()
         self.history=OrderedDict();self.sources={}
         self.token=None;self.cells=set();self.epoch=None
@@ -211,6 +226,11 @@ class ViewpointRuntime:
             self.tried.add(cells)
             q=state[0].copy()
         answer=self.searcher.search(grid,q,cells,deadline_monotonic=time.monotonic()+.300)
+        if self.input_writer is not None:
+            receipt=self.input_writer.submit(save_search_input,self.trace.parent/"viewpoint_search_inputs",token,
+                                             grid,q,cells,answer)
+            receipt.add_done_callback(lambda f: rospy.logerr("Viewpoint input recording failed: %s",f.exception())
+                                      if f.exception() else None)
         self.log("search",token=token,epoch=epoch,cell=cells,frontier_stamp_ns=source,source_kind=kinds,
                  parent_r1_token=parent,map_ns=grid["stamp_ns"],result=answer)
         if answer["status"]!="found":return
