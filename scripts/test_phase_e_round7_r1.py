@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from audit_round7_r1 import configuration_of, generation_outcomes, pair, source_frontiers
+from audit_round7_r1 import case_repeat, configuration_of, generation_outcomes, pair, source_frontiers
 from audit_late_recovery import owned_replacements
 
 
@@ -36,7 +36,10 @@ class Comparison(unittest.TestCase):
                                      ("g2", "c617g2clutter1", "c617g2cleanclutter1")]:
             self.assertEqual(configuration_of(stage, loaded), stage+"_loaded")
             self.assertEqual(configuration_of(stage, clean), stage)
+        self.assertEqual(case_repeat("c617g2cleanempty3retry1"), 3)
         self.assertEqual(configuration_of("g5", "c617g5rclutter1"), "g5r")
+        self.assertEqual(configuration_of("g5","c617g5rcclutter1",
+             "0718ff3ed0d825f506f0c7c7ab51623b1f4079a238fdf3b1961c14f4c385c58f"),"g5r")
         self.assertEqual(configuration_of("g2", "c617g2dupclutter1"), "g2_duplicate_replan")
 
     def test_late_failure_only_takes_the_owning_replacement_identity(self):

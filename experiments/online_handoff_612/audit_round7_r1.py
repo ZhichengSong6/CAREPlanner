@@ -276,7 +276,7 @@ def samples(stage, tag, source=None):
     )
     return dict(
         tag=tag,
-        repeat=int(re.search(r"(\d+)$", tag).group()),
+        repeat=case_repeat(tag),
         scene=("empty" if "empty" in tag else "height_clutter"),
         win=win,
         scheduled=len(actions),
@@ -458,7 +458,7 @@ def summary(out, table, generations, pairs, liveness):
     result.extend(
         [
             "",
-            "baseline_loaded 和 g2_loaded 是后台仍有 13 个旧 Gazebo 进程的物理有效窗。baseline 和 g2 采用清理后的同种子对照，三个旧窗各自保留配对。G5 的各次定向配置独立列示。",
+            "baseline_loaded 和 g2_loaded 是后台仍有 13 个旧 Gazebo 进程的物理有效窗。baseline 和 g2 采用清理后的同种子对照，三个旧窗各自保留配对。G5 按真实运行的视角节点源码哈希归组。[两套各十二窗的逐窗分母](load_cohorts.csv)",
             "",
             "[逐窗分母与文件哈希](r1_by_window.csv) · [每条已发指令、时刻、目标格和关节目标](actual_publications.csv)",
             "",
@@ -519,12 +519,22 @@ def summary(out, table, generations, pairs, liveness):
     (out / "r1_and_liveness.md").write_text("\n".join(result) + "\n")
 
 
-def configuration_of(stage, tag):
+def case_repeat(tag):
+    return int(re.search(r"(?:clutter|empty)(\d+)(?:retry\d+)?$", tag)[1])
+
+
+def configuration_of(stage, tag, source_digest=None):
     # Physical receiver proof validates these three windows; the controlled load differs from their repeats.
     if tag in {"c617btclutter1", "c617btempty1", "c617g2clutter1"}:
         return stage + "_loaded"
     if stage == "g5":
-        return re.fullmatch(r"c617(g5[a-z0-9]*?)(?:clutter|empty)\d+", tag)[1]
+        configured = {
+            "b0a29e03ee64bbcf71d7a3621f480dd7d78cd6fda4bc50b367b661285d05b1a9": "g5",
+            "0718ff3ed0d825f506f0c7c7ab51623b1f4079a238fdf3b1961c14f4c385c58f": "g5r",
+        }
+        if source_digest is not None:
+            return configured.get(source_digest, "g5_source_" + source_digest[:12])
+        return re.fullmatch(r"c617(g5[a-z0-9]*?)(?:clutter|empty)\d+(?:retry\d+)?", tag)[1]
     if stage == "g2" and tag.startswith("c617g2dup"):
         return "g2_duplicate_replan"
     return stage
@@ -577,7 +587,9 @@ def main():
             guard = directory / (tag + ".json")
             if guard.is_file() and not json.loads(guard.read_text())["guards"]["valid_window"]:
                 continue
-            name = configuration_of(stage_name, tag)
+            objective = case_root / "baseline/fixed/runtime/src/care_visibility_cdf/scripts/viewpoint_goal.py"
+            objective_sha = hashlib.sha256(objective.read_bytes()).hexdigest() if stage_name == "g5" else None
+            name = configuration_of(stage_name, tag, objective_sha)
             if not name.startswith("historical"):
                 from run_baseline import verify_calibration_controller
 
@@ -613,6 +625,7 @@ def main():
                     r1_calculated=case["computations"],
                     r1_published=case["scheduled"],
                     independently_scored=case["independent_guard_count"],
+                    g5_goal_source_sha256=objective_sha,
                     publication_ordinals=[a["request_id"] for a in case["actions"]],
                     distinct_tokens=len({a["token"] for a in case["actions"]}),
                     archive_sha256=case["archive_sha256"],
@@ -682,6 +695,22 @@ def main():
     csv_rows(out / "reference_publication_comparison.csv", pairings)
     csv_rows(out / "source_frontier_dispositions.csv", frontiers)
     csv_rows(out / "generation_dispositions.csv", generations)
+    # The original and uniform-load views share nine physical windows. Preserve each raw denominator.
+    views = []
+    for row in table:
+        group = row["configuration"]
+        if group not in ("baseline", "g2", "baseline_loaded", "g2_loaded"):
+            continue
+        tag = row["tag"]
+        metrics = next((v for v in liveness if v["tag"] == tag), {})
+        for cohort in (("original",) if group.endswith("_loaded") else
+                       ("clean",) if "clean" in tag else ("clean", "original")):
+            views.append(dict(cohort=cohort, configuration=group.split("_")[0], tag=tag,
+                              scene=row["scene"], repeat=row["repeat"], r1=row["r1_published"],
+                              L1_confirmed_s=metrics.get("L1_confirmed_s"), L1_possible_s=metrics.get("L1_possible_s"),
+                              L2_within_2s=metrics.get("L2_within_2s"), L2_total=metrics.get("L2_total"),
+                              archive_sha256=row["archive_sha256"]))
+    csv_rows(out / "load_cohorts.csv", views)
     if liveness:
         csv_rows(out / "liveness_by_window.csv", liveness)
     else:
