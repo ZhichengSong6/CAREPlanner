@@ -73,6 +73,18 @@ def six_metrics(online, rating, parts, supplement=None):
             <= supplement["physical_frames"]
         ):
             raise ValueError("Invalid body violation bounds")
+    if (
+        bool(online.get("speed_schedule_active", False))
+        != supplement["actual_speed_schedule_enabled"]
+    ):
+        raise ValueError(
+            "Computed monitor margins do not match the deployed physics window"
+        )
+    if (
+        supplement["actual_speed_schedule_enabled"]
+        and online.get("speed_artifact_sha256") != supplement["artifact_sha256"]
+    ):
+        raise ValueError("S2 and S4 used different deployed F2 margin files")
     online["F2_measurement"] = {
         key: supplement[key]
         for key in (
@@ -238,6 +250,22 @@ def main():
             else row_score(root, stage, tag, original)
         )
         write(target, six_metrics(rows, rating, parts, supplement))
+        if a.stage in ("f2", "f3") and rows["F2_measurement"]["status"] == "scored":
+            physical = d / "f3/physical_sweeps" / (tag + ".json")
+            if (
+                not physical.exists()
+                or read(physical)["bag_sha256"] != rows["bag_sha256"]
+            ):
+                from actual_f2_stop_sweeps import audit as actual_stop_outcomes
+
+                actual_stop_outcomes(root, a.stage, tag)
+            if (
+                a.stage == "f3"
+                and not (d / "f3/refined_proofs" / (tag + ".json")).is_file()
+            ):
+                from score_refined_stop_proofs import verify
+
+                verify(root, a.stage, tag)
         print(
             tag,
             rows["S2"]["status"],

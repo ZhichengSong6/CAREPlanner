@@ -1,6 +1,7 @@
 """Attribute aged stop inputs to measured native mapper, transport, and tracker intervals."""
 
 import argparse
+import gzip
 from collections import Counter
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import numpy as np
 from audit_mount_envelope import open_bag
 from monitor_grid_replay import GRID
 from observation_gain import STUDY, read, sha, write
-from score_tracking_stops import tracker_events
+from score_tracking_stops import event_window_ns, joined_stop_events
 from slow_motion_attribution import write_csv
 
 STAGE = re.compile(
@@ -26,8 +27,9 @@ def grid_series(log):
     rows = sorted(
         set(tuple(map(int, r)) for r in STAGE.findall(log)), key=lambda r: r[2]
     )
-    if any(not (start <= locked <= send) for _, _, start, locked, send in rows):
-        raise ValueError("Noncausal mapper stage clocks")
+    # Multi-process roslaunch stdout can interleave inside a numeric value.
+    # Canonical ROSOUT and the independent bag sequence supply complete records.
+    rows = [r for r in rows if r[2] <= r[3] <= r[4]]
     if any(a[-1] > b[2] for a, b in zip(rows, rows[1:])):
         raise ValueError(
             "Concurrent tracking grid materializations require another causal join"
@@ -191,6 +193,23 @@ def confirm_publisher_coverage(d, rows, headers):
         d["classification"] = "unresolved_incomplete_grid_publication_sequence"
 
 
+def native_rosout(runtime, tag):
+    files = sorted(
+        (runtime / "outputs/cdf_model_ab" / (tag + "_ros_logs")).glob("*/rosout.log*")
+    )
+    markers = ("[TRACKING_GRID_STAGE]", "[TRACKING_STOP_SWEEP]")
+    text = {m: [] for m in markers}
+    for p in files:
+        with p.open(errors="replace") as stream:
+            for line in stream:
+                for m in markers:
+                    if m in line:
+                        text[m].append(line.split(m, 1)[1].rstrip())
+    return files, {
+        m: "".join(m + line + "\n" for line in lines) for m, lines in text.items()
+    }
+
+
 def calc(root, phase, tag, live=False):
     out = root / STUDY / "612_round6/f3/grid_traces"
     d = root / ".runtime_tmp" / tag
@@ -198,8 +217,24 @@ def calc(root, phase, tag, live=False):
     record = d / "baseline/runs" / (tag + ".json")
     ar = list(runtime.glob("*RESULT*.zip"))
     headers = {}
-    if len(ar) == 1 and record.is_file():
-        rec = read(record)
+    rec = read(record) if record.is_file() else {}
+    if rec.get("status") == "ERROR_OR_CONTACT_ABORT" and not rec.get("result", {}).get(
+        "benchmark_window", {}
+    ).get("valid"):
+        unavailable = dict(
+            tag=tag,
+            phase=phase,
+            sources=dict(
+                armed=False, record=str(record), sha256=sha(record.read_bytes())
+            ),
+            arm_status=rec["status"],
+            stops=[],
+            classified={},
+            source_rows=0,
+        )
+        write(out / "unarmed" / (tag + ".json"), unavailable)
+        return unavailable
+    if len(ar) == 1 and rec.get("result", {}).get("archive_sha256"):
         if rec["actual_environment"].get("CARE_TRACKING_INPUT_TRACE") != "true":
             raise ValueError("Native trace switch inactive")
         if not rec["result"]["benchmark_window"]["valid"]:
@@ -231,12 +266,37 @@ def calc(root, phase, tag, live=False):
         )
         bounds = (0, 2**63 - 1)
         proven = dict(armed=None, source_dir=str(folder))
+        finished = list(
+            (d / "scratch").glob("careplanner_c5_bundle.*/run/goal_stop_status.json")
+        )
+        if finished:
+            win = read(finished[0]).get("benchmark_window", {})
+            if win.get("valid") and win.get("end_ros_ns"):
+                bounds = (win["start_ros_ns"], win["end_ros_ns"])
+                proven["goal_window_finished"] = True
     else:
         return None
+    files, native = native_rosout(runtime, tag)
+    mapper = native["[TRACKING_GRID_STAGE]"] or mapper
+    # The ROSOUT topics, source and line metadata are per-node and cannot interleave.
+    # Archive stdout only fills events that have no independent ROSOUT record.
+    all_stops = joined_stop_events(tracker, native["[TRACKING_STOP_SWEEP]"])
+    if proven["armed"]:
+        evidence = out / "native_rosout" / (tag + ".txt.gz")
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        extracted = native["[TRACKING_GRID_STAGE]"] + native["[TRACKING_STOP_SWEEP]"]
+        with gzip.open(evidence, "wt") as stream:
+            stream.write(extracted)
+        proven["native_rosout"] = [
+            dict(file=str(p.relative_to(root)), sha256=sha(p.read_bytes()))
+            for p in files
+        ]
+        proven["retained_stage_messages"] = dict(
+            file=str(evidence.relative_to(root)),
+            uncompressed_sha256=sha(extracted.encode()),
+        )
     stages = grid_series(mapper)
-    stops = [
-        e for e in tracker_events(tracker) if bounds[0] <= e["stamp_ns"] <= bounds[1]
-    ]
+    stops = [e for e in all_stops if bounds[0] <= event_window_ns(e) <= bounds[1]]
     win_rows = [r for r in stages if bounds[0] <= r["source_ns"] <= bounds[1]]
     quant = {}
     for name, x in {
@@ -277,6 +337,9 @@ def calc(root, phase, tag, live=False):
         distinct_mapper_versions=len({r["revision"] for r in win_rows}),
         timing=quant,
         stops=cases,
+        out_of_window=[
+            e for e in all_stops if not bounds[0] <= event_window_ns(e) <= bounds[1]
+        ],
         map_stale_count=sum(e["reason"] == "map_stale" for e in stops),
         classified=dict(Counter(r["classification"] for r in cases)),
     )

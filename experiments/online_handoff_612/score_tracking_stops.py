@@ -97,6 +97,24 @@ def tracker_events(log):
     return sorted(events.values(), key=lambda q: q["stamp_ns"])
 
 
+def joined_stop_events(stdout, canonical):
+    # The ROSOUT record is per node. Concurrent roslaunch console writers can
+    # interleave inside numbers and vectors, including the final send timestamp.
+    exact = {e["execution_stamp_ns"]: e for e in tracker_events(canonical)}
+    for line in stdout.splitlines():
+        try:
+            parsed = tracker_events(line)
+        except ValueError:
+            continue
+        for e in parsed:
+            exact.setdefault(e["execution_stamp_ns"], e)
+    return sorted(exact.values(), key=event_window_ns)
+
+
+def event_window_ns(event):
+    return event.get("decision_ros_ns", event["stamp_ns"])
+
+
 def joint_stream(z, joints):
     samples = {}
     for row in rows(z, "joint_states"):
@@ -821,7 +839,21 @@ def safety_replay(workspace, stage, tag, calibration):
             [param("mpc/joint_acceleration_limits/" + j) for j in robot.joints]
         )
         rate = param("execution/rate")
-        stops = tracker_events(log)
+        if record["actual_environment"].get("CARE_TRACKING_INPUT_TRACE") == "true":
+            from trace_grid_staleness import native_rosout
+
+            evidence = stage.parent / "f3/grid_traces/native_rosout" / (tag + ".txt.gz")
+            if evidence.exists():
+                with gzip.open(evidence, "rt") as stream:
+                    single_writer = stream.read()
+            else:
+                _, saved = native_rosout(
+                    workspace / ".runtime_tmp" / tag / "baseline/fixed/runtime", tag
+                )
+                single_writer = saved["[TRACKING_STOP_SWEEP]"]
+            stops = joined_stop_events(log, single_writer)
+        else:
+            stops = tracker_events(log)
         stopping_samples = [
             (int(v["execution_stamp_ns"]), int(v["sample_ros_ns"]))
             for _, v in messages(z, "tracker_summary")
@@ -839,7 +871,9 @@ def safety_replay(workspace, stage, tag, calibration):
         missing = sorted(stopping - identified)
         from monitor_grid_replay import trace_grids
 
-        native_grids = trace_grids(z, [x for x in stops if a <= x["stamp_ns"] <= b])
+        native_grids = trace_grids(
+            z, [x for x in stops if a <= event_window_ns(x) <= b]
+        )
         result = [
             stop_result(
                 s,
@@ -854,7 +888,7 @@ def safety_replay(workspace, stage, tag, calibration):
                 native_grids.get((s.get("grid_stamp_ns"), s.get("grid_seq"))),
             )
             for s in stops
-            if a <= s["stamp_ns"] <= b
+            if a <= event_window_ns(s) <= b
         ]
         for s in result:
             key = (s.get("grid_stamp_ns"), s.get("grid_seq"))
@@ -978,7 +1012,9 @@ def safety_replay(workspace, stage, tag, calibration):
             source="archived mapper [VIEWPOINT_MAP] in controlled.log; seeing a candidate ray alone cannot produce this receipt; acceptance of a genuine O1 hit requires its original physical packet join",
             rows=native_first,
         ),
-        out_of_window_monitor_events=[s for s in stops if not a <= s["stamp_ns"] <= b],
+        out_of_window_monitor_events=[
+            s for s in stops if not a <= event_window_ns(s) <= b
+        ],
         missing_stopping_owners=missing,
         stop_replay_contract="All 7 moving links, per-link margin from the deployed fixed or swept speed model, measured q,dq, deployed per-joint acceleration and tracker rate, continuous conservative signed Euclidean bounds. For evidence-loss stops all physically plausible <=50ms controller header samples are included; a missing header leaves the result unresolved. Far requires positive clearance beyond every link's calibrated margin for all possible UNKNOWN/OCCUPIED centers. Native map receipt times upper-bound first acquisition; physical source/complete adapter and later still-UNKNOWN receipts bound unresolved cells. The tracker full grid is not assumed to have been recorded.",
     )

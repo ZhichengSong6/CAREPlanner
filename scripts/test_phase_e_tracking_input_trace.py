@@ -13,7 +13,7 @@ sys.path.insert(
 )
 from monitor_grid_replay import states_from_grid, replay
 from trace_grid_staleness import analyze_one, confirm_publisher_coverage, grid_series
-from score_tracking_stops import tracker_events
+from score_tracking_stops import tracker_events, joined_stop_events, event_window_ns
 
 
 def stage(source, begin, acquired, send):
@@ -76,8 +76,13 @@ class Tests(unittest.TestCase):
         z = tracker_events(s)[0]
         self.assertEqual((z["decision_stamp_ns"], z["measured_stamp_ns"]), (260, 255))
         self.assertEqual(z["used_dq"][1], 1e-9)
+        self.assertEqual(event_window_ns(z), 260)
+        corrupted = s.replace("grid_seq=3 ", "grid_seq=7 ")
+        self.assertEqual(joined_stop_events(corrupted, s)[0]["grid_seq"], 3)
         sample = "[TRACKING_GRID_STAGE] source_ns=10 revision=3 entered_mono_ns=4 acquired_mono_ns=5 send_mono_ns=8"
         self.assertEqual(len(grid_series(sample + "\n" + sample)), 1)
+        damaged = sample.replace("send_mono_ns=8", "send_mono_ns=2[WARN]")
+        self.assertEqual(grid_series(damaged + "\n" + sample), grid_series(sample))
 
     def test_grid_decoding_preserves_xyz_and_occupied_veto(self):
         chunks = []
