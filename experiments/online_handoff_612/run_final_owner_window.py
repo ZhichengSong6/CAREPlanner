@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -148,9 +149,8 @@ def score(root, out, tag):
     if any(p[k] != old[k] for k in ("world_sha256", "seed", "case", "scene")):
         raise ValueError("Different F2 seed, scene or goal")
     cfg = {}
-    bounds = read(case / "baseline/runs" / (tag + ".json"))["result"][
-        "benchmark_window"
-    ]
+    trial = read(case / "baseline/runs" / (tag + ".json"))["result"]
+    bounds = trial["benchmark_window"]
     for folder, t in [(reference, CONTROL), (case, tag)]:
         actual = read(folder / "baseline/runs" / (t + ".json"))["actual_environment"]
         cfg[t] = {k: str(v).replace(t, "{tag}") for k, v in actual.items()}
@@ -185,19 +185,19 @@ def score(root, out, tag):
     bundle = next((case / "baseline/fixed/runtime").glob("*live_" + tag + ".zip"))
     with ZipFile(bundle) as z:
         log = z.read("logs/controlled.log").decode(errors="replace").splitlines()
-        owners = [
+        replacement = [
             r
             for r in map(
                 json.loads,
                 z.read("run/projector_traces/candidate_replacement.jsonl").splitlines(),
             )
             if bounds["start_ros_s"] <= r["ros_s"] <= bounds["end_ros_s"]
-            and r.get("event")
-            in (
-                "owner_promotion_applied_requires_existing_gates",
-                "ancestor_owner_restored_requires_existing_gates",
-            )
         ]
+        owner_events = {
+            "owner_promotion_applied_requires_existing_gates",
+            "ancestor_owner_restored_requires_existing_gates",
+        }
+        owners = [r for r in replacement if r.get("event") in owner_events]
     raw = case / "native_tracker_events.log"
     if raw.is_file():
         log += raw.read_text(errors="replace").splitlines()
@@ -312,10 +312,18 @@ def score(root, out, tag):
                 if failure["wait_wall_s"] is None and failure["censor_lower_wall_s"] < 2
             ),
             M0=normal["metrics"]["M0_60s_qualified"],
+            valid_benchmark_window=bounds["valid"],
+            elapsed_window_wall_s=bounds["end_monotonic_s"]
+            - bounds["start_monotonic_s"],
+            signed_execution_segments=trial["commits"],
+            position_error_m=trial["final_position_error_m"],
+            orientation_error_rad=trial["final_orientation_error_rad"],
             physical_goal=c0["goal"],
             guardrail_basis="C0 fixed-mount and executed-trajectory audit",
             guardrails=c0["absolute"],
+            relative_guardrails=c0["relative"],
             guardrails_passed=c0["guardrails_passed"],
+            replacement_event_counts=Counter(r["event"] for r in replacement),
             authenticated_owner_actions=len(owners),
             owner_action_receipts=owners,
             returned_owner_evidence_chains=matches,

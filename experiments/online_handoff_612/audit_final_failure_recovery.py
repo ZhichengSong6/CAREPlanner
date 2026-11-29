@@ -103,6 +103,9 @@ def silent_coverage(clock, starts, terminals, definite_eligible, possible_eligib
 
 
 def score(root,stage,tag,out):
+    clock_module = str(root / "experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup")
+    if clock_module not in sys.path:
+        sys.path.insert(0, clock_module)
     runtime,archive,w=paths(root,stage,tag)
     model=root/STUDY/"612_round2/replay_runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"
     trace=runtime/"outputs/cdf_model_ab"/(tag+"_observation.jsonl")
@@ -269,7 +272,6 @@ if __name__=="__main__":
     ap.add_argument("--output",type=Path,required=True);ap.add_argument("--tags",nargs="*",default=[])
     ap.add_argument("--execution-regression",type=Path)
     a=ap.parse_args();root=a.workspace.resolve()
-    sys.path.insert(0,str(root/"experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup"))
     if a.execution_regression:print(execution_regression(root,a.output,a.execution_regression)["native_result"],flush=True)
     for t in a.tags:
         r=score(root,a.stage,t,a.output)
