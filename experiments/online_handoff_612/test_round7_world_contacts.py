@@ -1,11 +1,23 @@
 import io
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
 from score_world_contacts import clock_coverage, packets, pair_kind, robot_roles
+from watch_world_contacts import awaiting_first_packet
 
 
 class PhysicsJournalTest(unittest.TestCase):
+    def test_subscriber_acknowledgement_alone_triggers_reconnection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertFalse(awaiting_first_packet(root, 1.0))
+            (root / "contacts.pbstream").touch()
+            self.assertTrue(awaiting_first_packet(root, 8.1))
+            (root / "contacts.pbstream").write_bytes(struct.pack("<I", 2) + b"ab")
+            self.assertFalse(awaiting_first_packet(root, 20.0))
+
     def test_every_included_physics_tick_is_required(self):
         self.assertTrue(clock_coverage(100, 140, 10, {100, 110, 120, 130, 140})
                         ["whole_physics_window_observed"])

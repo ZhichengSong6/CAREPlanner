@@ -15,6 +15,15 @@ import xml.etree.ElementTree as ET
 TAGS = re.compile(r"c617(?:bt(?:clean)?|g2(?:clean)?|g5final)(?:empty|clutter)[123](?:retry[12])?")
 
 
+def awaiting_first_packet(folder, elapsed_s):
+    # A Gazebo client can acknowledge Subscribe before the new world's master
+    # has connected it to a publisher. Empty contact frames still carry time.
+    if elapsed_s < 8.0:
+        return False
+    journal = folder / "contacts.pbstream"
+    return not journal.is_file() or journal.stat().st_size == 0
+
+
 def owner(workspace):
     pids = subprocess.run(["pgrep", "-x", "gzserver"], capture_output=True, text=True).stdout.split()
     for pid in pids:
@@ -71,11 +80,15 @@ def observe(workspace, dest, binary, owned):
     print("SUBSCRIBE", tag, pid, world, flush=True)
     with (output / "subscriber.log").open("w") as log:
         child = subprocess.Popen([str(binary), world, str(output)], stdout=log, stderr=log, env=env)
+        attempt_start = time.monotonic()
         try:
             while child.poll() is None:
                 time.sleep(0.4)
                 proc = Path("/proc") / str(pid)
                 if not (proc / "exe").exists():
+                    break
+                if awaiting_first_packet(output, time.monotonic() - attempt_start):
+                    info["reconnect_reason"] = "no_native_contact_packets_after_subscription"
                     break
         finally:
             if child.poll() is None:
