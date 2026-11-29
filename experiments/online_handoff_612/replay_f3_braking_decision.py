@@ -18,7 +18,7 @@ from monitor_grid_replay import GRID, states_from_grid
 from observation_gain import STUDY, read, sha, write
 
 
-def build(root, output):
+def build(root, output, source=None):
     checkout = Path(__file__).resolve().parents[2]
     runtime = root / "outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime"
     recipe = (
@@ -43,8 +43,8 @@ def build(root, output):
         for p in ("egocentric_arm_planner", "care_confidence_map")
     ]
     obj = output / "native.o"
-    binary = output / "replay_native_stop_proof"
-    src = Path(__file__).resolve().with_name("replay_native_stop_proof.cpp")
+    src = source or Path(__file__).resolve().with_name("replay_native_stop_proof.cpp")
+    binary = output / src.stem
     subprocess.run(
         ["/usr/bin/c++", *includes, *flags, "-O2", "-c", str(src), "-o", str(obj)],
         cwd=recipe.parents[1],

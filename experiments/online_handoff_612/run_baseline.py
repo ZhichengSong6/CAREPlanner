@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 
-ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return")
+UNIFIED_STAGES = ("unified_margin",)
+ROUND6_STAGES = ("final_recovery","speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return", *UNIFIED_STAGES)
 SPEED_STAGES = ("speed_margin","stop_recovery","speed_viewpoint_target","final_owner_return")
 VIEW_STAGES = ("viewpoint_target","viewpoint","speed_viewpoint_target")
 TRACKING_STAGES = ("tracking_margin","viewpoint_target","viewpoint",*ROUND6_STAGES)
@@ -20,6 +21,7 @@ ROUND3_STAGES = ("measure", "measure_first", "contract", "budget", "snapshot", "
 def round3_switches(stage):
     if stage not in ROUND3_STAGES:
         raise ValueError("Unknown round-three stage: " + stage)
+    unified = stage in UNIFIED_STAGES
     chain = stage in ("chain_target", "chain")
     directed = stage == "chain_target"
     round6, speed, fix = stage in ROUND6_STAGES, stage in SPEED_STAGES, stage=="stop_recovery"
@@ -50,6 +52,10 @@ def round3_switches(stage):
     if speed:
         switches["CARE_SPEED_SCHEDULED_MARGIN"] = True
         switches["CARE_TRACKING_INPUT_TRACE"] = True
+    if unified:
+        switches.update(CARE_UNIFIED_MARGIN=True, CARE_FINAL_FAILURE_OBSERVATION_OVERLAP=True,
+                        CARE_TRACKING_INPUT_TRACE=True, CARE_STOP_SWEEP_REFINEMENT=False,
+                        CARE_SPEED_SCHEDULED_MARGIN=False)
     if fix:
         switches["CARE_STOP_SWEEP_REFINEMENT"] = True
     if returned_owner:
@@ -112,18 +118,63 @@ def verify_calibration_controller(receipt):
         raise ValueError("Task and calibration used different actuator receivers")
 
 
+def install_calibration_controller(workspace, runtime, envelope, digest):
+    from tracking_deployment import private_directory
+    import json
+    identity = json.loads(envelope.read_bytes())["calibration_control_identity"]
+    for rel, key in (
+        ("src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py", "limiter_sha256"),
+        ("src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml", "tracking_config_sha256"),
+        ("src/arm_description/config/controllers_watchdog.yaml", "controller_config_sha256"),
+    ):
+        if digest(runtime / rel) != identity[key]:
+            raise ValueError("G1 deployment input differs: " + rel)
+    so = "libcare_velocity_controller.so"
+    library = workspace / "devel/lib" / so
+    expected = identity["controller_so_sha256"]
+    if digest(library) != expected:
+        raise ValueError("Calibrated Gazebo controller binary differs")
+    paths = []
+    for directory in ("devel/lib", "devel/.private/care_velocity_controller/lib"):
+        dest = runtime / directory / so
+        private_directory(dest.parent, runtime / "devel")
+        tmp = dest.with_suffix(".installing")
+        shutil.copy2(library, tmp)
+        os.replace(tmp, dest)
+        paths.append(dest.relative_to(runtime))
+    return paths, expected
+
+
+def record_controller_identity(script, expected):
+    anchor = "print('[READY] stamped command watchdog is the running actuator controller')"
+    if script.count(anchor) != 1 or len(expected) != 64:
+        raise ValueError("Missing original controller-manager readiness check")
+    proof = """import hashlib, pathlib, rosgraph, xmlrpc.client
+uri = rosgraph.Master(rospy.get_name()).lookupNode('/gazebo')
+code, _, pid = xmlrpc.client.ServerProxy(uri).getPid('/careplanner_watchdog_controller_ready')
+assert code == 1
+files = {line.split()[-1] for line in pathlib.Path('/proc/{}/maps'.format(pid)).read_text().splitlines()
+         if line.endswith('/libcare_velocity_controller.so')}
+assert len(files) == 1, files
+loaded = hashlib.sha256(pathlib.Path(files.pop()).read_bytes()).hexdigest()
+assert loaded == EXPECTED_SO, loaded
+print('[G1_CONTROLLER] loaded_sha256=' + loaded)
+"""
+    return script.replace(anchor, proof.replace("EXPECTED_SO", repr(expected)) + anchor)
+
+
 def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
-        speed_envelope=None, braking_response=None):
+        speed_envelope=None, braking_response=None, unified_envelope=None):
     lock_dir = workspace / ".runtime_tmp"
     lock_dir.mkdir(exist_ok=True)
     with (lock_dir / (tag + ".run.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return run_window(workspace, tag, scene, stage, native, source_tree, safety_native,
-                          tracking_envelope, speed_envelope, braking_response)
+                          tracking_envelope, speed_envelope, braking_response, unified_envelope)
 
 
 def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
-               speed_envelope=None, braking_response=None):
+               speed_envelope=None, braking_response=None, unified_envelope=None):
     study = workspace / "experiments/unknown_task_lookahead_20261117"
     sys.path[:0] = [str(study / "revisions/terminal_brake_followup"), str(study)]
     from run_empty_scene_control import prepare_control
@@ -148,6 +199,15 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         changes.update(round3_switches(stage))
     tracking=stage in TRACKING_STAGES
     speed=stage in SPEED_STAGES
+    unified=stage in UNIFIED_STAGES
+    if unified:
+        if not calibrated_controller or not unified_envelope or not unified_envelope.is_file():
+            raise ValueError("G2 requires the G1 controller and its frozen envelope")
+        if digest(unified_envelope)!=digest(Path(os.environ["CARE_CALIBRATION_CONTROLLER_RECORD"])):
+            raise ValueError("G1 control and geometry records must refer to the same calibration")
+        changes.update(CARE_UNKNOWN_HARD_FLOOR_M="0.005",
+            CARE_BRAKE_START_ENVELOPE_FILE=str(folder/"baseline/fixed/runtime/brake_start_envelope.json"),
+            CARE_UNIFIED_COLLISION_URDF=str(folder/"baseline/fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf"))
     if tracking:
         if not safety_native or not tracking_envelope:
             raise ValueError("E1 requires compiled safety nodes and a calibration record")
@@ -205,6 +265,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                     pkg="egocentric_arm_planner" if name=="trajectory_execution_manager_node" else "care_confidence_map"
                     if installed.get("devel/lib/"+pkg+"/"+name)!=value:
                         raise ValueError("Existing E1 executable differs: "+name)
+            if unified and digest(unified_envelope)!=digest(Path(changes["CARE_BRAKE_START_ENVELOPE_FILE"])):
+                raise ValueError("Existing window used a different unified margin")
             if calibrated_controller:
                 verify_calibration_controller(prior)
             return receipt
@@ -269,6 +331,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if tracking:
             from tracking_deployment import install_tracking
             changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
+            if unified:
+                rel=Path("brake_start_envelope.json")
+                shutil.copy2(unified_envelope,runtime/rel)
+                changed.append(rel)
             if speed:
                 rel=Path("tracking_speed_envelope.json")
                 shutil.copy2(speed_envelope,runtime/rel)
@@ -285,12 +351,24 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             shutil.copyfile(check,temporary);shutil.copymode(dest,temporary);os.replace(temporary,dest)
             changed.append(entry)
             deployment["startup_node_check"]=dict(file=str(entry),sha256=digest(check))
+        if calibrated_controller:
+            envelope = Path(os.environ["CARE_CALIBRATION_CONTROLLER_RECORD"])
+            controller_paths, controller_sha = install_calibration_controller(workspace, runtime, envelope, digest)
+            changed.extend(controller_paths)
+            deployment["calibrated_controller_sha256"] = controller_sha
         if stage in ("chain_target", "chain") or tracking:
             recorder = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
             script = runtime / recorder
             original_digest = digest(script)
             temp = script.with_suffix(".with_raw_rays")
-            temp.write_text(record_chain_packets(script.read_text(),stage in VIEW_STAGES,speed))
+            content = record_chain_packets(script.read_text(),stage in VIEW_STAGES,speed or unified)
+            if calibrated_controller:
+                content = record_controller_identity(content, controller_sha)
+                anchor=" /care_planner/confidence_map/tracking_evidence "
+                if content.count(anchor)!=1:
+                    raise ValueError("Missing calibrated task evidence recorder")
+                content=content.replace(anchor,anchor+"/care_planner/execution/start_refused /care_arm/arm_group_velocity_controller/state ")
+            temp.write_text(content)
             shutil.copymode(script, temp)
             os.replace(temp, script)
             changed.append(recorder)
@@ -375,6 +453,7 @@ if __name__ == "__main__":
     parser.add_argument("--tracking-envelope",type=Path)
     parser.add_argument("--speed-envelope",type=Path)
     parser.add_argument("--braking-response",type=Path)
+    parser.add_argument("--unified-envelope",type=Path)
     args = parser.parse_args()
     if not args.tag.isalnum() or len(args.tag) > 26:
         parser.error("Use a short alphanumeric ROS run tag.")
@@ -386,7 +465,7 @@ if __name__ == "__main__":
             args.stage,
             args.native,
             args.source_tree,
-            args.safety_native, args.tracking_envelope, args.speed_envelope, args.braking_response,
+            args.safety_native, args.tracking_envelope, args.speed_envelope, args.braking_response, args.unified_envelope,
         ),
         flush=True,
     )

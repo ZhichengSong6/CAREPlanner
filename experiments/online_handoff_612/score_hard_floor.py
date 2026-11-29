@@ -102,7 +102,32 @@ def episodes(mask):
     return int(np.count_nonzero(mask & ~np.r_[False, mask[:-1]]))
 
 
-def score(root, tag, out):
+def reserve_entries(distances, velocities, links, model):
+    from unified_margin import UnsupportedSpeed
+    delta = np.full(distances.shape, np.nan)
+    link_rows = {}
+    for j, link in enumerate(links):
+        for i, v in enumerate(velocities):
+            try:
+                row = model.at(link, v)
+            except UnsupportedSpeed:
+                continue
+            delta[i, j] = row.r_m - distances[i, j]
+        admitted = (distances[:, j] >= HARD_FLOOR_M) & (np.nan_to_num(delta[:, j]) > 0)
+        link_rows[link] = dict(frames=int(admitted.sum()),episodes=episodes(admitted),
+                               max_depth_m=float(delta[admitted, j].max()) if admitted.any() else 0.,
+                               unsupported=int(np.isnan(delta[:, j]).sum()))
+    positive = np.nan_to_num(delta) > 0.
+    any_entry = np.any(positive, axis=1) & (distances.min(axis=1) >= HARD_FLOOR_M)
+    known = ~np.all(np.isnan(delta), axis=1)
+    countable = np.where(positive & any_entry[:, None], delta, 0.)
+    return dict(table_sha256=model.sha256, measured_frames=int(any_entry.sum()),
+                measured_episodes=episodes(any_entry), maximum_reserved_penetration_m=float(countable.max()),
+                frames_with_any_unsupported_speed=int(np.isnan(delta).any(axis=1).sum()),
+                frames_without_any_supported_link=int((~known).sum()),by_link=link_rows)
+
+
+def score(root, tag, out, envelope=None):
     case, archive, _ = archive_case(root, tag)
     receipt = read(case / "baseline/runs" / (tag + ".json"))
     window = receipt["result"]["benchmark_window"]
@@ -142,7 +167,15 @@ def score(root, tag, out):
         source="All native joint-state header times in the scored window, joined to the most recent published "
                "native full grid at or before each stamp. Every moving URDF collision solid and the exterior "
                "of the grid are included. Values describe measured samples; the gap between them is reported.")
+    if envelope is not None:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"src/egocentric_arm_planner/scripts"))
+        from unified_margin import UnifiedMargin
+        model = UnifiedMargin.load(envelope,case/"baseline/fixed/runtime"/MODEL,g.joints)
+        summary["measured_reserve_entry"] = reserve_entries(d, dq, links, model)
     save_json(out / (tag + "_summary.json"), summary)
+    if receipt.get("actual_environment", {}).get("CARE_CALIBRATION_CONTROLLER") == "true":
+        save_json(case / "receipts/round7_measured_summary.json", summary)
     return summary
 
 
@@ -150,8 +183,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--envelope", type=Path)
     p.add_argument("tags", nargs="+")
     args = p.parse_args()
     for name in args.tags:
-        row = score(args.workspace, name, args.output)
+        row = score(args.workspace, name, args.output, args.envelope)
         print(name, row["physical_frames"], row["d_min_m"], row["below_h_episodes"], flush=True)

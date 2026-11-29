@@ -3,6 +3,7 @@
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
+#include <care_confidence_map/unified_margin.hpp>
 #include <care_confidence_map/stop_interval_refinement.hpp>
 #include <map>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
@@ -65,6 +66,15 @@ private:
   sensor_msgs::PointCloud2ConstPtr tracking_grid_;
   void trackingGridCallback(const sensor_msgs::PointCloud2ConstPtr& message);
   std::string stopSweepReason();
+  care_confidence_map::UnifiedMargin unified_;
+  care_confidence_map::UnifiedWitness stop_witness_;
+  uint64_t stop_grid_stamp_=0;
+  bool active_start_issued_=false;
+  std::unordered_set<uint64_t> refused_start_stamps_;
+  ros::Publisher start_refused_pub_;
+  void startRefusalLocked(const trajectory_msgs::JointTrajectory& trajectory,
+      const std::vector<int>& mapping,const std::string& reason,
+      const care_confidence_map::UnifiedWitness* witness=nullptr,uint64_t grid_stamp=0);
   bool primitive_tracking_guard_ = false;
   // Use a configuration-aware maximum primitive displacement only for ticks
   // where the legacy conservative bound is already over the guard margin.

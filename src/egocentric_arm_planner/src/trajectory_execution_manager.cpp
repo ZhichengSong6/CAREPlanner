@@ -61,12 +61,17 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
       }
     }
   }
+  if (care_confidence_map::unifiedMarginEnabled() && !care_confidence_map::trackingSafetyEnabled()) {
+    ROS_ERROR("Unified margin requires the native tracking grid");return false;
+  }
   if (care_confidence_map::trackingSafetyEnabled()) {
     std::string urdf,error;
     pnh_.param<std::string>("execution/primitive_urdf_file",urdf,"");
     try {
       stop_margins_=care_confidence_map::loadTrackingMargins(urdf);
-      if (care_confidence_map::speedMarginEnabled())
+      if (care_confidence_map::unifiedMarginEnabled())
+        unified_.loadEnvironment(urdf,joint_names_);
+      else if (care_confidence_map::speedMarginEnabled())
         stop_speed_schedule_.load(urdf,joint_names_,stop_margins_);
       trace_tracking_inputs_=care_confidence_map::trackingInputTraceEnabled();
       const char* refinement=std::getenv("CARE_STOP_SWEEP_REFINEMENT");
@@ -129,6 +134,8 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   rejection_pub_ = nh_.advertise<std_msgs::String>(
       "/care_planner/execution/trajectory_rejection", 20);
 
+  if (unified_.enabled())
+    start_refused_pub_=nh_.advertise<std_msgs::String>("/care_planner/execution/start_refused",32);
   replan_request_pub_ = nh_.advertise<std_msgs::Bool>(
       replan_request_topic_, 10);
   smooth_replan_request_pub_ = nh_.advertise<std_msgs::Bool>(
@@ -395,6 +402,8 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
        <<" used_q="<<q_measured_.transpose().format(values)<<" used_dq="<<dq_measured_.transpose().format(values);
     stop_input_record_=out.str();
   }
+  stop_witness_=UnifiedWitness{};
+  stop_grid_stamp_=snapshot?snapshot->header.stamp.toNSec():0;
   const double age=(now-latest_joint_state_.header.stamp).toSec();
   if (!has_joint_state_ || latest_joint_state_.header.stamp.isZero() ||
       !(age>=0. && age<=.05) || !q_measured_.allFinite() || !dq_measured_.allFinite())
@@ -412,6 +421,30 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
   if (!origin.allFinite() || !std::isfinite(meta[3]) || meta[3]<=0.) return "map_geometry_invalid";
   const VbcGrid grid{origin,origin+meta[3]*Eigen::Vector3d(cloud.height-1,cloud.width-1,cloud.fields[4].count-1),meta[3]};
   tracking_resolution_=meta[3];
+  if (unified_.enabled()) {
+    std::vector<VbcPrimitiveFrame> physical;
+    std::string error;
+    VbcGrid checked;
+    if (!unifiedGrid(cloud,checked)) return "map_geometry_invalid";
+    if (!stop_geometry_.computeTrajectory(stop_fk_,{q_measured_},&physical,&error)) return "stop_fk_unavailable";
+    try {
+      if (!unifiedFrame(unified_,physical.front(),dq_measured_,cloud,checked,stop_margins_,false,0.,stop_witness_)) {
+        const auto& w=stop_witness_;
+        std::ostringstream cause;
+        cause<<std::setprecision(17)<<w.blocker<<" link="<<w.link<<" center="<<w.point.transpose()
+             <<" distance_lower_m="<<w.raw<<" tracking_margin_m="<<w.reserve
+             <<" stop_t_s=0 reaction_s="<<age+1./execution_rate_
+             <<" measured_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()
+             <<" map_stamp_ns="<<cloud.header.stamp.toNSec()<<" predicted_min_m="<<w.predicted
+             <<" unified_h_m="<<unified_.hardFloor()<<" unified_envelope_sha256="<<unified_.sha();
+        return cause.str();
+      }
+    } catch (const UnsupportedUnifiedSpeed&) {return "unsupported_speed";}
+    const auto end=ros::Time::now();
+    if ((end-cloud.header.stamp).toSec()>tracking_grid_max_age_s) return "map_stale";
+    if ((end-latest_joint_state_.header.stamp).toSec()>.05) return "measured_state_unavailable";
+    return {};
+  }
   const double reaction=age+1./execution_rate_;
   std::set<double> knots{0.,reaction};
   for(int j=0;j<dq_measured_.size();++j)
@@ -552,14 +585,46 @@ void TrajectoryExecutionManager::limiterOutputCallback(
   latest_limiter_output_=value;latest_limiter_output_received_=ros::Time::now();
 }
 
+void TrajectoryExecutionManager::startRefusalLocked(const trajectory_msgs::JointTrajectory& trajectory,
+    const std::vector<int>& mapping,const std::string& reason,const care_confidence_map::UnifiedWitness* witness,
+    uint64_t grid_stamp) {
+  if (!unified_.enabled() || trajectory.header.stamp.isZero()) return;
+  const auto id=trajectory.header.stamp.toNSec();
+  if (!refused_start_stamps_.insert(id).second) return;
+  if (refused_start_stamps_.size()>128) refused_start_stamps_.erase(refused_start_stamps_.begin());
+  Eigen::VectorXd hint,v,a;
+  const bool has_hint=!mapping.empty() && sampleTrajectory(trajectory,mapping,
+      std::min(.10,getTrajectoryEndTime(trajectory)),hint,v,a) && hint.allFinite();
+  const Eigen::IOFormat fmt(Eigen::FullPrecision,Eigen::DontAlignCols,",",",");
+  std::ostringstream out;
+  out<<std::setprecision(17)<<"execution_stamp_ns="<<id<<" decision_ns="<<ros::Time::now().toNSec()
+     <<" measured_stamp_ns="<<latest_joint_state_.header.stamp.toNSec()<<" start_q=";
+  if (has_joint_state_ && q_measured_.allFinite()) out<<q_measured_.transpose().format(fmt);else out<<"none";
+  out<<" path_hint_q=";
+  if (has_hint) out<<hint.transpose().format(fmt);else out<<"none";
+  out<<" reason=execution_start_refused subreason="<<reason<<" blocker="
+     <<(witness && witness->has_cell?witness->blocker:"none")<<" map_stamp_ns="<<grid_stamp;
+  if (witness && witness->has_cell) out<<" blocker_cell="<<witness->cell.transpose().format(fmt)
+      <<" blocker_point_m="<<witness->point.transpose().format(fmt);
+  else out<<" blocker_cell=none blocker_point_m=none";
+  std_msgs::String msg;msg.data=out.str();start_refused_pub_.publish(msg);
+  ROS_WARN_STREAM("[EXECUTION_START_REFUSED] "<<msg.data);
+}
+
 void TrajectoryExecutionManager::trajectoryCallback(
     const trajectory_msgs::JointTrajectoryConstPtr& msg) {
-  if (!msg || msg->points.empty()) {
+  if (!msg) return;
+  auto reject=[&](const std::vector<int>& mapping,const std::string& cause) {
+    if (unified_.enabled()) {std::lock_guard<std::mutex> lock(data_mutex_);startRefusalLocked(*msg,mapping,cause);}
+  };
+  if (msg->points.empty()) {
+    reject({},"empty_trajectory");
     ROS_WARN_THROTTLE(
         1.0, "[TrajectoryExecutionManager] Received empty trajectory.");
     return;
   }
   if (!trajectoryHasExpectedJoints(*msg)) {
+    reject({},"unexpected_joints");
     ROS_WARN_THROTTLE(
         1.0,
         "[TrajectoryExecutionManager] Received trajectory with unexpected joints.");
@@ -568,6 +633,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
 
   std::vector<int> mapping;
   if (!buildTrajectoryJointIndexMap(*msg, mapping)) {
+    reject({},"joint_order");
     ROS_WARN_THROTTLE(
         1.0,
         "[TrajectoryExecutionManager] Failed to build trajectory joint map.");
@@ -578,6 +644,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
   if(enforce_motion_limits_) {
     const auto failure=executionMotionViolation(*msg,mapping,reference_velocity_limits_,reference_acceleration_limits_);
     if(!failure.empty()) {
+      reject(mapping,"motion_envelope");
       std_msgs::String response;
       response.data = "execution_stamp_ns=" + std::to_string(msg->header.stamp.toNSec()) +
           " reason=" + failure;
@@ -587,6 +654,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
     }
   }
   if (!std::isfinite(duration) || duration < 0.0) {
+    reject(mapping,"duration");
     ROS_WARN_THROTTLE(
         1.0, "[TrajectoryExecutionManager] Invalid trajectory duration.");
     return;
@@ -594,6 +662,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
 
   Eigen::VectorXd q_start, dq_start, ddq_start;
   if (!sampleTrajectory(*msg, mapping, 0.0, q_start, dq_start, ddq_start)) {
+    reject(mapping,"invalid_start");
     ROS_WARN_THROTTLE(
         1.0,
         "[TrajectoryExecutionManager] Failed to sample trajectory start.");
@@ -605,15 +674,18 @@ void TrajectoryExecutionManager::trajectoryCallback(
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
     if (external_safety_hold_) {
+      startRefusalLocked(*msg,mapping,"external_hold");
       ROS_WARN_STREAM_THROTTLE(.5, "Reject new execution during external safety hold");
       return;
     }
     if(stop_state_.token && !stop_state_.settled) {
+      startRefusalLocked(*msg,mapping,"stopping");
       ROS_WARN_STREAM_THROTTLE(.5,"Reject new execution while stopping token="<<stop_state_.token);
       return;
     }
     if (execution_stamp_ns > 0 &&
         aborted_execution_stamps_.count(execution_stamp_ns) != 0) {
+      startRefusalLocked(*msg,mapping,"aborted_owner");
       ROS_WARN_STREAM_THROTTLE(
           1.0,
           "[TrajectoryExecutionManager] Rejecting delayed duplicate of "
@@ -625,6 +697,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
       const double start_error =
           (q_start - q_measured_).lpNorm<Eigen::Infinity>();
       if (start_error > max_start_error_) {
+        startRefusalLocked(*msg,mapping,"start_error");
         ROS_WARN_THROTTLE(
             1.0,
             "[TrajectoryExecutionManager] Reject trajectory: start error %.4f > %.4f",
@@ -633,6 +706,7 @@ void TrajectoryExecutionManager::trajectoryCallback(
       }
     }
 
+    active_start_issued_=false;
     active_trajectory_ = *msg;
     stop_state_=ExecutionStopState{};
     active_trajectory_mapping_ = mapping;
@@ -744,6 +818,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
     if ((external_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0) &&
         has_active_trajectory_ && active_execution_stamp_ns_ > 0 && !stop_state_.token) {
       const double stopped_phase = std::max(0.0, (now-active_trajectory_start_time_).toSec());
+      if (!active_start_issued_) startRefusalLocked(active_trajectory_,active_trajectory_mapping_,
+          external_safety_hold_?"external_hold":"execution_safety_stop",&stop_witness_,stop_grid_stamp_);
       aborted_execution_stamps_.insert(active_execution_stamp_ns_);
       if (aborted_execution_stamps_.size() > 128)
         aborted_execution_stamps_.erase(aborted_execution_stamps_.begin());
@@ -969,6 +1045,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
       {
         std::lock_guard<std::mutex> lock(data_mutex_);
         if (active_execution_stamp_ns_ > 0) {
+          if (!active_start_issued_ && active_execution_stamp_ns_==execution_stamp_ns)
+            startRefusalLocked(active_trajectory_,active_trajectory_mapping_,"primitive_tracking_envelope");
           aborted_execution_stamps_.insert(active_execution_stamp_ns_);
           // Keep stale-token memory bounded if a faulty upstream repeatedly
           // creates fresh tokens without restarting the tracker.
@@ -1008,6 +1086,11 @@ void TrajectoryExecutionManager::executionTimerCallback(
         tracking_error, max_tracking_error_);
 
     if (hold_when_tracking_error_large_) {
+      if (unified_.enabled() && active) {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        if (!active_start_issued_ && active_execution_stamp_ns_==execution_stamp_ns)
+          startRefusalLocked(active_trajectory_,active_trajectory_mapping_,"tracking_error_hold");
+      }
       const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
       publishVelocityCommand(dq_zero);
       publishReferenceState(q_measured, dq_zero);
@@ -1025,6 +1108,10 @@ void TrajectoryExecutionManager::executionTimerCallback(
       computeVelocityCommand(q_ref, dq_ref, q_measured);
   dq_cmd = clampVelocityCommand(dq_cmd);
 
+  if (unified_.enabled() && dq_cmd.lpNorm<Eigen::Infinity>()>1e-6) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (active_execution_stamp_ns_==execution_stamp_ns) active_start_issued_=true;
+  }
   publishVelocityCommand(dq_cmd);
   publishReferenceState(q_ref, dq_ref);
   publishSummary(

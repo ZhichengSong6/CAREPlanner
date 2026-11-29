@@ -9,10 +9,11 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/egocentric_arm_planner/scripts"))
 from audit_mount_envelope import replay
 from run_baseline import verify_calibration_controller
 from replay_floor_stops import nominal_stop, stop_verdict
-from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown
+from score_hard_floor import HARD_FLOOR_M, episodes, nearest_unknown, reserve_entries
 from score_start_motion import command_owners
 
 
@@ -47,6 +48,24 @@ class MeasuredHardFloor(unittest.TestCase):
         d, cells = nearest_unknown(FakeGeometry(), ["link1"], xyz[None], known, np.array([0]))
         self.assertAlmostEqual(d[0, 0], .006)
         self.assertEqual(cells[0, 0, 0], -1)
+
+    def test_reserve_entry_is_measured_above_h_and_reports_unsupported_separately(self):
+        from unified_margin import UnsupportedSpeed
+
+        class Source:
+            sha256 = "example"
+
+            def at(self, _, v):
+                if v[0] > 1.:
+                    raise UnsupportedSpeed()
+                return SimpleNamespace(r_m=.015)
+
+        row = reserve_entries(np.array([[.012], [.004], [.016], [.014]]),
+                              np.array([[0.], [0.], [2.], [0.]]), ["link1"], Source())
+        self.assertEqual(row["measured_frames"], 2)
+        self.assertEqual(row["measured_episodes"], 2)
+        self.assertAlmostEqual(row["maximum_reserved_penetration_m"], .003)
+        self.assertEqual(row["frames_with_any_unsupported_speed"], 1)
 
     def test_receiver_proves_real_stamped_controller(self):
         conn = dict(topic="/care_arm/arm_group_velocity_controller/command_stamped",

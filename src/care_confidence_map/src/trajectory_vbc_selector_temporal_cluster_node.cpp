@@ -1,5 +1,6 @@
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
+#include <care_confidence_map/unified_margin.hpp>
 #include <fstream>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
@@ -93,7 +94,18 @@ public:
       command_sub_ = nh_.subscribe(options);
       ROS_INFO("Measured-state brake response sweep enabled for candidate VBC");
     }
-    if (include_measured_body_ || initial_shell_recovery_enabled_ || brake_response_) {
+    if (care_confidence_map::unifiedMarginEnabled()) {
+      if (!care_confidence_map::trackingSafetyEnabled()) {
+        ROS_ERROR("Unified margin requires the native tracking grid"); return false;
+      }
+      auto grid_options=ros::SubscribeOptions::create<sensor_msgs::PointCloud2>(
+          care_confidence_map::tracking_grid_topic,1,[this](const sensor_msgs::PointCloud2ConstPtr& msg) {
+            std::lock_guard<std::mutex> lock(mutex_); unified_grid_=msg;
+          },ros::VoidConstPtr(),&measured_queue_);
+      unified_grid_sub_=nh_.subscribe(grid_options);
+    }
+    if (include_measured_body_ || initial_shell_recovery_enabled_ || brake_response_ ||
+        care_confidence_map::unifiedMarginEnabled()) {
       // Receive state while the serialized verifier performs FK and map RPCs.
       // Only this immutable pointer is updated here; geometry, evidence and the
       // per-audit FK ledger stay on the original single verification queue.
@@ -138,7 +150,11 @@ public:
       try {
         if (geometry_backend_ != "primitive") throw std::runtime_error("E1 requires primitive geometry");
         tracking_margins_ = care_confidence_map::loadTrackingMargins(primitive_urdf_file_);
-        if (care_confidence_map::speedMarginEnabled()) {
+        if (care_confidence_map::unifiedMarginEnabled()) {
+          unified_.loadEnvironment(primitive_urdf_file_,evaluator_.activeJointNames());
+          if (!speed_geometry_.load(primitive_urdf_file_,{"base_link"},&error_msg))
+            throw std::runtime_error(error_msg);
+        } else if (care_confidence_map::speedMarginEnabled()) {
           speed_schedule_.load(primitive_urdf_file_,evaluator_.activeJointNames(),tracking_margins_);
           if (!speed_geometry_.load(primitive_urdf_file_,{"base_link"},&error_msg))
             throw std::runtime_error(error_msg);
@@ -1754,7 +1770,7 @@ private:
           return false;
         }
       }
-      else if (tracking_points) appendTrackingTube(frames, frame_indices, frame_times, extra, *tracking_points);
+      else if (tracking_points && !unified_.enabled()) appendTrackingTube(frames, frame_indices, frame_times, extra, *tracking_points);
       for (auto& voxel : extra) {
         const auto key = candidateKey(voxel.point_base);
         // Retain response points also found in the nominal broad phase. Its
@@ -2056,7 +2072,7 @@ private:
     has_selected_key_ = false;
 
     std::ostringstream oss;
-    oss << "vbc success=1 has_violation=0"
+    oss << "vbc success=1 has_violation=" << (unified_.enabled() && unified_witness_.result!="pass")
         << " spatial_support=" << (geometry_backend_ == "primitive" ? "urdf_primitive_volume" : "body_sphere_volume")
         << " continuous_linear_sweep=" << (geometry_backend_ == "primitive")
         << " brake_response_checked=" << (brake_response_ && trajectory_source == "predicted")
@@ -2311,6 +2327,9 @@ private:
     ros::Time identity_stamp = traj.header.stamp;
     if (identity_stamp.isZero()) identity_stamp = ros::Time::now();
     current_eval_stamp_ns_ = stampToNs(identity_stamp);
+    unified_witness_=care_confidence_map::UnifiedWitness{};
+    unified_witness_.result="state_evidence";
+    unified_grid_stamp_=0;
     current_eval_trigger_ = evaluation_trigger;
 
     auto finalize_total = [this, &eval_begin]() {
@@ -2452,6 +2471,19 @@ private:
                             first.size()?&first:&missing,last.size()?&last:&missing);
         if (actual_q.size()) appendScheduledPath({actual_q},{0},{0.},{},swept_voxels,tracking_points,occupied_extra,
                                                  actual_dq.size()?&actual_dq:nullptr);
+      } else if (unified_.enabled()) {
+        certifyUnifiedPath(traj,curve_mapping,q_traj,original_indices,eval_times_s,q_curves);
+        if (unified_witness_.has_cell) {
+          const auto& w=unified_witness_;
+          SweepVoxel voxel;
+          voxel.point_base=w.point; voxel.link_name=w.link;
+          voxel.source_type="unified_clearance"; voxel.primitive_signed_distance_m=w.raw;
+          voxel.sweep_time_s=w.phase;
+          const auto it=std::upper_bound(eval_times_s.begin(),eval_times_s.end(),w.phase);
+          const size_t index=it==eval_times_s.begin()?0:std::distance(eval_times_s.begin(),it)-1;
+          voxel.sweep_original_timestep=original_indices[index]; voxel.sweep_eval_timestep=index;
+          swept_voxels.push_back(voxel); tracking_points.insert(candidateKey(w.point));
+        }
       } else appendTrackingTube(primitive_frames, sweep_indices, sweep_times, swept_voxels, tracking_points);
     }
     catch (const std::exception& e)
@@ -3104,13 +3136,106 @@ private:
   bool whole_voxel_support_=false;
   care_confidence_map::AnalyticGroundSupport analytic_support_;
   bool clip_analytic_support_=false;
+  void certifyUnifiedPath(const trajectory_msgs::JointTrajectory& trajectory,const std::vector<int>& mapping,
+      const std::vector<Eigen::VectorXd>& q,const std::vector<int>& indices,const std::vector<double>& times,
+      const std::vector<Eigen::VectorXd>& curves) {
+    using namespace care_confidence_map;
+    sensor_msgs::PointCloud2ConstPtr cloud;
+    sensor_msgs::JointStateConstPtr measured;
+    { std::lock_guard<std::mutex> lock(mutex_);cloud=unified_grid_;measured=latest_measured_; }
+    VbcGrid grid;
+    const auto now=ros::Time::now();
+    if (!cloud || !unifiedGrid(*cloud,grid)) return;
+    unified_grid_stamp_=cloud->header.stamp.toNSec();
+    const double map_age=(now-cloud->header.stamp).toSec();
+    if (map_age<0. || map_age>tracking_grid_max_age_s || !measured || measured->header.stamp.isZero()) return;
+    const double age=(now-measured->header.stamp).toSec();
+    if (age<0. || age>.05 || measured->velocity.size()!=measured->name.size() ||
+        measured->position.size()!=measured->name.size()) return;
+    Eigen::VectorXd qm(7),vm(7);
+    for (int j=0;j<7;++j) {
+      const auto it=std::find(measured->name.begin(),measured->name.end(),evaluator_.activeJointNames().at(j));
+      if (it==measured->name.end()) return;
+      const size_t k=std::distance(measured->name.begin(),it);
+      qm[j]=measured->position[k];vm[j]=measured->velocity[k];
+    }
+    std::vector<VbcPrimitiveFrame> physical,frames;
+    std::vector<int> steps;
+    std::vector<double> starts;
+    std::string error;
+    try {
+      if (!qm.allFinite() || !vm.allFinite() ||
+          !speed_geometry_.computeTrajectory(evaluator_,{qm},&physical,&error)) return;
+      UnifiedWitness receipt;
+      if (!unifiedFrame(unified_,physical.front(),vm,*cloud,grid,tracking_margins_,false,0.,receipt)) {
+        unified_witness_=receipt;return;
+      }
+      if (!speed_geometry_.computeContinuousTrajectory(evaluator_,q,indices,times,&frames,&steps,&starts,
+                                                        &error,true,curves)) return;
+      // The tracker copies explicit endpoint velocities, and interpolates
+      // inside each segment. Its quadratic derivative is affine in time.
+      std::vector<Eigen::VectorXd> bounds;
+      for (size_t f=0;f<frames.size();++f) {
+        Eigen::VectorXd v=Eigen::VectorXd::Zero(7);
+        if (q.size()>1) {
+          size_t i=frames[f].original_eval_timestep;
+          const double dt=times.at(i+1)-times.at(i);
+          if (!(dt>0.)) return;
+          const double a=(starts[f]-times[i])/dt;
+          const double b=((f+1<frames.size()?starts[f+1]:times.back())-times[i])/dt;
+          const Eigen::VectorXd delta=q[i+1]-q[i];
+          const auto& c=curves.at(i);
+          v=((delta+(4.-8.*a)*c)/dt).cwiseAbs().cwiseMax(((delta+(4.-8.*b)*c)/dt).cwiseAbs());
+        }
+        for (size_t idx: {size_t(0), trajectory.points.size()-1}) {
+          if ((idx==0 && f!=0) || (idx!=0 && f+1!=frames.size())) continue;
+          const auto& knot=trajectory.points[idx];
+          if (knot.velocities.size()!=trajectory.joint_names.size()) return;
+          for (int j=0;j<7;++j) {
+            const double val=knot.velocities.at(mapping[j]); if (!std::isfinite(val)) return;
+            v[j]=std::max(v[j],std::abs(val));
+          }
+        }
+        bounds.push_back(std::move(v));
+      }
+      for (bool signing:{false,true}) {
+        for (size_t f=0;f<frames.size();++f) {
+          if (!unifiedFrame(unified_,frames[f],bounds[f],*cloud,grid,tracking_margins_,signing,starts[f],receipt)) {
+            unified_witness_=receipt;return;
+          }
+        }
+      }
+      unified_witness_=receipt;
+    } catch(const UnsupportedUnifiedSpeed& error) {
+      unified_witness_.result="unsupported_speed";
+    } catch(const std::exception& error) {
+      ROS_ERROR_STREAM_THROTTLE(1.,"Incomplete unified trajectory audit: "<<error.what());
+    }
+  }
+
   void appendSpeedSummary(std::ostringstream& out) const {
+    if (unified_.enabled()) {
+      const auto& w=unified_witness_;
+      out<<std::setprecision(17)<<" unified_check="<<w.result<<" unified_h_m="<<unified_.hardFloor()
+         <<" unified_envelope_sha256="<<unified_.sha()<<" map_stamp_ns="<<unified_grid_stamp_
+         <<" blocker="<<w.blocker;
+      if (w.has_cell) out<<" blocker_cell="<<w.cell[0]<<","<<w.cell[1]<<","<<w.cell[2]
+          <<" blocker_point_m="<<w.point[0]<<","<<w.point[1]<<","<<w.point[2]
+          <<" unified_link="<<w.link<<" unified_distance_lower_m="<<w.raw
+          <<" unified_predicted_min_m="<<w.predicted<<" unified_planning_reserve_m="<<w.reserve;
+      else out<<" blocker_cell=none blocker_point_m=none";
+    }
     if (speed_schedule_.enabled() && std::isfinite(speed_min_applied_))
       out<<std::setprecision(12)<<" speed_margin_min_m="<<speed_min_applied_
          <<" min_clearance_cube_depth_bound_m="<<care_confidence_map::cubePenetrationBound(map_resolution_,speed_min_applied_);
   }
   care_confidence_map::TrackingMargins tracking_margins_;
   care_confidence_map::SpeedTrackingSchedule speed_schedule_;
+  care_confidence_map::UnifiedMargin unified_;
+  care_confidence_map::UnifiedWitness unified_witness_;
+  uint64_t unified_grid_stamp_=0;
+  ros::Subscriber unified_grid_sub_;
+  sensor_msgs::PointCloud2ConstPtr unified_grid_;
   care_confidence_map::VbcPrimitiveModel speed_geometry_;
   double speed_min_applied_=std::numeric_limits<double>::infinity();
   double swept_volume_margin_m_ = 0.025;
