@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Exercise the physical admission, 5 mm and censored-exposure report contracts."""
+
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+W = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(W / "experiments/online_handoff_612"))
+from audit_round7_execution_floor import classify_unsafe, master_enclosure
+from report_round7_online import (
+    out_of_range,
+    parse_tag,
+    selection_info,
+    starts_result,
+    stop_result,
+)
+
+
+class ReportTests(unittest.TestCase):
+    def test_duplicate_or_development_collections_are_not_formal_tags(self):
+        self.assertEqual(parse_tag("c617btclutter1"), ("baseline", "clutter", 1))
+        self.assertEqual(parse_tag("c617bmclutter1"), ("baseline", "clutter", 1))
+        self.assertEqual(parse_tag("c617g2empty3"), ("g2", "empty", 3))
+        self.assertIsNone(parse_tag("c617g5clutter1"))
+
+    def test_measured_transfer_without_ready_physical_controller_is_excluded(self):
+        receipt = {
+            "status": "COMPLETE",
+            "result": {
+                "valid_window": True,
+                "benchmark_window": {
+                    "valid": True,
+                    "arm_token": "A",
+                    "start_ros_ns": 100,
+                    "end_ros_ns": 200,
+                    "actuator_readiness": {
+                        "ready": True,
+                        "receiver_counts": [
+                            {
+                                "topic": "/care_arm/arm_group_velocity_controller/command_stamped",
+                                "sender": "/joint_velocity_rate_limiter",
+                                "receiver": "/gazebo",
+                                "received_messages": 32,
+                            }
+                        ],
+                    },
+                },
+            },
+        }
+        self.assertEqual(selection_info(receipt)[0], "excluded")
+        receipt["result"]["benchmark_window"]["actuator_readiness"][
+            "controller_application"
+        ] = {"ready": False, "mode": 3, "clock_fault": True}
+        self.assertEqual(selection_info(receipt)[0], "excluded")
+
+    def test_zero_denominator_and_missing_command_evidence_do_not_pass(self):
+        s = dict(
+            owners=[],
+            signed_in_window=0,
+            tracker_accepted_in_window=0,
+            signed_without_acceptance=[],
+            explicit_start_refusals=[],
+            refused_owners=0,
+            signed_moving_zero_ros_s=0.0,
+            time_without_actuator_coverage_ros_s=0.0,
+            repeated_refusal_zero_ros_s=0.0,
+            signed_including_stationary_zero_ros_s=0.0,
+        )
+        self.assertEqual(starts_result(s)["Z2"], "no_opportunity")
+        self.assertEqual(starts_result(s)["Z1"], "no_opportunity")
+        s.update(
+            owners=[dict(motion_reference=True, all_commands_zero=None)],
+            signed_in_window=1,
+            tracker_accepted_in_window=1,
+            time_without_actuator_coverage_ros_s=0.10,
+        )
+        self.assertEqual(starts_result(s)["Z2"], "unresolved")
+        s["owners"][0]["all_commands_zero"] = True
+        s["signed_moving_zero_ros_s"] = 0.1
+        self.assertEqual(starts_result(s)["Z2"], "fail")
+        q = dict(counts={}, events=[], operational_false_stops=0, unresolved=0)
+        self.assertEqual(
+            stop_result(q, {"physical_frames": 100})["status"], "no_opportunity"
+        )
+        q.update(
+            counts={"unresolved": 2},
+            events=[{"native": {"reason": "unknown"}}] * 2,
+            unresolved=2,
+        )
+        self.assertEqual(
+            stop_result(q, {"physical_frames": 100})["status"], "unresolved"
+        )
+
+    def test_native_geometry_shell_candidate_and_h_are_different_observables(self):
+        r = {
+            "has_violation": "1",
+            "violation_count": "2",
+            "vbc_evidence": '{"violations":[{"primitive_signed_distance_m":0.012},{"primitive_signed_distance_m":0.009}]}',
+        }
+        self.assertEqual(classify_unsafe(r), "all_reported_witnesses_above_h")
+        r["violation_count"] = "3"
+        self.assertEqual(classify_unsafe(r), "unresolved_native")
+        r["vbc_evidence"] = '{"violations":[{"primitive_signed_distance_m":-0.2}]}'
+        self.assertEqual(classify_unsafe(r), "unresolved_native")
+
+    def test_full_master_includes_midsegment_bow_against_same_endpoint_positions(self):
+        a = np.zeros((2, 22))
+        a[0, 7] = 0.2
+        a[1, 7] = -0.2
+        a[1, -1] = 1_000_000_000
+        lever = np.array([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+        states, material_half_arc = master_enclosure(a, lever)
+        self.assertGreaterEqual(states[:, 0].max(), 0.0499)
+        self.assertLessEqual(material_half_arc.max(), 0.0005)
+
+    def test_stage_outcome_requires_three_windows_and_exiting_prior_range(self):
+        self.assertEqual(
+            out_of_range([1, 1.1], [2, 3, 4], "smaller"), "incomplete_three_windows"
+        )
+        self.assertEqual(
+            out_of_range([1, 2.5, 3], [2, 3, 4], "smaller"), "within_baseline_range"
+        )
+        self.assertEqual(
+            out_of_range([1.8, 1.9, 2.1], [2, 3, 4], "smaller"),
+            "improved_beyond_baseline_range",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
