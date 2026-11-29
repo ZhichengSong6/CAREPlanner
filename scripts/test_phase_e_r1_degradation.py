@@ -9,11 +9,38 @@ import numpy as np
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "experiments/online_handoff_612")
 )
-from attribute_r1_degradation import normalized_context, nearest_state
+from attribute_r1_degradation import head_summary, normalized_context, nearest_state
 from diagnose_r1_actions import compare
 
 
 class TimingTests(unittest.TestCase):
+    def test_head_denominators_keep_raw_and_signed_owners_unique(self):
+        events = [
+            dict(stage="local_r1_observation_direction", fields=dict(sensor=4)),
+            dict(stage="local_r1_observation_direction", fields={}),
+            dict(stage="scheduled", fields=dict(sensor=2)),
+        ]
+        a = dict(
+            head=2,
+            direction="toward",
+            token="one",
+            raw=[4, 5],
+            commits=[{"execution_stamp_ns": 8}],
+        )
+        b = dict(a, head=4, token="two", raw=[5, 6])
+        stats = head_summary(events, [a, b])
+        self.assertEqual(
+            stats["direction_calculations_by_head"], {"4": 1, "not_recorded": 1}
+        )
+        self.assertEqual(stats["issued_by_head"], {"2": 1, "4": 1})
+        self.assertEqual(
+            (
+                stats["distinct_raw_identified_with_issued_tokens"],
+                stats["distinct_signed_owners"],
+            ),
+            (3, 1),
+        )
+
     def test_elapsed_time_overlap_does_not_create_a_token_match(self):
         t = 21_000_000_000
         ctx = dict(

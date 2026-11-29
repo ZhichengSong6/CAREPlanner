@@ -74,6 +74,27 @@ def normalized_context(current, wall_s, actual_stamp=None):
     )
 
 
+def head_summary(obs, action_contexts):
+    return dict(
+        direction_calculations_by_head=dict(
+            Counter(
+                str(e["fields"].get("sensor", "not_recorded"))
+                for e in obs
+                if e["stage"] == "local_r1_observation_direction"
+            )
+        ),
+        issued_by_head=dict(Counter(str(a["head"]) for a in action_contexts)),
+        issued_directions=dict(Counter(str(a["direction"]) for a in action_contexts)),
+        distinct_published_tokens=len({a["token"] for a in action_contexts}),
+        distinct_raw_identified_with_issued_tokens=len(
+            {raw for a in action_contexts for raw in a["raw"]}
+        ),
+        distinct_signed_owners=len(
+            {rec["execution_stamp_ns"] for a in action_contexts for rec in a["commits"]}
+        ),
+    )
+
+
 def build_context(root, stage, out, tag, action_source, holds_directory=None):
     from audit_original_window_time import clock_anchors
 
@@ -211,6 +232,9 @@ def build_context(root, stage, out, tag, action_source, holds_directory=None):
                         "previous_token",
                         "obligation_id",
                         "target_margin_m",
+                        "sensor",
+                        "compute_ms",
+                        "local_direction",
                         "masked_error_rad",
                     )
                     if k in fields
@@ -258,6 +282,14 @@ def build_context(root, stage, out, tag, action_source, holds_directory=None):
                 obligation=v["obligation_id"],
                 points=v["grid_cells"],
                 head=v["sensor"],
+                direction=v["direction"],
+                valid_from_ros_ns=v["valid_from_ros_ns"],
+                valid_until_ros_ns=v["valid_until_ros_ns"],
+                selected_head_hit_packets=v.get("blocker_hit_packets", 0),
+                selected_head_free_traversals_from_hit=v.get(
+                    "blocker_free_traversal_packets", 0
+                ),
+                measured_reached=len(v["reached_receipts"]),
                 wall_s=v["wall_from_s"],
                 source_product=v["product"],
                 tracker=holder["tracker"],
@@ -323,7 +355,16 @@ def build_context(root, stage, out, tag, action_source, holds_directory=None):
             for a in action_contexts
         ),
         action_products=actions["products"],
+        **head_summary(obs, action_contexts),
     )
+    if (
+        sum(summary["direction_calculations_by_head"].values())
+        != summary["direction_calculations"]
+    ):
+        raise ValueError(
+            "Direction computation denominator disagrees with the benchmark scorer: "
+            + tag
+        )
     write(
         out / "context" / (tag + ".json"),
         dict(
@@ -337,13 +378,19 @@ def build_context(root, stage, out, tag, action_source, holds_directory=None):
     return ctx, summary
 
 
-def study(root, out):
+def study(root, out, phase=None):
     study = root / STUDY
     old = study / "612_round2"
     new = study / "612_round5/e1r"
     prior = study / "612_round4/d1"
     pool = ["c612" + k + "empty" + str(i) for i in (1, 2, 3) for k in "bt"]
     revised = ["c615e1rempty" + str(i) for i in (1, 2, 3)]
+    holds = study / "612_round5/e3"
+    if phase:
+        new = study / "612_round6" / phase
+        holds = study / "612_round6/e3"
+        prefix = {"base": "b", "f1": "f1", "f2": "f2", "f3": "f3"}[phase]
+        revised = ["c616" + prefix + "empty" + str(i) for i in (1, 2, 3)]
     ctx = {}
     summary = {}
     for tag in pool + revised:
@@ -355,7 +402,7 @@ def study(root, out):
             out,
             tag,
             prior if tag in pool else out,
-            None if tag in pool else study / "612_round5/e3",
+            None if tag in pool else holds,
         )
     pairs = []
     lines = []
@@ -429,12 +476,64 @@ def study(root, out):
         ),
     )
     write(out / "r1_degradation_summary.json", summary)
+    windows = []
+    computations = []
+    issued = []
+    for tag in pool + revised:
+        context = read(out / "context" / (tag + ".json"))
+        cohort = "old_six" if tag in pool else phase or "e1r"
+        quant = summary[tag]
+        windows.append(
+            dict(
+                tag=tag,
+                cohort=cohort,
+                **{
+                    k: json.dumps(v, sort_keys=True)
+                    if isinstance(v, (dict, list))
+                    else v
+                    for k, v in quant.items()
+                },
+            )
+        )
+        for e in context["events"]:
+            if e["stage"] == "local_r1_observation_direction":
+                computations.append(
+                    dict(
+                        tag=tag,
+                        cohort=cohort,
+                        wall_s=e["wall_s"],
+                        ros_ns=e["stamp_ns"],
+                        sensor=e.get("sensor"),
+                        compute_ms=e.get("compute_ms"),
+                        points=json.dumps(e.get("points")),
+                        generation_event_id=e.get("generation_event_id"),
+                        observation_token=e.get("observation_token"),
+                        source="native direction computation; without a generation or token key it cannot be assigned one individual later rejection",
+                    )
+                )
+        for a in context["actions"]:
+            issued.append(
+                dict(
+                    tag=tag,
+                    cohort=cohort,
+                    **{
+                        k: json.dumps(v, sort_keys=True)
+                        if isinstance(v, (dict, list))
+                        else v
+                        for k, v in a.items()
+                    },
+                )
+            )
+    write_csv(out / "head_and_outcome_by_window.csv", windows)
+    write_csv(out / "direction_computations.csv", computations)
+    write_csv(out / "issued_token_dispositions.csv", issued)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--stage", choices=("base", "f1", "f2", "f3"))
     a = p.parse_args()
     if os.getenv("CARE_R1_DEGRADATION_AUDIT") != "true":
         p.error("Set CARE_R1_DEGRADATION_AUDIT=true for offline scoring")
@@ -446,4 +545,4 @@ if __name__ == "__main__":
             / "experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup"
         ),
     )
-    study(root, a.output.resolve())
+    study(root, a.output.resolve(), a.stage)
