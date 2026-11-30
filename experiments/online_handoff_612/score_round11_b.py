@@ -239,7 +239,7 @@ def score_accepted(root, folder, tags, pending, until):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
-    p.add_argument("--stage", choices=("b", "c5"), default="b")
+    p.add_argument("--stage", choices=("b", "c5", "c5r"), default="b")
     p.add_argument("--pending", action="store_true", help="Retain completed per-window scores")
     p.add_argument("--wait-for", type=int, default=0, help="Follow new valid archives until this count")
     p.add_argument("tags", nargs="*")

@@ -37,6 +37,12 @@ def tag_for(row, attempt):
     return stem + ("retry" + str(attempt - 1) if attempt > 1 else "")
 
 
+def native_manifest(directory, row):
+    if row.get("series") == "c5r":
+        return directory / "c5r/native.json"
+    return directory / "b/build" / row["pipeline"] / "native.json"
+
+
 def gates(root, row):
     d = root / STUDY / "612_round11"
     a = load(d / "a/gate.json")
@@ -68,6 +74,9 @@ def gates(root, row):
         gate = load(d / "c/c5_release.json")
         if gate.get("authorized") is not True:
             raise ValueError("C5 interventions are not yet frozen")
+    if row.get("series") == "c5r":
+        from run_round11_c5r import validate_release
+        validate_release(root)
     return a
 
 
@@ -75,7 +84,7 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
     out = root / STUDY / "612_round11"
     folder = root / ".runtime_tmp" / tag
     pipeline = row["pipeline"]
-    native_file = out / "b/build" / pipeline / "native.json"
+    native_file = native_manifest(out, row)
     runtime = root / ".runtime_tmp/c621_build" / pipeline
     model = load(root / STUDY / "612_round10/j1/i3a/deployment.json")
     selected = directory / "inputs" / (tag + ".json")
@@ -377,7 +386,7 @@ def trial_score(root, directory, row, tag):
 
 def c5_receipt(root, folder, ids, row):
     desired = c5_flags(root)
-    build = load(root / STUDY / "612_round11/b/build" / row["pipeline"] / "native.json")
+    build = load(native_manifest(root / STUDY / "612_round11", row))
     runtime = folder / "baseline/fixed/runtime"
     sources = {
         "/local_sparse_scp_planner_node": "devel/lib/egocentric_arm_planner/local_sparse_scp_planner_node",

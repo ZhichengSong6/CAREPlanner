@@ -71,7 +71,7 @@ def trial(workspace, tag):
         return None
     declared = load(Path(pathname))
     row = declared["row"]
-    pr = workspace / STUDY / "612_round11" / row["stage"] / "preregistration.json"
+    pr = workspace / STUDY / "612_round11" / row.get("series", row["stage"]) / "preregistration.json"
     if (
         declared["tag"] != tag
         or declared["registration_sha256"] != digest(pr)

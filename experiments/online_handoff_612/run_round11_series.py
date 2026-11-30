@@ -19,6 +19,8 @@ def selected_rows(rows, cohort):
         groups = ("B3", "B6")
     elif cohort == "released":
         groups = ("B0", "B0s", "B1")
+    elif cohort == "c5r":
+        groups = ("C5r",)
     else:
         groups = ("C5",)
     selected = [r for r in rows if r["group"] in groups]
@@ -28,7 +30,7 @@ def selected_rows(rows, cohort):
 
 
 def run_cohort(root, cohort, wait_for_series=False):
-    stage = "c5" if cohort == "c5" else "b"
+    stage = cohort if cohort in ("c5", "c5r") else "b"
     folder = root / STUDY / "612_round11" / stage
     specs = selected_rows(load(folder / "preregistration.json")["rows"], cohort)
     if not specs:
