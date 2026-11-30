@@ -7,7 +7,7 @@ from run_round8_regression import STUDY,load,save
 def summary(root,checkout):
     directory=root/STUDY/'612_round13'
     records=[]
-    for group in ('c','xf','route_diagnostic'):
+    for group in ('c','xf','route_diagnostic','xf_conditions'):
         for file in sorted((directory/group/'attempts').glob('*.json')):
             completed=[r for r in load(file) if r.get('rtf')]
             if not completed:continue
@@ -26,7 +26,9 @@ def summary(root,checkout):
                 execution_negative_reports=audit.get('execution_vbc',{}).get('unsafe'),
                 measured_below_h_frames=floor['below_h_frames'] if floor else None,
                 commits=audit.get('commits'),
-                prior_cells_note='1229 observed, not the requested 1227' if row['group']=='M1' else '291'))
+                prior_cells_note='1229 observed, not the requested 1227' if row['group']=='M1' else str(row.get('native_locked_prior_cells') or '291'),
+                actual_mapper_ray_topic=row.get('actual_mapper_ray_topic'),
+                cold_gate_records=len(row.get('initial_prior_records',[]))))
     save(directory/'window_results.json',records)
     with (directory/'window_results.csv').open('w') as stream:
         writer=csv.DictWriter(stream,fieldnames=list(records[0]));writer.writeheader();writer.writerows(records)
@@ -53,7 +55,7 @@ def summary(root,checkout):
             'Later G static cases rebuilt 299 prior cells after physical posture changed, so these are not three matched 291-prior release checks.',
         ],
         gates=dict(
-            unit_tests=dict(passed=10,evidence='verification/unit_tests.log',scope='pure route, default-off recording, rendering, finite-too-close, ray-evidence and minimal-conflict checks'),
+            unit_tests=dict(passed=12,evidence='verification/unit_tests.log',scope='pure route, default-off recording, rendering, finite-too-close, ray-evidence and minimal-conflict checks'),
             disabled_native_map_replay=load(directory/'disabled_map_replay/byte_replay.json'),
             C_native_hint_replay=load(directory/'hint_native_replay_tf/hint_native_replay.json'),
             A_numeric_conservation=all(r['numeric_conservation_pass'] for r in ledgers),
@@ -62,14 +64,16 @@ def summary(root,checkout):
             RTF_release_windows=sum(r['rtf']>=.9 for r in records),
             H2_started=False,E2_implemented=False,F_started=False,
             promotion=dict(corrected_plus_G=False,all_free_plus_recovery=False,start_recovery=False)),
+        obligation_margin=load(directory/'obligation_margin_timeline.json'),
+        qp_family_ablations=load(directory/'qp_family_ablation.json'),
         qp_minimal_subsystems=[dict(tag=r['tag'],rows=len(r['conflicts']),families=sorted(set(c['family'] for c in r['conflicts'])),
             speed_excess_mps=[c['excess_over_speed_cap_mps'] for c in r['conflicts'] if 'excess_over_speed_cap_mps' in c]) for r in conflicts],
         near_plane_native=boxes,pipeline=load(directory/'pipeline_results.json'),
         incomplete=[
-            'A: join veto ownership, goal tolerance and route-readiness evidence into a fully qualified single-cause ledger; obligation-margin timeline and all-subscriber/snapshot latency remain incomplete.',
+            'A: join veto ownership, goal tolerance and route-readiness evidence into a fully qualified single-cause ledger; all-subscriber/snapshot latency remain incomplete. The existing-summary obligation-margin timeline is delivered separately.',
             'B: resolve the 1229-versus-1227 diagnostic prior mismatch, then run the conditional XF1/XF2/frozen-B1 sequence. Earlier XF attempts with a completion-clock NameError are excluded.',
             'D: RTF remains below 0.9. CPU and source-to-map delay measurements are diagnostic, not proof of the entire holding cause.',
-            'E: exact measured qdot, nonlinear d0 and complete historical row-margin provenance are absent. New failure matrix recording is available but was not enabled in the existing cohorts; Q7 is not fully met.',
+            'E: offline family ablation also leaves all four problems infeasible after removing every CDF row; two become feasible when material-speed caps are removed. These ablations never authorize motion. Exact measured qdot, nonlinear d0 and complete historical row-margin provenance are absent. New failure matrix recording is available but was not enabled in the existing cohorts; Q7 is not fully met.',
             'G: complete matched-start 291-prior checks and full eight-head depth equivalence before any obstacle candidate-mainline window.',
             'H2/H3: unstarted; no release or complete-round claim. G and RTF gates are retained.',
             'F: the optional final three 16937 handoff trials are deferred, with no fabricated ToF evidence.',
