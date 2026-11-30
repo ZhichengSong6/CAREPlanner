@@ -1,9 +1,30 @@
 import unittest
+import csv
+from pathlib import Path
+import tempfile
 
-from round11_outcomes import configuration_summary, decision, ground_pairs
+from round11_outcomes import blocker_heights, configuration_summary, decision, ground_pairs
 
 
 class GroundOutcomes(unittest.TestCase):
+    def test_height_distribution_counts_repeated_reviews_but_not_unresolved_map_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            runs = []
+            for tag in ("one", "two"):
+                runs.append(dict(status="scored", score=str(folder / "metrics.json"), tag=tag, group="B5",
+                                 kind="main", case="014", scene="baseline", known_ground=False))
+                (folder / (tag + "_review_cells.csv")).write_text(
+                    "seq,raw_stamp_ns,audited_stamp_ns,cell_x,cell_y,cell_z,z_m,map_state\n"
+                    "1,3,4,18,17,4,0.20,UNKNOWN\n2,5,6,18,17,4,0.20,UNKNOWN\n"
+                    "3,7,8,18,17,0,0.00,unresolved_missing_native_map_reply\n"
+                )
+            blocker_heights(runs, folder)
+            with (folder / "blocking_voxel_heights.csv").open() as stream:
+                row, = csv.DictReader(stream)
+            self.assertEqual((float(row["height_m"]), row["review_cell_pairs"], row["unique_cells"],
+                              row["windows_with_witness"]), (.2, "4", "1", "2"))
+
     def test_configuration_table_has_independent_denominators_and_units(self):
         common = dict(group="B5", kind="main", case="014", scene="baseline", known_ground=False)
         test = configuration_summary([

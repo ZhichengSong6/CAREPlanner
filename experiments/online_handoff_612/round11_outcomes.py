@@ -381,6 +381,34 @@ def configuration_summary(rows):
     return result
 
 
+def blocker_heights(rows, folder):
+    groups = {}
+    for r in rows:
+        if r["status"] != "scored":
+            continue
+        path = Path(r["score"]).parent / (r["tag"] + "_review_cells.csv")
+        seen = set()
+        with path.open() as stream:
+            for point in csv.DictReader(stream):
+                if point["map_state"] != "UNKNOWN":
+                    continue
+                cell = tuple(int(point["cell_" + xyz]) for xyz in "xyz")
+                decision = (point["seq"], point["raw_stamp_ns"], point["audited_stamp_ns"], cell)
+                if decision in seen:
+                    raise ValueError("Duplicate cell in the same final review: " + r["tag"])
+                seen.add(decision)
+                key = (r["group"], r["kind"], r["case"], r["scene"], r["known_ground"], round(float(point["z_m"]), 8))
+                bucket = groups.setdefault(key, dict(count=0, cells=set(), windows=set()))
+                bucket["count"] += 1
+                bucket["cells"].add(cell)
+                bucket["windows"].add(r["tag"])
+    with (folder / "blocking_voxel_heights.csv").open("w", newline="") as stream:
+        w = csv.writer(stream)
+        w.writerow(["group","kind","case","scene","ground","height_m","review_cell_pairs","unique_cells","windows_with_witness"])
+        for key, bucket in sorted(groups.items()):
+            w.writerow([*key, bucket["count"], len(bucket["cells"]), len(bucket["windows"])])
+
+
 def summarize(folder):
     rows = retained(folder / "b") + retained(folder / "c5")
     groups = {
@@ -440,6 +468,7 @@ def summarize(folder):
         writer = csv.DictWriter(stream, fieldnames=configurations[0].keys())
         writer.writeheader()
         writer.writerows(configurations)
+    blocker_heights(rows, folder)
     data = dict(
         enrolled=len(rows),
         retained=sum(r["status"] != "pending" for r in rows),
