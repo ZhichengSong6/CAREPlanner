@@ -3,10 +3,31 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from j1_handoff_score import ledger
+from j1_handoff_score import ledger, reviews_and_profiles
 
 
 class HandoffEvidence(TestCase):
+    def test_precommit_future_wrist_snapshot_and_unrelated_positive_ack(self):
+        events = [
+            dict(event="submitted", raw_ns=100, token="one", path_id="a", segment=0)
+        ]
+        denied = dict(
+            raw_candidate_stamp_ns="100",
+            result="timeout",
+            committed="0",
+            failure_kind="snapshot_stale",
+            wrist_evidence='{"snapshot_age_s":-0.008}',
+        )
+        other = dict(raw_candidate_stamp_ns="190", result="safe", committed="1")
+        r = reviews_and_profiles({}, events, [(102, denied), (105, other)], {})
+        self.assertEqual(len(r["reviews"]), 1)
+        self.assertEqual(r["reviews"][0]["wrist_evidence"]["snapshot_age_s"], -0.008)
+        self.assertEqual(r["reviews"][0]["committed"], "0")
+        events.append(dict(events[0], token="other"))
+        self.assertFalse(
+            reviews_and_profiles({}, events, [(102, denied)], {})["reviews"]
+        )
+
     def setUp(self):
         self.identity = dict(token="a", path_id="frozen")
         self.parts = [

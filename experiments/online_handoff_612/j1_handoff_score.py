@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import csv
+import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -9,9 +10,11 @@ from zipfile import ZipFile
 import numpy as np
 
 from audit_mount_envelope import open_bag
+from monitor_grid_replay import GRID, states_from_grid
 from run_round8_regression import STUDY, load, save, digest
 from score_certified_observation import EVENT
 from score_oracle_step import nearest_stop
+from score_round9_directed import profile_test
 from score_start_motion import applied_samples
 from slow_motion_attribution import archive_case, messages, rows
 
@@ -143,8 +146,90 @@ def ledger(n, token, path, parts, events, owners, tracker):
     return result
 
 
-def assess(root, arm, repeat):
-    out = root / STUDY / "612_round10/j1" / ("i3" + arm)
+def reviews_and_profiles(expected, events, verdicts, digests):
+    submitted = defaultdict(list)
+    for e in events:
+        if e["event"] == "submitted":
+            submitted[int(e["raw_ns"])].append(e)
+    receipts = []
+    for clock, verdict in verdicts:
+        owners = submitted.get(int(verdict.get("raw_candidate_stamp_ns", 0) or 0), [])
+        if len(owners) != 1:
+            continue
+        owner = owners[0]
+        keys = (
+            "result",
+            "committed",
+            "execution_stamp_ns",
+            "safety_gate",
+            "failure_kind",
+            "state_evidence_subreason",
+            "unified_check",
+            "verification_age_s",
+            "wrist_evidence",
+        )
+        row = {k: verdict.get(k) for k in keys}
+        row.update(
+            received_ros_ns=clock,
+            token=owner["token"],
+            path_id=owner["path_id"],
+            segment=owner["segment"],
+            raw_ns=owner["raw_ns"],
+        )
+        try:
+            row["wrist_evidence"] = json.loads(row["wrist_evidence"])
+        except (ValueError, TypeError):
+            pass
+        receipts.append(row)
+    profiles = []
+    for event in events:
+        if event["event"] != "timed_profile":
+            continue
+        rec = event["record"]
+        result = profile_test(expected, rec, {}, len(rec["segments"]))
+        result.update(
+            token=event["token"],
+            map_ns=rec["map_ns"],
+            clock_ns=event["ros_ns"],
+            native_map_hash_attested=rec["map_sha256"]
+            in digests.get(rec["map_ns"], ()),
+            segment_count=len(rec["segments"]),
+            independent_of_actuation=True,
+        )
+        profiles.append(result)
+    transitions = [
+        {
+            k: v
+            for k, v in e.items()
+            if k
+            in (
+                "event",
+                "ros_ns",
+                "token",
+                "path_id",
+                "reason",
+                "matches_registered",
+                "prior_execution_ns",
+                "prior_path_id",
+            )
+        }
+        for e in events
+        if e["event"]
+        in (
+            "audit_or_lease_failed",
+            "returned_to_normal",
+            "released",
+            "registered_retry_profile",
+            "registered_retry_refused",
+        )
+    ]
+    return dict(
+        reviews=receipts, full_native_curves=profiles, recovery_transitions=transitions
+    )
+
+
+def assess(root, arm, repeat, output=None):
+    out = output or root / STUDY / "612_round10/j1" / ("i3" + arm)
     case = next(
         x for x in load(out / "attempts" / (str(repeat) + ".json")) if x["valid"]
     )
@@ -181,9 +266,22 @@ def assess(root, arm, repeat):
             )
         )
         events = []
+        grid_hashes = defaultdict(set)
         with open_bag(z.read("run/geometry_observations.bag")) as bag:
             for _, m, _ in bag.read_messages(topics=[EVENT]):
                 events.append(json.loads(m.data))
+            requested = {
+                e["record"]["map_ns"] for e in events if e["event"] == "timed_profile"
+            }
+            for _, m, _ in bag.read_messages(topics=[GRID]):
+                ns = m.header.stamp.to_nsec()
+                if ns in requested:
+                    grid_hashes[ns].add(
+                        hashlib.sha256(states_from_grid(m).tobytes()).hexdigest()
+                    )
+        native = reviews_and_profiles(
+            expected, events, messages(z, "verification_outcome"), grid_hashes
+        )
     sessions = []
     all_rows = []
     phys = out / (tag + "_physical.npz")
@@ -290,6 +388,7 @@ def assess(root, arm, repeat):
         required_handoffs=n - 1,
         sessions=sessions,
         observed_return_events=record["certifier_events"],
+        candidate_review_and_profiles=native,
         first_write_evidence_file=tag + "_target_rays.json",
         missing_physics_ticks=record["missing_physics_ticks"],
         whole_window_min_d_m=record["whole_window_min_d_m"],

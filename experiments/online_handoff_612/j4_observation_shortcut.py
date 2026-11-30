@@ -173,7 +173,9 @@ def run(root, seed, cell):
     print(checked, best and best["first_native_free_s"], flush=True)
 
 
-def refine(root, seed, cell, guide=None, shared_source=None):
+def refine(
+    root, seed, cell, guide=None, shared_source=None, explore_optical_pose=False
+):
     d = root / STUDY / "612_round10"
     parent = d / "j4/baseline/earlier_gap_observation"
     if shared_source is not None:
@@ -234,6 +236,25 @@ def refine(root, seed, cell, guide=None, shared_source=None):
                         m = mid.copy()
                         m[1] = q2
                         alt.append(np.stack((source[0], m, dest)))
+        # Link 4 and the proximal axes dominate the slow section out of q0. Rotations of
+        # downstream wrists can occur concurrently but may invalidate the physical clearance.
+        # Enumerate the timing of those rotations independently, and certify any adopted route.
+        for dest in (stop, source[-1]):
+            for _ in range(220):
+                elbow_fraction = rng.uniform(0.66, 0.97)
+                mid = source[1].copy()
+                mid[2] = dest[2] * elbow_fraction
+                mid[1] = rng.uniform(-0.085, 0.055)
+                mid[0] = rng.uniform(-0.030, 0.030)
+                mid[3] = rng.uniform(-0.055, 0.16)
+                mid[4:] = dest[4:] * rng.uniform(-0.08, 1.20, 3)
+                alt.append(np.stack((source[0], mid, dest)))
+                early = mid.copy()
+                early[2] = dest[2] * rng.uniform(0.30, 0.60)
+                early[1] = rng.uniform(-0.045, 0.045)
+                early[3] = rng.uniform(-0.055, 0.10)
+                early[4:] *= rng.uniform(0.1, 0.9)
+                alt.append(np.stack((source[0], early, mid, dest)))
         for candidate in alt:
             t = search.time_path(candidate)
             if np.isfinite(t):
@@ -244,6 +265,29 @@ def refine(root, seed, cell, guide=None, shared_source=None):
         smoothed, estimate = search._smooth(list(top[0][1]), 2)
         if np.isfinite(estimate):
             top.append((estimate, np.asarray(smoothed)))
+    if explore_optical_pose:
+        focus_path = top[0][1]
+        viable = []
+        for k in range(3000):
+            g = focus_path[-1].copy()
+            scales = np.array(
+                [0.04, 0.045, 0.25, 0.12, 0.40, 0.40, 0.45]
+            ) * rng.uniform(0.15, 1.2)
+            g += rng.normal(size=7) * scales
+            if k % 2 == 0:
+                g[2] -= np.sign(g[2]) * abs(rng.normal(0, 0.15))
+            if (
+                not au.c.rest(g, au.hold).allowed(state)
+                or native_pose(scene, g)[cell] != 1
+            ):
+                continue
+            variant = np.vstack((focus_path[:-1], g))
+            t = search.time_path(variant)
+            if np.isfinite(t):
+                viable.append((t, variant))
+        top.extend(viable)
+        top.sort(key=lambda a: a[0])
+        top = top[:8]
     n = 0
     valid = 0
     pw = 0
@@ -264,11 +308,10 @@ def refine(root, seed, cell, guide=None, shared_source=None):
                 else int(rng.integers(1, len(prior) - 1))
             )
             width = rng.choice([0.06, 0.12, 0.22, 0.4, 0.7, 1.1]) * 0.7**gen
-            prior[pos] += (
-                rng.normal(0, 1, 7)
-                * width
-                * np.array([0.05, 0.023, 0.22, 0.065, 0.11, 0.045, 0.10])
-            )
+            scales = np.array([0.05, 0.023, 0.22, 0.065, 0.11, 0.045, 0.10])
+            if explore_optical_pose and changed:
+                scales = np.array([0.05, 0.035, 0.30, 0.10, 0.26, 0.36, 0.29])
+            prior[pos] += rng.normal(size=7) * width * scales
             if not au.c.rest(prior[pos], au.hold).allowed(state):
                 continue
             if changed and native_pose(scene, prior[-1])[cell] != 1:
@@ -326,6 +369,7 @@ def refine(root, seed, cell, guide=None, shared_source=None):
                 cell=cell,
                 initial_trajectory_sha256=sha(donor / "curve.json.gz"),
                 native_map_sha256=sha(d / "j3/baseline/B3/map.npz"),
+                explore_optical_pose=explore_optical_pose,
                 nominal_evaluated=n,
                 static_and_optical_candidates=pw,
                 finite_geometry_routes=valid,
@@ -344,6 +388,7 @@ if __name__ == "__main__":
     p.add_argument("--seed", default=6202497, type=int)
     p.add_argument("--cell", default=15352, type=int)
     p.add_argument("--refine", action="store_true")
+    p.add_argument("--explore-optical-pose", action="store_true")
     p.add_argument("--guide", type=int)
     p.add_argument(
         "--shared-source",
@@ -351,6 +396,13 @@ if __name__ == "__main__":
     )
     a = p.parse_args()
     if a.refine:
-        refine(a.workspace, a.seed, a.cell, a.guide, a.shared_source)
+        refine(
+            a.workspace,
+            a.seed,
+            a.cell,
+            a.guide,
+            a.shared_source,
+            a.explore_optical_pose,
+        )
     else:
         run(a.workspace, a.seed, a.cell)

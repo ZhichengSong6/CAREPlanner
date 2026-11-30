@@ -60,6 +60,8 @@ def paths(root, arm):
     )
     if os.environ.get("CARE_J1_RESULTS") == "true":
         j1 = study / "612_round10"
+        if arm == "b" and os.getenv("CARE_J1_RECOVERY_RESULTS") == "true":
+            return j1, j1 / "j1/i3b_recovery", spec
         return j1, j1 / "j1" / ("i3" + arm), spec
     return stage, stage / ("i3" + arm), spec
 
@@ -352,6 +354,12 @@ def assess_window(root, stage, tag, release, forecast):
     finish_path = release.get("finish_registered_path")
     if finish_path is not None and env.get("CARE_J1_FINISH_CERTIFIED_PATH") != str(finish_path).lower():
         raise ValueError("The recorded child environment differs from the registered J1 path ownership mode")
+    if release.get("recover_registered") and (
+        env.get("CARE_J1_RECOVER_CERTIFIED_PATH") != "true" or
+        env.get("CARE_J1_REGISTERED_PROFILE_SHA256") != forecast["profile_sha256"] or
+        digest(Path(env["CARE_J1_REGISTERED_PROFILE_FILE"])) != forecast["profile_sha256"]
+    ):
+        raise ValueError("Missing the qualified original path or its bounded recovery option")
     if (
         int(comp["seed"]) != SEED
         or int(comp["case"]) != 14
@@ -394,6 +402,7 @@ def assess_window(root, stage, tag, release, forecast):
         reason="complete" if complete else "incomplete_physics_contact_capture",
         archive_sha256=receipt["result"]["archive_sha256"],
         finish_registered_path=finish_path,
+        recover_registered=release.get("recover_registered", False),
         whole_world_contact=contact,
         actual_model_receipts=live,
         benchmark_window=win,
@@ -428,6 +437,10 @@ def run_one(root, arm, repeat, *, release=None, tag_prefix="c619", full_path=Fal
         if full_path != release["finish_registered_path"]:
             raise ValueError("J1 path ownership request differs from its deployment registration")
         env["CARE_J1_FINISH_CERTIFIED_PATH"] = str(full_path).lower()
+    if release.get("recover_registered"):
+        env.update(CARE_J1_RECOVER_CERTIFIED_PATH="true",
+                   CARE_J1_REGISTERED_PROFILE_FILE=forecast["profile"],
+                   CARE_J1_REGISTERED_PROFILE_SHA256=forecast["profile_sha256"])
     args = [
         sys.executable,
         "-B",

@@ -8,10 +8,10 @@ from statistics import median
 from run_round8_regression import STUDY, digest, load, save
 
 
-def enrollments(root, directory):
+def enrollments(root, directory, arms=(("i3a", 12), ("i3b", 3), ("i3c", 3))):
     formal = []
     excluded = []
-    for arm, count in (("i3a", 12), ("i3b", 3), ("i3c", 3)):
+    for arm, count in arms:
         cases = sorted((directory / arm / "attempts").glob("*.json"))
         if len(cases) != count:
             raise ValueError(f"{arm} has {len(cases)} of {count} enrolled cases")
@@ -84,6 +84,20 @@ def release(root, directory):
     return receipt
 
 
+def recovery_release(root, directory):
+    rows, invalid = enrollments(root, directory, arms=(("i3b_recovery", 3),))
+    receipt = dict(
+        completed=3,
+        windows=rows,
+        excluded_attempts=invalid,
+        physics_ticks=sum(x["contact_ticks"] for x in rows),
+        moving_arm_contact_frames=sum(x["moving_arm_contact_frames"] for x in rows),
+        remaining_owned_simulator_processes=0,
+    )
+    save(directory / "i3b_recovery/physical_release.json", receipt)
+    return receipt
+
+
 def task_rows(directory, accepted):
     out = directory / "i3a"
     with (out / "windows.csv").open() as f:
@@ -100,6 +114,14 @@ def task_rows(directory, accepted):
                 raise ValueError(
                     "Missing window identity or physical recovery score " + row["tag"]
                 )
+            recorded = load(out / "online/windows" / (row["tag"] + ".json"))
+            if recorded["archive_sha256"] != receipt["archive_sha256"]:
+                raise ValueError("Timing and metric windows differ " + row["tag"])
+            clocks = recorded["benchmark_window"]
+            row["wall_s"] = clocks["end_monotonic_s"] - clocks["start_monotonic_s"]
+            row["physical_clock_s"] = (
+                clocks["end_ros_ns"] - clocks["start_ros_ns"]
+            ) * 1e-9
     grouped = []
     for scene in ("clutter", "empty"):
         for group in ("baseline", "g2"):
@@ -127,6 +149,8 @@ def task_rows(directory, accepted):
                     scene=scene,
                     group=group,
                     count=len(part),
+                    task_wall_s=distribution("wall_s"),
+                    physics_ros_s=distribution("physical_clock_s"),
                     goal_success=sum(
                         r["M0_60s_qualified"] in ("1", "True") for r in part
                     ),
@@ -247,7 +271,7 @@ def directed_rows(directory, accepted):
                 original_prediction_s=reg["first_predicted_fused_s"],
                 mandatory_handoffs=life["required_handoffs"],
                 P3=life["P3"],
-                validated_observation=run["O5"] if arm == "i3b" else run["O4"],
+                validated_observation=run["O5"] if run["arm"] == "b" else run["O4"],
                 complete_mission=run["mission_success"],
                 confirmed_original_prediction=any(
                     s["frozen_source_and_live_predictions_match"] for s in sessions
@@ -259,6 +283,7 @@ def directed_rows(directory, accepted):
                 safe=run["safety_pass"],
                 sessions=sessions,
                 native_outcomes=events,
+                candidate_review_and_profiles=life["candidate_review_and_profiles"],
                 rays_file=str((out / run["ray_evidence"]).relative_to(directory)),
                 handoffs_file=str(
                     (out / (tag + "_handoffs.csv")).relative_to(directory)
@@ -338,6 +363,19 @@ def summarize(root, directory):
         required_16937=3,
         physics_ticks_all_windows=physical["physics_ticks"],
     )
+    extra = directory / "i3b_recovery"
+    fixed = []
+    if len(list(extra.glob("*_handoffs.json"))) == 3:
+        recovered = recovery_release(root, directory)
+        fixed = directed_rows(directory, recovered["windows"])
+        data["independent_b_recovery"] = dict(
+            windows=fixed,
+            P3_windows=sum(r["P3"] is True for r in fixed),
+            denominator=3,
+            physics_ticks=recovered["physics_ticks"],
+            change="restore bounded audited-hold recovery",
+            source=load(extra / "recovery_protocol.json"),
+        )
     save(directory / "summary.json", data)
     text = [
         "# J1 独立制动验证与在线任务",
@@ -357,6 +395,8 @@ def summarize(root, directory):
         )
     text += [
         "",
+        f"60 秒任务预算和近静止时间使用墙钟。十二窗实际推进的 ROS 物理时钟为 {min(t['physics_ros_s']['minimum'] for t in tasks):.2f}–{max(t['physics_ros_s']['maximum'] for t in tasks):.2f} 秒。定向路径交接和光学时刻均与本窗控制器同一 ROS 时钟对齐。",
+        "",
         "M1 的中位数使用有合格相邻交接的窗口。L2 按真实起算或有归属的具名结束，Z5 按实发非零指令或具名反馈。逐窗表另列 Z5 中仅具名的次数、审核不确定的上下界、三类近静止和 R1 配对来源。[逐窗得分](i3a/windows.csv) · [中位数和范围](i3a/median_range.csv) · [配对保持变化](i3a/paired_hold_delta_s.csv) · [安全与回执汇总](summary.json)",
         "",
         f"十二窗原生执行审核共上报 {sum(r['native_alarms'] for r in floor)} 次报警，原生判定逐次保留。对已完成连续几何复算的报警，另有 {sum(r['continuous_geometry']['confirmed_above_h'] for r in floor if r['continuous_geometry'])} 次证实整段运动保持 5 mm 净空。[原生审核](i3a/online/execution_floor/) · [全部运动连杆连续几何复核](i3a/continuous_execution_floor/)",
@@ -375,16 +415,39 @@ def summarize(root, directory):
         "",
         "定向表按真实会话列示，未启动或缺失的时刻以横线标记。20623 的 P3 要求同一认证路径的全部 49 次交接、13.3397 秒内到终点、原始回波证据以及原审核全部成立。16937 使用冻结协议中真实控制器起动后的写入预测。逐包表保留目标格的首次 UNKNOWN 转换、源传感器、融合时戳和全图身份。[20623 逐包与每段收据](i3b/) · [16937 逐包与每段收据](i3c/)",
     ]
+    if fixed:
+        text += [
+            "",
+            "## 20623 恢复 H3 原有的一次重试",
+            "",
+            f"首版同种子 P3 为 {data['P3_windows']}/3。独立预登记的修订后三窗 P3 为 {data['independent_b_recovery']['P3_windows']}/3。两组各按自己的三个窗口计分。[修订预登记](i3b_recovery/recovery_protocol.json) · [全部修订回执和原始包](i3b_recovery/)",
+            "",
+            "| 重复 | 完整认证曲线数 | 同身份送审回执 | 终审失败子原因 | 已签发 | 刹前交接 | 写入时间 s |",
+            "|---:|---:|---:|---|---:|---:|---:|",
+        ]
+        for r in fixed:
+            native = r["candidate_review_and_profiles"]
+            rows = native["reviews"]
+            reasons = (
+                " / ".join(
+                    str(x["failure_kind"]) for x in rows if x["committed"] != "1"
+                )
+                or "—"
+            )
+            for session in r["sessions"] or [{}]:
+                text.append(
+                    f"| {r['repeat']} | {len(native['full_native_curves'])} | {len(rows)} | {reasons} | {session.get('signed_and_audited', 0)} | {session.get('tracker_strict_prebrake', 0)}/49 | {number(session.get('actual_writer_fused_s'), 3)} |"
+                )
     (directory / "results.md").write_text("\n".join(text) + "\n")
     return data
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("release", "summarize"))
+    p.add_argument("action", choices=("release", "recovery_release", "summarize"))
     p.add_argument("--workspace", type=Path, required=True)
     args = p.parse_args()
     root = args.workspace.resolve()
-    (release if args.action == "release" else summarize)(
-        root, root / STUDY / "612_round10/j1"
-    )
+    {"release": release, "recovery_release": recovery_release, "summarize": summarize}[
+        args.action
+    ](root, root / STUDY / "612_round10/j1")

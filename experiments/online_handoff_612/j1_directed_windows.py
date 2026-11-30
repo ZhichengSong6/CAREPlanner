@@ -149,7 +149,7 @@ def prepare(root):
     return j, releases
 
 
-def score(root, arm, repeat):
+def score(root, arm, repeat, output=None):
     j, _ = prepare(root)
     inside = j / "registered_algorithm"
     base = HERE.parents[1]
@@ -189,7 +189,7 @@ def score(root, arm, repeat):
     )
     from j1_handoff_score import assess
 
-    return assess(root, arm, repeat)
+    return assess(root, arm, repeat, output=output)
 
 
 def collect(root, arm, repeat):
