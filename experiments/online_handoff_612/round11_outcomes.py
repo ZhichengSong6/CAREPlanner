@@ -97,6 +97,7 @@ def retained(folder):
             S7_rejections=s7["total"],
             L2_resolved_in_2_sim_s=m["L2_simulation"]["within_2_sim_s"],
             L2_failures=m["L2_simulation"]["n"],
+            L2_right_censored=m["L2_simulation"].get("right_censored_before_2_sim_s"),
             M3_long_stops=mot["M3_count_ros"],
             M3_longest_sim_s=mot["M3_max_ros_s"],
             M3_total_sim_s=mot["M3_total_ros_s"],

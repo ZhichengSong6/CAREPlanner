@@ -67,7 +67,7 @@ def markers(runtime, tag, z, w):
                     chunks.append(line.partition("] [topics: ")[2].partition("] ")[2])
     chunks.extend(z.read("logs/controlled.log").decode(errors="replace").splitlines())
     required={"F1_LIVENESS":"silent","F1_FINAL_FAILURE":"recovery",
-              "F1_PLAN_STARTED":"query","F1_FINAL_RESOLVED":"elapsed_wall_s",
+              "F1_PLAN_STARTED":"query","F1_FINAL_RESOLVED":"outcome",
               "LIVENESS_SAMPLE":"terminal_reason","LIVENESS_STALL":"terminal_reason"}
     out={}
     for line in chunks:
@@ -78,6 +78,8 @@ def markers(runtime, tag, z, w):
         f=dict(FIELDS.findall(m[2]))
         if required.get(event) and required[event] not in f:
             continue
+        if event=="F1_FINAL_RESOLVED" and not {"elapsed_wall_s","elapsed_sim_s"}.intersection(f):
+            continue
         if not f.get("wall_ns","").isdigit():
             continue
         wall=int(f["wall_ns"])*1e-9-w["start_wall_unix_s"]
@@ -87,6 +89,17 @@ def markers(runtime, tag, z, w):
 
 def identity(row):
     return tuple(int(row[k]) for k in ("raw_candidate_stamp_ns","audited_trajectory_stamp_ns","seq"))
+
+
+def native_recovery_wall_seconds(receipt, resolved):
+    if "elapsed_wall_s" in resolved:
+        return float(resolved["elapsed_wall_s"])
+    if receipt is None:
+        return None
+    delay_ns = int(resolved["wall_ns"]) - int(receipt["wall_ns"])
+    if delay_ns < 0:
+        raise ValueError("Recovery precedes its own failure receipt on the wall clock")
+    return delay_ns * 1e-9
 
 
 def physical_hold(state,source):
@@ -172,10 +185,10 @@ def score(root,stage,tag,out):
                     real=plan_by_id.get(int(pair["next_plan"]))
                     if not real or not within(real) or not receipt or (int(receipt["goal"])!=int(real["goal"])):
                         raise ValueError(f"{tag}: inconsistent native next-plan identity {key}")
-                    outcome="actual_plan";wait=float(pair["elapsed_wall_s"]);next_plan=int(pair["next_plan"])
+                    outcome="actual_plan";wait=native_recovery_wall_seconds(receipt,pair);next_plan=int(pair["next_plan"])
                 elif pair and within(pair) and pair["outcome"]=="named_terminal":
                     if pair.get("terminal_reason","none")=="none":raise ValueError("anonymous terminal")
-                    outcome="named_terminal";wait=float(pair["elapsed_wall_s"])
+                    outcome="named_terminal";wait=native_recovery_wall_seconds(receipt,pair)
             else:
                 # At a tied ROS clock do not promote a start that preceded the receipt.
                 i=bisect_left(start_times,hi)

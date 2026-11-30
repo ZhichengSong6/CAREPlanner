@@ -61,17 +61,30 @@ def matched_proof(row, candidates):
     return json.loads(next(iter(choices))) if len(choices) == 1 else {}
 
 
-def project_delays(liveness, events, lo, hi):
+def project_delays(liveness, events, lo, hi, published_failures=None):
+    from audit_final_failure_recovery import native_recovery_wall_seconds
+
     receipts = {}
     complete = {}
-    starts = {int(x["plan"]): int(x["ros_ns"]) for x in liveness["actual_starts"]}
+    starts = {int(x["plan"]): x for x in liveness["actual_starts"]}
     for row in events:
+        if row["event"] == "F1_PLAN_STARTED":
+            starts[int(row["plan"])] = row
         if row["event"] not in ("F1_FINAL_FAILURE", "F1_FINAL_RESOLVED"):
             continue
         key = tuple(int(row[k]) for k in ("raw", "audit", "seq"))
         (receipts if row["event"] == "F1_FINAL_FAILURE" else complete)[key] = row
+    failures = liveness["final_failures"]
+    if published_failures is not None:
+        original = {(x["raw"], x["audit"], x["seq"]): x for x in failures}
+        failures = []
+        for f in published_failures:
+            identity = tuple(int(f[k]) for k in ("raw", "audit", "seq"))
+            fallback = dict(raw=identity[0], audit=identity[1], seq=identity[2], gate=f["gate"],
+                            ros_ns=f["ros_ns"], outcome="censored_window", next_plan=None, wait_wall_s=None)
+            failures.append(original.get(identity, fallback))
     result = []
-    for failure in liveness["final_failures"]:
+    for failure in failures:
         key = tuple(failure[k] for k in ("raw", "audit", "seq"))
         origin = receipts.get(key)
         stamp = int(origin["ros_ns"]) if origin else failure["ros_ns"]
@@ -80,10 +93,17 @@ def project_delays(liveness, events, lo, hi):
         pair = complete.get(key)
         source = "open_at_window_end"
         resolved = None
-        if failure["outcome"] == "actual_plan" and failure["next_plan"] in starts:
-            resolved = starts[failure["next_plan"]]
+        plan = failure["next_plan"]
+        wall = failure["wait_wall_s"]
+        if pair and origin:
+            plan = int(pair["next_plan"]) if pair.get("outcome") == "actual_plan" else None
+            if plan is not None and plan in starts and starts[plan].get("goal") != origin.get("goal"):
+                raise ValueError("Resolved plan does not own this goal")
+            wall = native_recovery_wall_seconds(origin, pair)
+        if plan is not None and plan in starts and (pair or failure["outcome"] == "actual_plan"):
+            resolved = int(starts[plan]["ros_ns"])
             source = "native_plan_start" if origin else "legacy_verified_plan_start"
-        elif failure["outcome"] == "named_terminal" and pair and pair.get("terminal_reason", "none") != "none":
+        elif pair and origin and pair.get("outcome") == "named_terminal" and pair.get("terminal_reason", "none") != "none":
             resolved = int(pair["ros_ns"])
             source = "native_named_terminal"
         if resolved is not None and not stamp <= resolved <= hi:
@@ -93,13 +113,19 @@ def project_delays(liveness, events, lo, hi):
         result.append(
             dict(
                 raw=key[0], audit=key[1], seq=key[2], safety_gate=failure["gate"],
-                start_ros_ns=stamp, end_ros_ns=resolved, completion=source, plan=failure["next_plan"],
-                elapsed_sim_s=delay, elapsed_wall_s=failure["wait_wall_s"],
+                start_ros_ns=stamp, end_ros_ns=resolved, completion=source, plan=plan,
+                elapsed_sim_s=delay, elapsed_wall_s=wall if delay is not None else None,
                 within_2_sim_s=delay is not None and delay <= 2,
                 lower_bound_sim_s_if_unresolved=(hi - stamp) * 1e-9 if delay is None else None,
             )
         )
-    return dict(n=len(result), within_2_sim_s=sum(x["within_2_sim_s"] for x in result), rows=result)
+    right_censored = sum(
+        x["elapsed_sim_s"] is None and x["lower_bound_sim_s_if_unresolved"] < 2
+        for x in result
+    )
+    return dict(source_clock_schema=2, n=len(result),
+                within_2_sim_s=sum(x["within_2_sim_s"] for x in result),
+                right_censored_before_2_sim_s=right_censored, rows=result)
 
 
 def receipt_delays_and_conditions(archive, liveness, clock, runtime, tag):
@@ -133,7 +159,7 @@ def receipt_delays_and_conditions(archive, liveness, clock, runtime, tag):
                                       execution_owners=sorted(execution_owners.get(row.get("trajectory_stamp_ns"), [])),
                                       gate=check, geometry=native_geometry(row), condition=diagnosed(row, row, True)))
     both = coverage(final + execution)
-    return project_delays(liveness, events, lo, hi), dict(
+    return project_delays(liveness, events, lo, hi, final), dict(
         schema="round11_geometric_subconditions_v1",
         global_coverage={k: v for k, v in both.items() if k != "rows"},
         candidate=coverage(final), execution=coverage(execution),

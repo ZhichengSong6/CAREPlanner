@@ -198,6 +198,25 @@ def accepted(folder):
         yield from rows
 
 
+def refresh_recovery_clock(root, folder, entry, saved, data):
+    """Rejoin existing scientific windows whose old parser omitted robot-clock resolutions."""
+    from audit_final_failure_recovery import score as liveness
+    from round11_review_metrics import receipt_delays_and_conditions
+
+    tag = entry["tag"]
+    out = saved.parent
+    runtime = root / ".runtime_tmp" / tag / "baseline/fixed/runtime"
+    archive, = runtime.glob("*live_" + tag + ".zip")
+    l1 = liveness(root, out, tag, out / "liveness")
+    if l1["archive_sha256"] != data["archive_sha256"]:
+        raise ValueError("Recovery receipts came from another trial")
+    delays, decisions = receipt_delays_and_conditions(archive, l1, data["clock"], runtime, tag)
+    save(out / "review_latency_and_reasons.json", dict(delays=delays, conditions=decisions))
+    data.update(L1_L2=load(out / "liveness/windows" / (tag + ".json")),
+                L2_simulation=delays, S7=decisions)
+    save(saved, data)
+
+
 def score_accepted(root, folder, tags, pending, until):
     requested = set(tags)
     while True:
@@ -205,8 +224,11 @@ def score_accepted(root, folder, tags, pending, until):
         for row in entries:
             saved = folder / "metrics" / row["tag"] / "metrics.json"
             if pending and saved.is_file():
-                if load(saved)["archive_sha256"] != row["archive_sha256"]:
+                existing = load(saved)
+                if existing["archive_sha256"] != row["archive_sha256"]:
                     raise ValueError("Completed score references a different archive: " + row["tag"])
+                if existing["L2_simulation"].get("source_clock_schema") != 2:
+                    refresh_recovery_clock(root, folder, row, saved, existing)
                 continue
             print(row["tag"], score(root, folder, row)["M0_native_strict_inside_60sim"], flush=True)
         if not until or len(entries) >= until:

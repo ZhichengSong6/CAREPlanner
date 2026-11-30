@@ -1,9 +1,43 @@
 import unittest
+from pathlib import Path
+import tempfile
+from zipfile import ZipFile
 
+from audit_final_failure_recovery import markers, native_recovery_wall_seconds
 from round11_review_metrics import diagnosed, matched_proof, project_delays
 
 
 class ReviewDelaysTest(unittest.TestCase):
+    def test_real_sim_clock_resolution_retains_its_own_72ms_and_host_duration(self):
+        failure = ("[F1_FINAL_FAILURE] wall_ns=1796020931126227660 ros_ns=18243000000 "
+                   "raw=18199000000 audit=18221000000 seq=1 recovery=request_plan")
+        resolution = ("[F1_FINAL_RESOLVED] wall_ns=1796020931195696453 ros_ns=18315000000 "
+                      "raw=18199000000 audit=18221000000 seq=1 outcome=actual_plan "
+                      "elapsed_sim_s=0.072 next_plan=2 terminal_reason=none")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with ZipFile(root / "native.zip", "w") as f:
+                f.writestr("logs/controlled.log", failure + "\n" + resolution)
+            with ZipFile(root / "native.zip") as f:
+                a, b = markers(root, "example", f, dict(start_wall_unix_s=1796020931.))
+        self.assertEqual(b["event"], "F1_FINAL_RESOLVED")
+        self.assertAlmostEqual(native_recovery_wall_seconds(a, b), .069468793)
+        pair = dict(raw=18199000000, audit=18221000000, seq=1, gate="monitor_infeasible",
+                    ros_ns=18243000000, wait_wall_s=native_recovery_wall_seconds(a,b),
+                    next_plan=2, outcome="actual_plan")
+        result = project_delays(dict(actual_starts=[dict(plan=2, ros_ns=18315000000)],
+                                     final_failures=[pair]), [a,b], 18_000_000_000, 78_000_000_000)
+        self.assertEqual(result["within_2_sim_s"], 1)
+        self.assertAlmostEqual(result["rows"][0]["elapsed_sim_s"], .072)
+        self.assertAlmostEqual(result["rows"][0]["elapsed_wall_s"], .069468793)
+        self.assertEqual(native_recovery_wall_seconds(None, {"elapsed_wall_s":"0.13"}), .13)
+        recovered = project_delays(
+            dict(actual_starts=[], final_failures=[]),
+            [a, b, dict(event="F1_PLAN_STARTED", plan="2", ros_ns="18315000000")],
+            18_000_000_000, 78_000_000_000, [pair],
+        )
+        self.assertEqual(recovered["within_2_sim_s"], 1)
+
     def test_real_b6_execution_h_failure_and_same_signed_map(self):
         native = dict(unified_check="monitor_infeasible", unified_distance_lower_m=".068758665266",
                       unified_predicted_min_m=".0043799167567", unified_h_m=".005",
@@ -40,6 +74,7 @@ class ReviewDelaysTest(unittest.TestCase):
         self.assertEqual(result["within_2_sim_s"], 1)
         self.assertAlmostEqual(result["rows"][0]["elapsed_sim_s"], 0.000001)
         self.assertEqual(result["rows"][1]["completion"], "open_at_window_end")
+        self.assertEqual(result["right_censored_before_2_sim_s"], 1)
 
 
 if __name__ == "__main__":
