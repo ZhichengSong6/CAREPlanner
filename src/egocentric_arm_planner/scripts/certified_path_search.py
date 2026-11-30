@@ -281,6 +281,13 @@ class PathSearch:
                         budget=budget,
                         max_knots=max_knots,
                     )
+                    if os.getenv("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true":
+                        from certified_handoff_groups import grouped_parts, matches_registered_motion
+                        measured = float(os.environ["CARE_CERTIFIED_HANDOFF_P99_SIM_S"])
+                        pieces = grouped_parts(parts, record["vertices"], 1.5 * measured, max_knots, budget=budget)
+                        if not matches_registered_motion(dict(record, segments=parts), dict(record, segments=pieces)):
+                            raise ValueError("certified_motion_profile_changed")
+                        parts = pieces
                     for part in parts:
                         budget()
                         self.profile.check_trajectory(message(part["points"], stamp))

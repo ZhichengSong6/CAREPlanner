@@ -199,6 +199,8 @@ class Executor:
         fields.update(
             event=event, ros_ns=rospy.Time.now().to_nsec(), wall_s=time.time()
         )
+        if os.getenv("CARE_CERTIFIED_HANDOFF_TRACE") == "true":
+            fields.update(wall_ns=time.time_ns(), monotonic_ns=time.monotonic_ns())
         data = canonical(fields)
         self.events.publish(String(data=data))
         rospy.loginfo("[CERTIFIED_PATH] %s", data)
@@ -213,6 +215,8 @@ class Executor:
             record=record,
             ros_ns=rospy.Time.now().to_nsec(),
         )
+        if os.getenv("CARE_CERTIFIED_HANDOFF_TRACE") == "true":
+            payload.update(wall_ns=time.time_ns(), monotonic_ns=time.monotonic_ns())
         self.events.publish(String(data=canonical(payload)))
 
     def map_cb(self, m):
@@ -608,6 +612,8 @@ class Executor:
                 phase="running_final" if part["final"] else "segment_ready",
                 since=task_now(),
             )
+            if s["phase"] == "segment_ready" and os.getenv("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true":
+                self.submit(s)
 
     def advance(self, _):
         with self.lock:
@@ -672,8 +678,20 @@ class Executor:
             if not rec:
                 self.finish(s, "certified_path_invalidated")
                 return
+            if (os.getenv("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true" and s.get("finish_registered")
+                    and not s.get("owner") and not s["retries"]):
+                from certified_handoff_groups import matches_registered_motion
+                if self.registered_retry_profile is None or not matches_registered_motion(self.registered_retry_profile, rec):
+                    self.emit("registered_initial_refused", token=s["token"], path_id=rec["path_id"],
+                              reason="first_motion_must_follow_registered_profile")
+                    self.finish(s, "certified_path_invalidated")
+                    return
             if s.get("recover_registered") and s["retries"]:
-                matches = registered_timing_matches(self.registered_retry_profile, rec)
+                if os.getenv("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true":
+                    from certified_handoff_groups import matches_registered_motion
+                    matches = matches_registered_motion(self.registered_retry_profile, rec)
+                else:
+                    matches = registered_timing_matches(self.registered_retry_profile, rec)
                 prior_owner = s.get("owner", 0)
                 self.emit("registered_retry_profile", token=s["token"], path_id=rec["path_id"],
                           prior_path_id=s.get("path_id"), prior_execution_ns=prior_owner,
