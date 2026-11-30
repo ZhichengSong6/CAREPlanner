@@ -1,11 +1,64 @@
 """Match real final-review owners to their recovery on both clocks."""
 
 import json
+import math
+from collections import defaultdict
 from zipfile import ZipFile
 
 from audit_final_failure_recovery import markers
 from score_round8_gates import concrete_decision, coverage
 from slow_motion_attribution import messages
+
+
+PROOF_KEY = ("map_stamp_ns", "unified_check", "blocker_cell", "native_joint_stamp_ns")
+NUMERICAL = ("unified_distance_lower_m", "unified_predicted_min_m", "unified_planning_reserve_m", "unified_h_m")
+
+
+def native_geometry(row):
+    result = {k: row.get(k) for k in (
+        "unified_check", "unified_link", "blocker", "blocker_cell", "map_stamp_ns",
+        "native_grid_stamp_ns", "native_joint_stamp_ns", "native_state_subcondition",
+    )}
+    for name in NUMERICAL:
+        try:
+            number = float(row[name])
+            result[name] = number if math.isfinite(number) else None
+        except (TypeError, KeyError, ValueError):
+            result[name] = None
+    return result
+
+
+def diagnosed(row, native, execution=False):
+    gate = row.get("unified_check" if execution else "safety_gate")
+    check = row.get("unified_check")
+    if gate in ("state_evidence", "state_evidence_retry") or check == "state_evidence":
+        return concrete_decision(row, execution)
+    if check in ("monitor_infeasible", "tracking_clearance"):
+        proof = native_geometry(native or {})
+        d = proof["unified_distance_lower_m"]
+        stop = proof["unified_predicted_min_m"]
+        h = proof["unified_h_m"]
+        r = proof["unified_planning_reserve_m"]
+        if check == "monitor_infeasible" and None not in (stop,h) and stop < h:
+            return "stop_sweep_below_h"
+        if check == "tracking_clearance" and None not in (d,r) and d < r:
+            return "tracking_clearance_below_required"
+        return None
+    if check == "unsupported_speed":
+        return "uncalibrated_speed"
+    return concrete_decision(row, execution)
+
+
+def matched_proof(row, candidates):
+    stamp = row.get("audited_trajectory_stamp_ns")
+    if not row.get("map_stamp_ns", "").isdigit():
+        return {}
+    choices = {
+        json.dumps(native_geometry(native), sort_keys=True)
+        for native in candidates.get(stamp, [])
+        if all(row.get(k) == native.get(k) for k in PROOF_KEY if row.get(k) not in (None, "none", ""))
+    }
+    return json.loads(next(iter(choices))) if len(choices) == 1 else {}
 
 
 def project_delays(liveness, events, lo, hi):
@@ -58,18 +111,61 @@ def receipt_delays_and_conditions(archive, liveness, clock, runtime, tag):
     final, execution = [], []
     with ZipFile(archive) as z:
         events = markers(runtime, tag, z, window)
+        candidates, execution_owners = defaultdict(list), defaultdict(set)
+        for _, native in messages(z, "candidate_vbc_summary"):
+            if native.get("unified_check") in ("tracking_clearance", "monitor_infeasible"):
+                candidates[native.get("trajectory_stamp_ns")].append(native)
+        if "run/execution_audit_identity.csv" in z.namelist():
+            for _, identity in messages(z, "execution_audit_identity"):
+                if identity.get("execution_stamp_ns", "").isdigit():
+                    execution_owners[identity.get("audit_trajectory_stamp_ns")].add(int(identity["execution_stamp_ns"]))
         for stamp, row in messages(z, "verification_outcome"):
             if lo <= stamp <= hi and row.get("result") in ("unsafe", "timeout", "protocol_invalid", "reject", "rejected"):
-                final.append(dict(ros_ns=stamp, raw=row.get("raw_candidate_stamp_ns"),
+                native = matched_proof(row, candidates)
+                final.append(dict(ros_ns=stamp, seq=row.get("seq"), raw=row.get("raw_candidate_stamp_ns"),
                                   audit=row.get("audited_trajectory_stamp_ns"), gate=row.get("safety_gate"),
-                                  condition=concrete_decision(row)))
+                                  original_subcondition=row.get("failure_subcondition"), geometry=native,
+                                  condition=diagnosed(row, native)))
         for stamp, row in messages(z, "execution_vbc_summary"):
             check = row.get("unified_check", "none")
             if lo <= stamp <= hi and (row.get("has_violation") == "1" or check not in ("pass", "none", "")):
                 execution.append(dict(ros_ns=stamp, audit=row.get("trajectory_stamp_ns"),
-                                      gate=check, condition=concrete_decision(row, True)))
+                                      execution_owners=sorted(execution_owners.get(row.get("trajectory_stamp_ns"), [])),
+                                      gate=check, geometry=native_geometry(row), condition=diagnosed(row, row, True)))
     both = coverage(final + execution)
     return project_delays(liveness, events, lo, hi), dict(
+        schema="round11_geometric_subconditions_v1",
         global_coverage={k: v for k, v in both.items() if k != "rows"},
         candidate=coverage(final), execution=coverage(execution),
     )
+
+
+def refresh(root, stage):
+    from run_round8_regression import STUDY, digest, load, save
+
+    folder = root / STUDY / "612_round11" / stage
+    for path in sorted((folder / "metrics").glob("*/metrics.json")):
+        measure = load(path)
+        if measure["S7"].get("schema") == "round11_geometric_subconditions_v1":
+            continue
+        tag = measure["tag"]
+        runtime = root / ".runtime_tmp" / tag / "baseline/fixed/runtime"
+        archive = next(runtime.glob("*live_" + tag + ".zip"))
+        if digest(archive) != measure["archive_sha256"]:
+            raise ValueError("Measured archive has changed: " + tag)
+        delays, result = receipt_delays_and_conditions(archive, measure["L1_L2"], measure["clock"], runtime, tag)
+        save(path.parent / "review_latency_and_reasons.json", dict(delays=delays, conditions=result))
+        measure.update(S7=result, L2_simulation=delays)
+        save(path, measure)
+        print(tag, result["execution"]["reasons"], flush=True)
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--workspace", required=True, type=Path)
+    p.add_argument("--stage", choices=("b", "c5"), default="b")
+    args = p.parse_args()
+    refresh(args.workspace.resolve(), args.stage)

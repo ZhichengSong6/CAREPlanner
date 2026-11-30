@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from run_round8_regression import STUDY, digest, load, save
 
@@ -128,7 +129,7 @@ def score(root, directory, entry):
             root, out, row["group"], tag, col, out / (tag + "_physical.npz"), g1
         )
         z3 = hard_gates["Z3"]
-        s7 = hard_gates["S7"]
+        s7 = subconditions
         z5 = recovery(root, out, tag, out / "z5", out / "gates" / (tag + ".json"))
     else:
         start = None
@@ -197,18 +198,30 @@ def accepted(folder):
         yield from rows
 
 
+def score_accepted(root, folder, tags, pending, until):
+    requested = set(tags)
+    while True:
+        entries = [row for row in accepted(folder) if not requested or row["tag"] in requested]
+        for row in entries:
+            saved = folder / "metrics" / row["tag"] / "metrics.json"
+            if pending and saved.is_file():
+                if load(saved)["archive_sha256"] != row["archive_sha256"]:
+                    raise ValueError("Completed score references a different archive: " + row["tag"])
+                continue
+            print(row["tag"], score(root, folder, row)["M0_native_strict_inside_60sim"], flush=True)
+        if not until or len(entries) >= until:
+            return
+        time.sleep(8)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--stage", choices=("b", "c5"), default="b")
+    p.add_argument("--pending", action="store_true", help="Retain completed per-window scores")
+    p.add_argument("--wait-for", type=int, default=0, help="Follow new valid archives until this count")
     p.add_argument("tags", nargs="*")
     a = p.parse_args()
     r = a.workspace.resolve()
     d = r / STUDY / "612_round11" / a.stage
-    for row in accepted(d):
-        if not a.tags or row["tag"] in a.tags:
-            print(
-                row["tag"],
-                score(r, d, row)["M0_native_strict_inside_60sim"],
-                flush=True,
-            )
+    score_accepted(r, d, a.tags, a.pending or a.wait_for > 0, a.wait_for)

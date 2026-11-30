@@ -1,9 +1,23 @@
 import unittest
 
-from round11_review_metrics import project_delays
+from round11_review_metrics import diagnosed, matched_proof, project_delays
 
 
 class ReviewDelaysTest(unittest.TestCase):
+    def test_real_b6_execution_h_failure_and_same_signed_map(self):
+        native = dict(unified_check="monitor_infeasible", unified_distance_lower_m=".068758665266",
+                      unified_predicted_min_m=".0043799167567", unified_h_m=".005",
+                      unified_planning_reserve_m=".077879526675", native_state_subcondition="measured_frame_check",
+                      native_joint_stamp_ns="16776000000", map_stamp_ns="16784000000", blocker_cell="18,21,17")
+        self.assertEqual(diagnosed(native, native, True), "stop_sweep_below_h")
+        curve = dict(native, audited_trajectory_stamp_ns="16768000000", safety_gate="monitor_infeasible")
+        self.assertEqual(diagnosed(curve, matched_proof(curve, {"16768000000":[native]})), "stop_sweep_below_h")
+        self.assertIsNone(diagnosed(curve, matched_proof(curve, {"16768000000":[dict(native, map_stamp_ns="9")]})))
+        smaller = dict(native, unified_check="tracking_clearance")
+        self.assertEqual(diagnosed(smaller, smaller, True), "tracking_clearance_below_required")
+        stale = dict(native, unified_check="state_evidence", native_state_subcondition="joint_state_future")
+        self.assertEqual(diagnosed(stale, stale, True), "joint_state_future")
+
     def test_interleaved_stdout_does_not_create_a_partial_tracker_owner(self):
         from score_start_motion import ACCEPT
 
