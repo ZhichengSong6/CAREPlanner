@@ -1,6 +1,6 @@
 import unittest
 
-from round11_outcomes import decision
+from round11_outcomes import decision, ground_pairs
 
 
 class GroundOutcomes(unittest.TestCase):
@@ -21,6 +21,34 @@ class GroundOutcomes(unittest.TestCase):
         c = self.counts([1, 0, 1, 0, 0, 0, 0, 0])
         self.assertTrue(decision(c)["phase_e_baseline_failed_both_seeds"])
         self.assertEqual(decision(c)["paired_ground_evidence"], "neither_direction")
+
+    def test_only_matched_seed_and_repeat_contribute_to_ground_effect(self):
+        row = dict(
+            kind="main",
+            case="014",
+            scene="baseline",
+            status="scored",
+            seed=2,
+            repeat=1,
+            tag="source",
+            group="B2",
+            strict=False,
+            final_position_m=0.28,
+            M2_near_static_sim_s=33.0,
+            M2_hold_sim_s=27.0,
+        )
+        active = dict(
+            row, tag="with ground", group="B3", strict=True, final_position_m=0.01
+        )
+        out = ground_pairs(
+            [row, dict(row, repeat=2), active, dict(active, seed=55, repeat=2)]
+        )
+        self.assertEqual(out["611"]["paired"], 1)
+        self.assertEqual(out["611"]["on_success"], 1)
+        self.assertFalse(out["611"]["complete"])
+        self.assertAlmostEqual(
+            out["611"]["pairs"][0]["final_position_m_on_minus_off"], -0.27
+        )
 
 
 if __name__ == "__main__":

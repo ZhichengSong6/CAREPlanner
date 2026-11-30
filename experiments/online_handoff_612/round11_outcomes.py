@@ -274,6 +274,54 @@ def decision(counts):
     )
 
 
+def ground_pairs(rows):
+    main = [
+        row
+        for row in rows
+        if row["kind"] == "main"
+        and row["case"] == "014"
+        and row["scene"] == "baseline"
+        and row["status"] == "scored"
+    ]
+    results = {}
+    for label, off, on in (
+        ("released", "B1", "B0"),
+        ("611", "B2", "B3"),
+        ("current", "B5", "B6"),
+    ):
+        control = {(r["seed"], r["repeat"]): r for r in main if r["group"] == off}
+        active = {(r["seed"], r["repeat"]): r for r in main if r["group"] == on}
+        pairs = []
+        for seed, repeat in sorted(control.keys() & active.keys()):
+            a, b = control[seed, repeat], active[seed, repeat]
+            pairs.append(
+                dict(
+                    seed=seed,
+                    repeat=repeat,
+                    off_tag=a["tag"],
+                    on_tag=b["tag"],
+                    off_strict=a["strict"],
+                    on_strict=b["strict"],
+                    final_position_m_on_minus_off=b["final_position_m"]
+                    - a["final_position_m"],
+                    near_static_sim_s_on_minus_off=b["M2_near_static_sim_s"]
+                    - a["M2_near_static_sim_s"],
+                    measured_hold_sim_s_on_minus_off=b["M2_hold_sim_s"]
+                    - a["M2_hold_sim_s"],
+                )
+            )
+        results[label] = dict(
+            off=off,
+            on=on,
+            paired=len(pairs),
+            complete=len(pairs) == 3,
+            off_success=sum(p["off_strict"] for p in pairs),
+            on_success=sum(p["on_strict"] for p in pairs),
+            pairs=pairs,
+        )
+    return results
+
+
 def summarize(folder):
     rows = retained(folder / "b") + retained(folder / "c5")
     groups = {
@@ -335,6 +383,7 @@ def summarize(folder):
         main=groups,
         development=dev,
         ground=decision(groups),
+        paired_ground_runs=ground_pairs(rows),
         empty_comparison=matched,
     )
     (folder / "ground_and_progress.json").write_text(json.dumps(data, indent=2) + "\n")
