@@ -71,7 +71,7 @@ def trial(workspace, tag):
         return None
     declared = load(Path(pathname))
     row = declared["row"]
-    study = "612_round12" if row.get("round") == 12 else "612_round11"
+    study = "612_round"+str(row.get("round",11))
     pr = workspace / STUDY / study / row.get("series", row["stage"]) / "preregistration.json"
     if (
         declared["tag"] != tag
@@ -161,7 +161,9 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
-    if row.get("round") == 12 and row.get("diagnostic_prior"):
+    if row.get('cross_current_map'):
+        return 'common_291'
+    if row.get("round",11) >= 12 and row.get("diagnostic_prior"):
         return "round12_1227_postarm"
     if row["pipeline"] != "phase_e":
         return "common_291"
@@ -228,7 +230,7 @@ def install_registration(workspace, folder, window, row):
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     mode = source_mode(workspace, row)
     controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
-    if row.get("round") == 12:
+    if row.get("round",11) >= 12:
         current = workspace / STUDY / "612_round12"
         controls["environment"].update(
             CARE_NO_RETURN_FREE=str(row["no_return"]).lower(),
@@ -236,6 +238,9 @@ def install_registration(workspace, folder, window, row):
             CARE_NO_RETURN_FREE_MAX_DEPTH="0.75",
             CARE_NO_RETURN_OPTICS_RECEIPT=str(current/"a/preflight_clutter/optics_receipt.json"),
         )
+        if row.get("round") == 13:
+            controls["environment"].update(CARE_DIAGNOSTIC_RUN="true", CARE_ROUTE_DIAGNOSTICS="true",
+                CARE_ROUTE_HINTS_ALL_FREE="false", CARE_REQUEST_INVARIANT_RECOVERY="false", CARE_QP_ITER_FALLBACK="false")
         if mode == "round12_1227_postarm":
             from round12_runtime import install_diagnostic_prior
 
@@ -335,7 +340,7 @@ def install_science(workspace, runtime, tree, row, native):
         current = digest(tree / p)
         if current != sha and current != instrumentation.get(p):
             raise ValueError("Source lineage changed " + p)
-    if row.get("round") == 12:
+    if row.get("round",11) >= 12:
         for rel in native["round12_perception_sources"]:
             source = tree / rel
             put(runtime, rel, source.read_bytes(), source.stat().st_mode)
@@ -358,7 +363,7 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
-    if phase and mode == "released_1227":
+    if phase:
         # The archive's Bash wrapper is invoked under nounset after the
         # launcher removes the inherited Conda environment.
         pack = Path("scripts/run_and_pack_c5_5_vbc_gcdf_regime.sh")
@@ -463,8 +468,13 @@ def install_science(workspace, runtime, tree, row, native):
         row["stage"],
         legacy_maps=old,
     )
-    if row.get("round") == 12 and row["no_return"]:
+    if row.get("round",11) >= 12 and row["no_return"]:
         marker = " /care_planner/confidence_map/tracking_evidence "
+        if old and marker not in recorder:
+            original = " /care_planner/confidence_map/points "
+            if recorder.count(original) != 1:
+                raise ValueError("Missing frozen complete-map recorder")
+            recorder=recorder.replace(original,original+"/care_planner/confidence_map/tracking_evidence ")
         if recorder.count(marker) != 1:
             raise ValueError("Cannot register the strict shadow alongside the native map")
         recorder = recorder.replace(marker, marker + "/care_planner/confidence_map/tracking_strict_shadow ")
@@ -479,7 +489,7 @@ def install_science(workspace, runtime, tree, row, native):
         body = keep_recording_after_directed_session((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
         changes.append(end)
-    if row.get("series") == "c5r" or row.get("round") == 12:
+    if row.get("series") == "c5r" or row.get("round",11) >= 12:
         end = Path("scripts/wait_for_phase_d_goal.py")
         body = require_revised_processes_before_arm((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)

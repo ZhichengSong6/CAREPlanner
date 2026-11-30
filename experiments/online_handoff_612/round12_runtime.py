@@ -78,6 +78,11 @@ def install_diagnostic_prior(workspace, runtime):
     # The 611 launcher explicitly sets its map YAML. Change its one private
     # path for this registered diagnostic group, retaining the post-arm gate.
     entry = "scripts/online_planner_611.bash"
+    if not (runtime / entry).exists():
+        # The registered native harness injects child environment controls
+        # directly and carries no sourced 611 shell entry.
+        return dict(CONFIDENCE_MAP_CONFIG_FILE=str(runtime / relative),
+                    CARE_INITIAL_LINK_CLEARANCE_M=json.dumps(radii))
     src = (runtime / entry).read_text()
     marker = "src/care_confidence_map/config/graduated_initial_prior_100mm_map.yaml"
     if src.count(marker) != 1:

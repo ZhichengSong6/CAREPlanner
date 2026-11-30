@@ -417,7 +417,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if tracking:
             from tracking_deployment import install_tracking
             tracking_checkout = checkout
-            if registered and registered.get("round") == 12:
+            if registered and registered.get("round",11) >= 12:
                 record = read(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"]))
                 tracking_checkout = Path(record["tracking_base_tree"])
             changed.extend(install_tracking(runtime,tracking_checkout,safety_native,tracking_envelope,digest))
