@@ -238,9 +238,14 @@ def install_registration(workspace, folder, window, row):
             CARE_NO_RETURN_FREE_MAX_DEPTH="0.75",
             CARE_NO_RETURN_OPTICS_RECEIPT=str(current/"a/preflight_clutter/optics_receipt.json"),
         )
+        if row.get('cross_current_map'):
+            receipt=workspace/STUDY/'612_round13/xf_optics/optics_receipt.json'
+            if not receipt.exists():raise ValueError('Frozen camera optics have not been measured')
+            controls['environment']['CARE_NO_RETURN_OPTICS_RECEIPT']=str(receipt)
         if row.get("round") == 13:
             controls["environment"].update(CARE_DIAGNOSTIC_RUN="true", CARE_ROUTE_DIAGNOSTICS="true",
-                CARE_ROUTE_HINTS_ALL_FREE="false", CARE_REQUEST_INVARIANT_RECOVERY="false", CARE_QP_ITER_FALLBACK="false")
+                CARE_ROUTE_HINTS_ALL_FREE=str(row.get('all_free_hints',False)).lower(),
+                CARE_REQUEST_INVARIANT_RECOVERY=str(row.get('request_recovery',False)).lower(), CARE_QP_ITER_FALLBACK="false")
         if mode == "round12_1227_postarm":
             from round12_runtime import install_diagnostic_prior
 
@@ -442,6 +447,15 @@ def install_science(workspace, runtime, tree, row, native):
                 put(runtime, rel, line, 0o755)
                 changes.append(rel)
             paths[str(source.relative_to(runtime))] = digest(source)
+    if row.get('cross_current_map'):
+        trace_file=Path('src/care_visibility_cdf/scripts/observation_research_trace.py')
+        text=(runtime/trace_file).read_text()
+        broken='deadline_monotonic_s=deadline, measured_monotonic_s=now'
+        prefix,marker,context=text.partition('def completion_context(')
+        if not marker or context.count(broken)!=2:raise ValueError('Unrecognized frozen completion-clock adapter')
+        updated=prefix+marker+context.replace(broken,'**clocks')
+        put(runtime,trace_file,updated.encode(),(runtime/trace_file).stat().st_mode)
+        changes.append(trace_file)
     stock = workspace / UNKNOWN / "baseline/fixed/runtime"
     if phase and mode == "common_291":
         # The original launch always overwrote the source path with its much
@@ -468,6 +482,12 @@ def install_science(workspace, runtime, tree, row, native):
         row["stage"],
         legacy_maps=old,
     )
+    if row.get('cross_current_map'):
+        # The registered evidence gate deliberately forwards no rays before
+        # arm. Waiting for nonempty map rays here would deadlock that gate.
+        marker='--config "${TOF_FUSION_CONFIG_FILE}" --timeout "${PERCEPTION_READY_TIMEOUT_S}"'
+        if recorder.count(marker)!=1:raise ValueError('Unrecognized frozen pre-arm perception check')
+        recorder=recorder.replace(marker,marker+' --raw-only')
     if row.get("round",11) >= 12 and row["no_return"]:
         marker = " /care_planner/confidence_map/tracking_evidence "
         if old and marker not in recorder:
@@ -489,7 +509,7 @@ def install_science(workspace, runtime, tree, row, native):
         body = keep_recording_after_directed_session((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
         changes.append(end)
-    if row.get("series") == "c5r" or row.get("round",11) >= 12:
+    if row.get("series") == "c5r" or (row.get("round",11) >= 12 and row["stage"] == "c5"):
         end = Path("scripts/wait_for_phase_d_goal.py")
         body = require_revised_processes_before_arm((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
