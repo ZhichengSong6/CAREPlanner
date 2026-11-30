@@ -12,7 +12,8 @@ from slow_motion_attribution import archive_case, read, rows
 from slow_motion_solves import trajectories
 from score_tracking_stops import joined_stop_events
 
-ACCEPT = re.compile(r",\s*([0-9.]+)\]:.*accepted committed trajectory seq=\d+ execution_stamp_ns=(\d+)")
+ACCEPTED_OWNER = r"accepted committed trajectory seq=\d+ execution_stamp_ns=(\d+)\s+duration="
+ACCEPT = re.compile(r",\s*([0-9.]+)\]:[^\r\n]*?" + ACCEPTED_OWNER)
 REFUSAL = re.compile(r"\[EXECUTION_START_REFUSED\]\s+([^\r\n]+)")
 COMMAND_EPS = 1e-6
 
@@ -67,15 +68,15 @@ def command_owners(signed, accepted, commands, lo, hi):
     return output
 
 
-def score(root, tag, out):
+def score(root, tag, out, interval_ns=None):
     case, archive, observation = archive_case(root, tag)
     r = read(case / "baseline/runs" / (tag + ".json"))
     win = r["result"]["benchmark_window"]
-    lo, hi = win["start_ros_ns"], win["end_ros_ns"]
+    lo, hi = interval_ns or (win["start_ros_ns"], win["end_ros_ns"])
     if not win["valid"] or sha(archive) != r["result"]["archive_sha256"]:
         raise ValueError("Unqualified input")
     stop_logs, native_owners, refusal_logs = [], {}, []
-    owner_re = re.compile(r"accepted committed trajectory seq=\d+ execution_stamp_ns=(\d+)")
+    owner_re = re.compile(ACCEPTED_OWNER)
     for file in (observation.parent / (tag + "_ros_logs")).glob("*/rosout.log*"):
         if file.parent.name == "latest" or not file.is_file():
             continue
@@ -137,7 +138,7 @@ def score(root, tag, out):
         groups.append(current)
     missing = sorted(stamp for stamp in signed if lo <= stamp < hi and stamp not in accepted)
     measure = dict(
-        tag=tag, archive_sha256=r["result"]["archive_sha256"], command_threshold_rad_s=COMMAND_EPS,
+        tag=tag, archive_sha256=r["result"]["archive_sha256"], interval_ros_ns=[lo,hi], command_threshold_rad_s=COMMAND_EPS,
         source=("Native Gazebo CommandStatus.header.stamp / applied_velocity from the calibrated "
                 "controller. Per-owner counts from the applied-command recorder clock are retained."
                 if native else "Active command stream at the ROS recorder timestamp."),

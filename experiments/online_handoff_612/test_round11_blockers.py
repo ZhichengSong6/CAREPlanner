@@ -58,6 +58,8 @@ class BlockerTests(unittest.TestCase):
         self.assertEqual(cells[0]["map_state"], "UNKNOWN")
         self.assertEqual(cells[0]["typed_blocker_map_stamp_ns"], 108)
         self.assertFalse(cells[0]["at_or_below_100mm"])
+        cells, _ = extract({2: (112, dict(final, map_stamp_ns="none"))}, {}, {})
+        self.assertEqual(cells[0]["map_state"], "unresolved_missing_native_map_reply")
 
 
 if __name__ == "__main__":

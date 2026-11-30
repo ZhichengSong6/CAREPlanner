@@ -109,7 +109,7 @@ def score(root, directory, entry):
         registered_scene=row["scene"],
     )
     save(out / "actual_r1.json", original_r1)
-    unknown = blockers(root, tag, out)
+    unknown = blockers(root, tag, out, interval_ns=interval)
     l1 = liveness(root, out, tag, out / "liveness")
     from round11_review_metrics import receipt_delays_and_conditions
 
@@ -121,7 +121,7 @@ def score(root, directory, entry):
     z3 = z5 = s7 = None
     guard_note = None
     if not legacy:
-        start = start_motion(root, tag, out)
+        start = start_motion(root, tag, out, interval_ns=interval)
         stop = floor_stops(root, out, tag)
         col = collect(trial, tag, out / "h1")
         hard_gates = h1_gates(

@@ -17,6 +17,12 @@ def key(p):
     return tuple(int(v) for v in cell_index(p))
 
 
+def native_stamp(value):
+    if value in (None, "", "none"):
+        return 0
+    return int(value)
+
+
 def evidence(row):
     try:
         value = json.loads(row.get("vbc_evidence", ""))
@@ -78,7 +84,7 @@ def records(z, lo, hi):
 def extract(returns, earliest, replies):
     rows, review = [], []
     for _, (when, r) in returns.items():
-        stamp = int(r.get("audited_trajectory_stamp_ns") or 0)
+        stamp = native_stamp(r.get("audited_trajectory_stamp_ns"))
         owner = dict(
             seq=r.get("seq"),
             review_receipt_ns=when,
@@ -119,10 +125,10 @@ def extract(returns, earliest, replies):
         else:
             first = bool(ev)
         points = {key(p[:3]): p for p in mapped["points"]} if mapped else {}
-        explicit = int(r.get("map_stamp_ns") or 0)
+        explicit = native_stamp(r.get("map_stamp_ns"))
         for cell, vs in sorted(by_cell.items()):
             sample = vs[0]
-            if typed == cell:
+            if typed == cell and explicit > 0:
                 state = r["blocker"].upper()
                 source = "final_typed_blocker"
             else:
@@ -179,7 +185,7 @@ def table(path, values):
             w.writerows(values)
 
 
-def score(root, tag, out):
+def score(root, tag, out, interval_ns=None):
     run = root / ".runtime_tmp" / tag
     result = load(run / "baseline/runs" / (tag + ".json"))
     source = next((run / "baseline/fixed/runtime").glob("*live_" + tag + ".zip"))
@@ -187,8 +193,9 @@ def score(root, tag, out):
         raise ValueError("Wrong final review archive")
     bounds = result["result"]["benchmark_window"]
     with ZipFile(source) as z:
-        returns, early = records(z, bounds["start_ros_ns"], bounds["end_ros_ns"])
-    seen = {int(r.get("audited_trajectory_stamp_ns") or 0) for _, r in returns.values()}
+        lo, hi = interval_ns or (bounds["start_ros_ns"], bounds["end_ros_ns"])
+        returns, early = records(z, lo, hi)
+    seen = {native_stamp(r.get("audited_trajectory_stamp_ns")) for _, r in returns.values()}
     replies = {}
     maps = Path(
         result["actual_environment"]["CARE_AUDIT_MAP_EVIDENCE"]
@@ -220,6 +227,7 @@ def score(root, tag, out):
     unavailable = sum(r["source_reason"] == "missing_bound_witness" for r in reviews)
     report = dict(
         tag=tag,
+        interval_ros_ns=[lo, hi],
         archive_sha256=digest(source),
         map_receipt_sha256=digest(maps) if maps.exists() else None,
         final_failed_reviews=len(reviews),
