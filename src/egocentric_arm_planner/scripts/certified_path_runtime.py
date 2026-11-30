@@ -52,7 +52,7 @@ def registered_timing_matches(expected, candidate):
                     and np.isfinite(b).all() and np.max(abs(a - b)) <= tolerance)
 
         def times(segment):
-            return [segment["prefix_s"], segment["brake_end_s"], *(p[0] for p in segment["points"])]
+            return [segment.get("advance_s",segment["prefix_s"]),segment["prefix_s"], segment["brake_end_s"], *(p[0] for p in segment["points"])]
 
         if (candidate["envelope_sha256"] != expected["envelope_sha256"]
             or not equal(candidate["vertices"], expected["vertices"], 1e-6)
@@ -528,6 +528,8 @@ class Executor:
         )
         traj = message(part["points"], stamp)
         desc["curve_sha256"] = trajectory_digest(traj)
+        if "advance_s" in part:
+            desc["advance_s"] = part["advance_s"]
         err = verify_segment(s["record"], desc, traj)
         s.update(
             last_raw=stamp,
@@ -605,7 +607,7 @@ class Executor:
             )
             s.update(
                 owner=owner,
-                handoff=owner + round(part["prefix_s"] * 1e9),
+                handoff=owner + round(part.get("advance_s",part["prefix_s"]) * 1e9),
                 hold_after=owner + round(part["brake_end_s"] * 1e9),
                 step=s["step"] + 1,
                 prepared_ns=0,

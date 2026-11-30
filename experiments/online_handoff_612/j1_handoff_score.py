@@ -87,13 +87,15 @@ def ledger(n, token, path, parts, events, owners, tracker):
             continue
         duration = round(old_sub[0]["prefix_s"] * 1.0e9)
         at = old_id + duration
-        if int(new_sub[0]["handoff_ns"]) != at or int(prepared[0]["handoff_ns"]) != at:
+        cutover = old_id + round(old_sub[0].get("advance_s",old_sub[0]["prefix_s"])*1e9)
+        if cutover>at or int(new_sub[0]["handoff_ns"]) != cutover or int(prepared[0]["handoff_ns"]) != cutover:
             row["reason"] = "different_certified_handoff_instant"
             continue
         row.update(
             signed_ns=new["signed_ns"],
             contract_brake_ns=at,
-            successor_prepared_before_contract_brake=bool(new["signed_ns"] < at),
+            planned_cutover_ns=cutover,
+            successor_prepared_before_contract_brake=bool(new["signed_ns"] < cutover <= at),
         )
         o, p = execution.get(old_id), execution.get(new_id)
         if o is None or p is None:
@@ -129,7 +131,7 @@ def ledger(n, token, path, parts, events, owners, tracker):
         row["confirmed_prebrake"] = bool(
             old.get("applied")
             and new.get("applied")
-            and new["signed_ns"] < at
+            and row["successor_prepared_before_contract_brake"]
             and new_start < actual_brake
         )
         row["reason"] = (

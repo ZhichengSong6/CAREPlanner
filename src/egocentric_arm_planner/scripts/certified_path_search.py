@@ -284,7 +284,9 @@ class PathSearch:
                     if os.getenv("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true":
                         from certified_handoff_groups import grouped_parts, matches_registered_motion
                         measured = float(os.environ["CARE_CERTIFIED_HANDOFF_P99_SIM_S"])
-                        pieces = grouped_parts(parts, record["vertices"], 1.5 * measured, max_knots, budget=budget)
+                        overlap = float(os.environ["CARE_CERTIFIED_HANDOFF_OVERLAP_SIM_S"])
+                        pieces = grouped_parts(parts, record["vertices"], 1.5 * measured, max_knots,
+                                               budget=budget,overlap_s=overlap)
                         if not matches_registered_motion(dict(record, segments=parts), dict(record, segments=pieces)):
                             raise ValueError("certified_motion_profile_changed")
                         parts = pieces
@@ -302,7 +304,7 @@ class PathSearch:
                     ).encode()
                 ).hexdigest()
                 info.update(
-                    prefix_duration_s=sum(p["prefix_s"] for p in parts),
+                    prefix_duration_s=sum(p.get("advance_s",p["prefix_s"]) for p in parts),
                     segments=len(parts),
                 )
             budget()
