@@ -1,0 +1,116 @@
+import sys
+import unittest
+from pathlib import Path
+
+S = Path(__file__).resolve().parents[2] / "src/egocentric_arm_planner/scripts"
+sys.path.insert(0, str(S))
+from request_invariant import RequestDeadline, Successors, qualify, actuator_ready
+
+
+from c2_score_window import score_records
+
+
+class InvariantTest(unittest.TestCase):
+    def test_one_fault_on_exact_sim_deadline_and_earlier_request(self):
+        g = RequestDeadline()
+        self.assertEqual(g.sample(1, 1, True, False), "requested_before_deadline")
+        self.assertIsNone(g.sample(100_000_000, 1, True, False))
+        self.assertEqual(
+            g.sample(100_000_001, 1, True, False), "violated_and_requested"
+        )
+        self.assertIsNone(g.sample(190_000_001, 1, True, False))
+        self.assertIsNone(g.sample(200_000_001, 1, True, True))
+        self.assertEqual(
+            g.sample(201_000_001, 1, True, False), "requested_before_deadline"
+        )
+        self.assertEqual(g.violations, 1)
+
+    def test_unauthenticated_activity_can_request_but_cannot_pass(self):
+        g = RequestDeadline()
+        self.assertEqual(g.sample(7, 1, True, None), "unconfirmed_processing_requested")
+        self.assertEqual(
+            g.sample(100_000_007, 1, True, None), "unconfirmed_deadline_and_requested"
+        )
+        self.assertEqual(g.unconfirmed_deadlines, 1)
+        self.assertEqual(g.violations, 0)
+        self.assertIsNone(g.sample(0, 1, False, None))
+        self.assertEqual(g.clock_epoch, 1)
+
+    def test_live_signed_motion_requires_wire_and_its_own_accepted_audit(self):
+        b = Successors()
+        active = dict(
+            execution_stamp_ns="10",
+            phase_s=".24",
+            execution_state="EXECUTING",
+            source="active_trajectory",
+        )
+        b.tracker(active)
+        self.assertIsNone(b.after_brake(1_000_000_000, active))
+
+        def outcome(n, p):
+            return dict(
+                execution_stamp_ns=str(n),
+                committed="1",
+                result="safe",
+                task_execution_prefix_s=str(p),
+            )
+
+        b.verdict(760_000_000, outcome(10, 0.25))
+        b.trajectory(10, 760_000_000, 0.25)
+        self.assertFalse(b.after_brake(1_000_000_000, active))
+        b.trajectory(20, 1_000_000_000, 0.5)
+        b.verdict(1_000_000_000, outcome(22, 0.5))
+        self.assertFalse(b.after_brake(1_000_000_000, active))
+        b.verdict(1_000_000_000, outcome(20, 0.005))
+        self.assertFalse(b.after_brake(1_000_000_000, active))
+        b.verdict(1_000_000_000, outcome(20, 0.05))
+        self.assertTrue(b.after_brake(1_000_000_000, active))
+        b.tracker(dict(execution_stamp_ns="20", execution_aborted="1"))
+        self.assertFalse(b.after_brake(1_000_000_000, active))
+
+    def test_armed_window_counter_gaps_are_never_zero_opportunities(self):
+        t = 1_000_000_000
+        c = {"q2_ready_without_request_s": 0.3, "q1_pass": True}
+
+        def rec(i, event="gate", v=0):
+            return dict(
+                ros_ns=str(t + i * 10_000_000),
+                seq=str(i + 1),
+                eligible="True",
+                processing="True",
+                event=event,
+                violations=str(v),
+                unconfirmed_deadlines="0",
+            )
+
+        self.assertIsNone(score_records([], t, t + 200_000_000, c)["q2_pass"])
+        self.assertTrue(
+            score_records([rec(i) for i in range(22)], t, t + 200_000_000, c)["q2_pass"]
+        )
+        self.assertIsNone(
+            score_records([rec(0), rec(20)], t, t + 200_000_000, c)["q2_pass"]
+        )
+        records = [
+            rec(i, "violated_and_requested" if i == 10 else "gate", int(i >= 10))
+            for i in range(22)
+        ]
+        self.assertFalse(score_records(records, t, t + 200_000_000, c)["q2_pass"])
+
+    def test_raw_audit_identity_and_real_actuator_readiness(self):
+        b = Successors()
+        old = dict(session="s", sequence="7", raw_candidate_stamp_ns="101")
+        b.admission(dict(old, admission_stage="gcdf"))
+        b.admission(dict(old, raw_candidate_stamp_ns="202", admission_stage="terminal"))
+        self.assertTrue(b.candidates)
+        b.admission(dict(old, admission_stage="cancelled"))
+        b.admission(dict(old, admission_stage="received"))
+        self.assertFalse(b.candidates)
+        self.assertIsNone(actuator_ready(1_000_000_000, 949_000_000, 1))
+        self.assertFalse(qualify(False, None, True))
+        self.assertIsNone(qualify(True, None, True))
+        self.assertFalse(qualify(True, True, True))
+        self.assertTrue(qualify(True, False, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

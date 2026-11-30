@@ -220,7 +220,7 @@ target_link_libraries(ee_interactive_marker_node
   ${catkin_LIBRARIES}
 )
 
-install(FILES scripts/known_ground.py scripts/task_deadlines.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(FILES scripts/request_invariant.py scripts/known_ground.py scripts/task_deadlines.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(FILES scripts/certified_path_runtime.py scripts/certified_path_contract.py
   scripts/certified_path_search.py scripts/certified_speed_profile.py scripts/unified_margin.py scripts/phase_envelope.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
@@ -236,6 +236,7 @@ install(FILES ../care_visibility_cdf/scripts/validate_visibility_oracle.py
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/certified_geometry/src/care_visibility_cdf/scripts)
 
 catkin_install_python(PROGRAMS
+  scripts/request_invariant_node.py
   scripts/phase_b2_controlled_trial_node.py
   scripts/phase_c4_3_continuous_trial_node.py
   scripts/c4_3_planner_regime_handoff_node.py

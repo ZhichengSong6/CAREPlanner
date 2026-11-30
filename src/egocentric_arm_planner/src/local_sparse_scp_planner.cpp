@@ -1,4 +1,5 @@
 #include <pinocchio/fwd.hpp>
+#include "egocentric_arm_planner/request_invariant_state.hpp"
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
 #include <care_confidence_map/envelope_speed_cap.hpp>
@@ -2210,6 +2211,7 @@ void LocalSparseSCPPlanner::gcdfExecutionHoldCallback(const std_msgs::BoolConstP
 void LocalSparseSCPPlanner::executionSummaryCallback(
     const std_msgs::StringConstPtr& msg) {
   if (!msg) return;
+  egocentric_arm_planner::RequestInvariantState request_latches(nh_);
   std::map<std::string, std::string> tracker_fields;
   std::istringstream tracker_input(msg->data);
   std::string tracker_word;
@@ -2262,6 +2264,7 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
   unsigned long long normal_completion_replan_count_snapshot = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    request_latches.sample(plan_running_, plan_requested_, plan_sequence_, mode_epoch_);
 
     if(unified_monitor_enabled_ && has_execution_stamp && complete &&
         tracker_fields["source"]=="trajectory_complete_hold" && tracker_fields["execution_aborted"]=="0")
