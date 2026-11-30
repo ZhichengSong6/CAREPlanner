@@ -46,6 +46,10 @@ def chunk(root, seed, count, focused=False, shared=False):
 
     arch = []
     if shared:
+        for f in sorted(p.glob("pixel_gap_*/*/result.json")):
+            parents[str(f.relative_to(p))] = sha(f)
+            for row in read(f)["proposals"]:
+                add(row["q"], "native_pixel_constrained_" + f.parent.name)
         for f in sorted(p.glob("shared*/result.json")):
             doc = read(f)
             parents[str(f.relative_to(p))] = sha(f)
@@ -294,7 +298,7 @@ def solve(root):
         set.intersection(*(set(r["required_unknown"]) for r in distinct.values()))
     )
     weights = np.max(abs(np.asarray(qs) - q0), axis=1)
-    tracked = common + [20623, 18801, 17974, 18802, 17001, 15311]
+    tracked = common + [20623, 18801, 17974, 18802, 17001, 15311, 17875, 16127]
     res = {}
     for name, start in [
         ("physical_q0_map", frozen),

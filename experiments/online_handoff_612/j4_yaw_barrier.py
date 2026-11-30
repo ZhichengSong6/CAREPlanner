@@ -10,7 +10,7 @@ from j2_time_diagnosis import closest_cell
 from oracle_exploration import STUDY, read
 
 
-def run(root, grid_file=None):
+def run(root, grid_file=None, positive=False):
     d = root / STUDY / "612_round10"
     p = d / "j4/baseline"
     s = Scene(root, "baseline")
@@ -39,7 +39,7 @@ def run(root, grid_file=None):
     mid = 0.5 * (edges[:-1] + edges[1:])
     half = 0.5 * np.diff(edges)
     rows = []
-    for yaw in np.r_[
+    for yaw in (-1 if positive else 1) * np.r_[
         -0.12,
         -0.18,
         -0.24,
@@ -134,7 +134,13 @@ def run(root, grid_file=None):
         barriers_between_all_retained_writers_and_start=len(qualified),
         scope="A continuous joint-limited path to each of the retained negative-yaw poses must cross every stated intermediate yaw. With later maps the result applies only if all witness cells retain their nonfree states. Unexamined optical construction families can have other yaw values.",
     )
-    save_json(p / ("yaw_barrier_" + mark + ".json"), out)
+    if positive:
+        out["scope"] = (
+            "Positive-yaw discontinuity tests for additional prerequisite cameras. Each proved section blocks link2 for all legal joint2 values and all distal joints on this named map."
+        )
+    save_json(
+        p / (("yaw_positive_" if positive else "yaw_barrier_") + mark + ".json"), out
+    )
     print(
         mark, [(x["q1_barrier_rad"], x.get("n_unresolved")) for x in rows], flush=True
     )
@@ -144,5 +150,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--grid", type=Path)
+    p.add_argument("--positive", action="store_true")
     a = p.parse_args()
-    run(a.workspace, a.grid)
+    run(a.workspace, a.grid, a.positive)

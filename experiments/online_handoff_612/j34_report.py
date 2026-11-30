@@ -83,7 +83,7 @@ def report(root):
         "",
         f"初始地图上 wrist_link3 的静止半径为 {j['original_goal_rigid_blocker']['radius_m'] * 1000:.6f} mm；在完整目标容差内，到 20623 格心的距离至多 {rb['sdf_upper_m'] * 1000:.6f} mm。因而该格需在最终到达前从 UNKNOWN 取得可用证据。初始图中每个保留的观测构型仍缺证，最少 {g['write20623']['unknown_count']} 格。一个视点的关节角为 [{q}] rad。逐条像素、物理反射物和截断端点保存在结果文件。",
         "",
-        "空场仅有地面这一外部物体。头 0–5 的最大安装高度达不到既定测深距离和近裁剪所需高度。头 6/7 考虑全部 1260 个原生像素及连续腕角，分别由入射方向及臂长排除 84.72% / 81.46% 的腕角面积，其余 15.28% / 18.54% 的区域均有腕1与腕3材料交叠。两头未决角盒均为零。外部地面回波和自身回波截断后的自由区间在源文件中保留不同类别。",
+        "对 0.750 m 高的 20623，空场仅有地面这一外部物体。头 0–5 的最大安装高度达不到既定测深距离和近裁剪所需高度。头 6/7 考虑全部 1260 个原生像素及连续腕角，分别由入射方向及臂长排除 84.72% / 81.46% 的腕角面积，其余 15.28% / 18.54% 的区域均有腕1与腕3材料交叠。两头未决角盒均为零。外部地面回波和自身回波截断后的自由区间在源文件中保留不同类别。",
         "",
         "| 起始于同一实测 q0 的有限搜索 | 保留动作数 | 末次融合 ROS 秒 | 从原图新获 FREE / OCC | 可写 20623 的视点最少仍缺格 | 原目标姿态最少仍缺格 | 实测曝光时钟覆盖全程 |",
         "|---|---:|---:|---:|---:|---:|---|",
@@ -109,7 +109,7 @@ def report(root):
 
     lines += [
         "",
-        "表中动作的 q、参考结点、完整回退轨迹、速度、各头源时间戳、原包 SHA 和逐包新增格均在相应种子的结果文件。空场原包 c617g2empty1retry1 有 41.085 ROS 秒连续时钟，超过它的轨迹是同一时钟序列的周期外推。所有地图写入都是对实物几何及传感器时序的离线预测。",
+        "表中动作的 q、参考结点、完整回退轨迹、速度、各头源时间戳、原包 SHA 和逐包新增格均在相应种子的结果文件。空场原包 c617g2empty1retry1 的基准窗口有 41.085 ROS 秒。表中超过该时段的融合使用同一时钟的显式周期外推，另外核验的同一 BAG 收尾帧单列。所有地图写入都是对实物几何及传感器时序的离线预测。",
         "",
         f"专项预观测各抽取 72,000 个姿态，两图上分别有 {d2['support'][0]['static_available']:,}、{d2['support'][1]['static_available']:,} 个通过原生静态合同，{d2['support'][0]['eligible_optical']}、{d2['support'][1]['eligible_optical']} 个能观测至少一项候选依赖。目标中最高优先级的参考视点共同需要 17 格。对 146 个原图可待构型检查了 1,900 条直接或分关节路线及五次时间加权路网。额外 42 次通道搜索和 30 次边走边按原生时钟更新证据的试验也保留了中途可认证的部分路线。",
     ]
@@ -119,10 +119,23 @@ def report(root):
     fixed = deps["closures"]["physical_q0_map"]
     union = deps["closures"]["relaxed_union_of_verified_transits"]
     sched = deps["best_both_schedule"]
+    reached = sorted(
+        set(deps["shared_prerequisites"]) - set(fixed["shared_still_unproducible"])
+    )
+    achieved = "、".join(str(v) for v in reached)
     lines += [
         "",
-        f"对 {deps['total_distinct_held_poses']:,} 个不同的真实几何姿态求观测依赖的闭包。每个已验证姿态都可瞬间移动到，只要它的静止半径要求已知，还允许忽略未来的阻挡和衰减。原地图的 {fixed['start_FREE']:,} 格 FREE 最多扩至 {fixed['end_FREE']:,} 格。再预先合并分别在原始时钟上成功走过的路径，把 {union['start_FREE']:,} 格增至 {union['end_FREE']:,} 格。两种乐观计算都只能供出 17 个公共所需格中的 14408 和 14409，最容易认证的 20623 视点仍缺 {fixed['fewest_remaining_at_any_retained_20623_writer']} 格。其余 15 格均有找到物理光路，但在这组构型内不能为用于拍摄它们的位置补齐前置证据。15282 的一个物理视点只差 18801。逐格列出了所有来源数和最少仍缺的格。",
+        f"对 {deps['total_distinct_held_poses']:,} 个不同的真实几何姿态求观测依赖的闭包。每个已验证姿态都可瞬间移动到，只要它的静止半径要求已知，还允许忽略未来的阻挡和衰减。原地图的 {fixed['start_FREE']:,} 格 FREE 最多扩至 {fixed['end_FREE']:,} 格。再预先合并分别在原始时钟上成功走过的路径，把 {union['start_FREE']:,} 格增至 {union['end_FREE']:,} 格。原图乐观闭包能够供出 17 个公共所需格中的 {len(reached)} 个（{achieved}），最容易认证的 20623 视点仍缺 {fixed['fewest_remaining_at_any_retained_20623_writer']} 格。其余 {len(fixed['shared_still_unproducible'])} 格均有物理光路，在这组构型内用于拍摄它们的位置仍缺前置证据。首轮 44,376 个姿态只支持 14408、14409。把真实像素落格位置和完整机体格心净距同时放入优化后，额外找到 14407、15282 和 15283 的静态观测构型。逐格列出了所有来源数和最少仍缺的格。",
     ]
+    possible = deps.get("geometrically_restricted_observers")
+    if possible:
+        phy = possible["variants"]["physical_q0_map"]
+        bi = phy["bounding_yaw_interval_rad"]
+        rem = "、".join(map(str, phy["potential_shared"])) or "无"
+        lines += [
+            "",
+            f"再加入从原始 q0 出发的必要条件。已在最乐观上界地图上对两个基座转角 {bi[0]:.3f} 和 {bi[1]:.3f} rad 做连续几何证明，所有关节2角度都会在这些截面触发 link2 净距门。保留整个开区间内的 {phy['physical_poses_within_yaw_interval']:,} 个姿态，再次求依赖闭包，即使区间内可以瞬移，也只有 {len(phy['potential_shared'])} 个公用格可提供（{rem}）。以所有原始时序完整的已探索片段的 FREE 并集为起点得到的结果也在明细中。",
+        ]
     if sched:
         times = sched["first_fused_by_cell"]
         lines += [
@@ -151,11 +164,25 @@ def report(root):
         "",
         f"另外对根关节固定角作连续几何检验。保留的 {deps['originally_optically_admissible_20623']} 个 20623 视点第一关节均在 [{cut['poses_rad'][0]:.3f}, {cut['poses_rad'][1]:.3f}] rad，起点为 0。到达它们必经的 {cut['full_sections']} 个不同截面上，每一个允许的第二关节角都会违反 link2 的静止格心合同。第一关节和第二关节以外的自由度不影响 link2。原图和两张乐观图的各角度闭区间界均已留档，这项证明适用于这些已知地图和这一视点族。",
     ]
+    if deps.get("partial_native_prechecks"):
+        lines += [
+            "",
+            "| 观测轨迹 | 原图全占据 learned GCDF 最小分 | 所有后来占据格并集的最小分 | 交接时地图的原生腕部及体积门 |",
+            "|---|---:|---:|---:|",
+        ]
+        for row in deps["partial_native_prechecks"]:
+            lines.append(
+                f"| [{row['folder']}]({row['receipt']}) | {row['original_map_minimum_learned']:.6f} | {row['final_union_minimum_learned']:.6f} | {row['passed_occupied_wrist_and_volume']} / {row['segments']} |"
+            )
+        lines += [
+            "",
+            "learned GCDF 构型空间放行阈值为 0.010。为审核这些部分轨迹，逐段用预测位置和速度作为该段起始状态，并重建此前已融合的地图。实际任务签发和控制器到达仍需要在线记录。",
+        ]
     lines += [
         "",
         "上述有限搜索未获得从 q0 到已认证原任务终点的完整顺序，本轮离线搜索获得完整到达见证的次数为 0，未执行新的在线任务窗。外部地面来源可以排除；尚未排除其他能利用截断自由区间的姿态、不同观测顺序和绕行路径。障碍场景原目标已有固定占据导致的全域否定，J4 的障碍条件未触发。",
         "",
-        "[逐试验明细](result.json) · [17 格逐项依赖与来源](prerequisite_closure.csv) · [两格各自首次曝光、像素和原始时钟](shared_observation_receipts.json) · [同一 BAG 实际收尾时序](baseline/extended_recording/result.json) · [固定角截面及逐格证据](baseline/yaw_barrier_initial.json) · [搜索与剩余证据表](effort.csv) · [实测控制与腕部几何上界](baseline/external_wrist_proof/results.md) · [各动作来源及写格](baseline/active_6202497/result.json) · [S6](s6.json)",
+        "[逐试验明细](result.json) · [17 格逐项依赖与来源](prerequisite_closure.csv) · [起点可达转角域和第二次闭包](baseline/closure/yaw_reachable.json) · [两格各自首次曝光、像素和原始时钟](shared_observation_receipts.json) · [同一 BAG 实际收尾时序](baseline/extended_recording/result.json) · [固定角截面及逐格证据](baseline/yaw_barrier_initial.json) · [搜索与剩余证据表](effort.csv) · [实测控制与腕部几何上界](baseline/external_wrist_proof/results.md) · [各动作来源及写格](baseline/active_6202497/result.json) · [S6](s6.json)",
     ]
     (d / "j4/report.md").write_text("\n".join(lines) + "\n")
 

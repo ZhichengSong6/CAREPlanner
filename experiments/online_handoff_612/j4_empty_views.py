@@ -53,7 +53,7 @@ def library():
     return func, fingerprint
 
 
-def cell_yaws(lo, hi, r):
+def cell_yaws(lo, hi, r, preferred_angle=None):
     """Admissible base yaw for a point of radial distance r, in any horizontal quadrant."""
     if r <= 1e-12:
         return 0.0
@@ -67,9 +67,20 @@ def cell_yaws(lo, hi, r):
             a = np.arcsin(np.clip(y / r, -1, 1))
             boundary.extend([a, (np.pi - a + np.pi) % (2 * np.pi) - np.pi])
     angles = np.unique(np.array(boundary))
-    probe = np.r_[angles, (angles[1:] + angles[:-1]) * 0.5]
+    centres = (angles[1:] + angles[:-1]) * 0.5
+    probe = np.r_[angles, centres]
+    if preferred_angle is not None:
+        # Project the zero-base-rotation solution into every admissible angular interval.
+        # Slight inward offsets preserve an actual native sample after float camera transforms.
+        u = np.clip(preferred_angle, angles[:-1], angles[1:])
+        inward = np.minimum((angles[1:] - angles[:-1]) * 0.4, 0.001 / max(r, 1e-9))
+        probe = np.r_[probe, u, angles[:-1] + inward, angles[1:] - inward]
     xy = np.c_[r * np.cos(probe), r * np.sin(probe)]
     diff = np.minimum(xy - lo[:2], hi[:2] - xy).min(axis=1)
+    if preferred_angle is not None and np.any(diff > 3.0e-5):
+        costs = abs((probe - preferred_angle + np.pi) % (2 * np.pi) - np.pi)
+        costs[diff <= 3.0e-5] = np.inf
+        return float(probe[np.argmin(costs)])
     return float(probe[np.argmax(diff)])
 
 
@@ -81,6 +92,7 @@ def run(
     include_archive=True,
     starting_witness=None,
     target=20623,
+    prefer_start_yaw=False,
 ):
     scene = Scene(root, "baseline")
     op = scene.optics
@@ -196,9 +208,13 @@ def run(
                     near.append((spare - 0.0001 * np.linalg.norm(base), base.copy()))
                     continue
                 q = base.copy()
-                q[0] = (yaw(rho, lo, hi) - np.arctan2(y, x) + np.pi) % (
-                    2 * np.pi
-                ) - np.pi
+                point_angle = np.arctan2(y, x)
+                desired = (
+                    cell_yaws(lo, hi, rho, point_angle + q0[0])
+                    if prefer_start_yaw
+                    else yaw(rho, lo, hi)
+                )
+                q[0] = (desired - point_angle + np.pi) % (2 * np.pi) - np.pi
                 if np.any(q < low) or np.any(q > high):
                     continue
                 stats[
@@ -295,6 +311,7 @@ def run(
                 else None,
                 source_world_sha256=scene.meta["world_sha256"],
                 oracle_geometry_sha256=fingerprint,
+                prefer_start_yaw=prefer_start_yaw,
                 frozen_map_sha256=sha(d / "j3/baseline/B3/map.npz"),
                 actual_source_clock_sha256=sha(scene.clock_path),
                 generations=generational,
@@ -316,6 +333,7 @@ if __name__ == "__main__":
     p.add_argument("--no-archive", action="store_true")
     p.add_argument("--starting-witness", type=Path)
     p.add_argument("--target", type=int, default=20623)
+    p.add_argument("--prefer-start-yaw", action="store_true")
     a = p.parse_args()
     run(
         a.workspace,
@@ -325,4 +343,5 @@ if __name__ == "__main__":
         not a.no_archive,
         a.starting_witness,
         a.target,
+        a.prefer_start_yaw,
     )

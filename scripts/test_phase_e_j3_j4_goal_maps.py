@@ -23,6 +23,7 @@ from j4_causal_exploration import advance_native, rank_state
 from j4_empty_views import cell_yaws
 from j4_support_closure import fixed_point
 from j4_prerequisite_evidence import shared_receipts
+from j4_pixel_search import local_lattice_sample
 from oracle_exploration import STUDY
 
 
@@ -112,6 +113,18 @@ class ObjectiveTests(unittest.TestCase):
             end = rho * np.array([np.cos(a), np.sin(a)])
             self.assertTrue(np.all((end >= lo[:2]) & (end <= hi[:2])))
 
+    def test_favouring_start_yaw_preserves_native_sample_inside_closed_cell(self):
+        r = 0.16
+        lb = np.array([-0.175, -0.075, 0.5])
+        ub = np.array([-0.125, -0.025, 0.55])
+        inside = -2.84
+        answer = cell_yaws(lb, ub, r, inside)
+        self.assertAlmostEqual(answer, inside)
+        nearest = cell_yaws(lb, ub, r, 0.7)
+        actual = r * np.array([np.cos(nearest), np.sin(nearest)])
+        self.assertTrue(np.all(actual > lb[:2]))
+        self.assertTrue(np.all(actual < ub[:2]))
+
     def test_optimistic_free_closure_keeps_unsupported_cycle_separate(self):
         free = np.array([True, False, False, False, False])
         dep = [np.array([0]), np.array([1]), np.array([3]), np.array([4])]
@@ -197,6 +210,45 @@ class ArchivedOpticsTests(unittest.TestCase):
             set(matched["earliest_both_on_one_schedule"]["first_fused_by_cell"]),
             {14408, 14409},
         )
+
+    def test_known_physical_pixel_matches_free_sample_in_its_camera_frame(self):
+        q = np.array([0.012, 0.041, 2.555, 0.262, 0.092, -0.635, -0.389])
+        bodies, heads = self.s.optics.frames(q[None])
+        observed = writing_rows(self.s, bodies[0], heads[0, 5], 14408)
+        self.assertTrue(observed)
+        for e in observed:
+            if not e["free"]:
+                continue
+            h = heads[0, 5]
+            x = local_lattice_sample(
+                self.s.optics.pixels[e["pixel_index"]],
+                self.s.optics.near,
+                e["adapted_start_m"],
+                e["first_target_sample_m"],
+            )
+            np.testing.assert_allclose(
+                h[:3, :3] @ x + h[:3, 3], e["first_target_sample_m"], atol=2.0e-7
+            )
+        with self.assertRaises(ValueError):
+            local_lattice_sample([0, 0], 0.15, [0.0, 0.0, 0.0], [0.0, 0.0, 0.017])
+
+    def test_continuous_yaw_restriction_cannot_add_any_producer(self):
+        proof = self.output / "closure/yaw_reachable.json"
+        if not proof.is_file():
+            self.skipTest("Optional 46k-pose closure not present")
+        docs = json.loads(proof.read_text())
+        for row in docs["variants"].values():
+            low, high = row["bounding_yaw_interval_rad"]
+            self.assertLess(low, 0)
+            self.assertGreater(high, 0)
+            for cell, original in row["unrestricted_eligible_provider_counts"].items():
+                restricted = row["counts"][cell]
+                self.assertLessEqual(
+                    restricted["pose_count_with_satisfied_prerequisites"], original
+                )
+                self.assertTrue(
+                    all(low < r["q"][0] < high for r in restricted["examples"])
+                )
 
     def test_free_cell_before_actual_self_return(self):
         q = np.array(

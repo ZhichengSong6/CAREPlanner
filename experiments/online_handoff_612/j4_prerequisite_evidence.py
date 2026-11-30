@@ -17,6 +17,7 @@ def shared_receipts(scene, folder):
     for fn in sorted(
         list(folder.glob("shared_*/result.json"))
         + list(folder.glob("shared_updates/*/result.json"))
+        + list(folder.glob("pixel_gap_*/*/result.json"))
     ):
         raw = read(fn)
         b = raw.get("best") or {}
@@ -228,8 +229,59 @@ def materialize(study, scene):
             all_authenticated_fused_packets=er["extended_packets"],
             best_by_cell=earliest,
         )
+    yaw_file = parent / "closure/yaw_reachable.json"
+    yaw_reach = None
+    if yaw_file.exists():
+        dy = read(yaw_file)
+        if dy["unrestricted_result_sha256"] != sha(parent / "closure/result.json"):
+            raise ValueError(
+                "Recompute the continuous-yaw reachability restriction on the new closure"
+            )
+        yaw_reach = dict(
+            file=str(yaw_file.relative_to(study / "j4")),
+            sha256=sha(yaw_file),
+            variants={
+                k: {
+                    t: r[t]
+                    for t in (
+                        "bounding_yaw_interval_rad",
+                        "physical_poses_within_yaw_interval",
+                        "applicable_after_filter",
+                        "possible_free_cells",
+                        "unproducible_shared",
+                        "potential_shared",
+                    )
+                }
+                for k, r in dy["variants"].items()
+            },
+        )
+    partial = []
+    for f in sorted((parent / "partial_prechecks").glob("*.json")):
+        rec = read(f)
+        if rec["source_trajectory_sha256"] != sha(
+            parent / rec["folder"] / "curve.json.gz"
+        ):
+            raise ValueError("Partial trajectory changed after occupied precheck")
+        partial.append(
+            dict(
+                folder=rec["folder"],
+                receipt=str(f.relative_to(study / "j4")),
+                sha256=sha(f),
+                segments=rec["segments"],
+                passed_occupied_wrist_and_volume=rec["passed_swept_wrist_and_volume"],
+                original_map_minimum_learned=rec["initial_all_occupied_learned"][
+                    "learned_score"
+                ],
+                final_union_minimum_learned=rec[
+                    "all_later_occupied_joint_upper_exposure"
+                ]["learned_score"],
+                threshold=rec["all_occupied_learned_threshold"],
+            )
+        )
     return dict(
         same_bag_recording=extended,
+        partial_native_prechecks=partial,
+        geometrically_restricted_observers=yaw_reach,
         total_distinct_held_poses=digital["total_unique_eligible_poses"],
         shared_prerequisites=ids,
         originally_optically_admissible_20623=digital["initial_physical_writers"],
