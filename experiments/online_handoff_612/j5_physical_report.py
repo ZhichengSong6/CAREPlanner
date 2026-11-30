@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter,defaultdict
 from pathlib import Path
+import csv
 
 import numpy as np
 from brake_start_trials import EDGES,read
@@ -17,6 +18,24 @@ def distribution(values):
     values=np.asarray(values)
     return dict(n=len(values),min=float(values.min()),p50=float(np.median(values)),
                 p90=float(np.quantile(values,.9)),max=float(values.max()))
+
+
+def confirmed_source_witnesses(directory_path,model):
+    witnesses=[]
+    for f in sorted(directory_path.glob("*.json")):
+        r=read(f)
+        for w in r["overruns"]:
+            link,b=w["link"],w["bin"]
+            witnesses.append(dict(index=r["index"],kind=r["kind"],link=link,source_role=w["anchor"],
+               speed_role=w["speed_role"],bin=b,source_stamp_ns=w["source_ns"],trigger_ns=w["trigger_ns"],
+               measured_source_age_ms=(w["trigger_ns"]-w["source_ns"])*1e-6,
+               measured_source_speed_mps=w["actual_source_mps"],measured_trigger_speed_mps=w["actual_at_trigger_mps"],
+               measured_trigger_bin=int(np.searchsorted(EDGES,w["actual_at_trigger_mps"])),
+               target_ns=w["target_ns"],target_side=w["target_side"],
+               available_m=w["allowance_m"],observed_lower_m=w["surface_lower_m"],proved_upper_m=w["surface_upper_m"],
+               actual_request_to_apply_s=r["hard_brake"]["trigger_to_actuator_s"],model_tau_s=model["links"][link]["tau_s"][b],
+               material_source_sha256=sha(f),raw_control_sha256=r["raw_control_sha256"]))
+    return witnesses
 
 
 def analyze(pool,model,routes):
@@ -101,6 +120,11 @@ def run(root):
                 shared_registered_motions=0,eligible_for_online_deployment=False,scoped_native_stop_receipts=callbacks,
                 active_joint_threshold_rad_s=.01,scope="Start of stop through true measured settlement in the simulated plant. Each speed bin uses the trigger's true measured joint velocity; cap tests report the full measured/signed/issued roles.",
                 groups=groups)
+    witnesses=confirmed_source_witnesses(sources["independent"][0],model)
+    result["independent_same_material_witnesses"]=witnesses
+    if witnesses:
+        with (d/"independent/failure_witnesses.csv").open("w",newline="") as stream:
+            writer=csv.DictWriter(stream,fieldnames=list(witnesses[0]));writer.writeheader();writer.writerows(witnesses)
     save_json(d/"physical_summary.json",result)
     print({k:v["counts"] for k,v in groups.items()},flush=True)
 
