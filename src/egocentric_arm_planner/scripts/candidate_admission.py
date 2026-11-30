@@ -16,6 +16,40 @@ import time
 import uuid
 
 from egocentric_arm_planner.msg import CandidateTransfer
+from task_deadlines import simulation_deadlines
+
+
+SIM_LEASE = "care_candidate_sim_lease_v1"
+
+
+def lease_context(context, session, sequence, boot, issued_ns, deadline_ns):
+    """Keep the original planning context lossless inside the transfer digest."""
+    return json.dumps(dict(kind=SIM_LEASE, session=session, sequence=sequence,
+                           receiver_boot_id=boot, issued_ros_ns=issued_ns,
+                           deadline_ros_ns=deadline_ns, planned_prefix_context=context),
+                      sort_keys=True, separators=(",", ":"))
+
+
+def read_candidate_lease(msg):
+    """Read the issuer's immutable deadline. Legacy transport stays byte-compatible."""
+    context = msg.planned_prefix_context
+    if not simulation_deadlines():
+        return context, None, None
+    try:
+        fields = json.loads(context)
+        issued = fields["issued_ros_ns"]
+        deadline = fields["deadline_ros_ns"]
+        prefix = fields["planned_prefix_context"]
+        valid = (fields["kind"] == SIM_LEASE and fields["session"] == msg.session and
+                 type(fields["sequence"]) is int and fields["sequence"] == msg.sequence and
+                 fields["receiver_boot_id"] == msg.receiver_boot_id and
+                 type(issued) is int and type(deadline) is int and
+                 0 < issued < deadline < 2**63 and isinstance(prefix, str))
+    except (ValueError, TypeError, KeyError):
+        valid = False
+    if not valid:
+        raise ValueError("offer_sim_lease_invalid")
+    return prefix, issued, deadline
 
 
 def payload_sha256(raw, prefix_context=""):
@@ -125,9 +159,20 @@ class CandidateSender:
 
     def _begin(self, raw, now, prefix_context=""):
         self.sequence += 1
+        wire_context = prefix_context
+        deadline = now + self.pipeline_timeout
+        if simulation_deadlines():
+            import rospy
+            # Read the actual issuing process's /clock; raw.header.stamp is a
+            # candidate identity and can predate this offer by a queue interval.
+            issued_ns = rospy.Time.now().to_nsec()
+            deadline_ns = issued_ns + int(round(self.pipeline_timeout * 1e9))
+            now, deadline = issued_ns * 1e-9, deadline_ns * 1e-9
+            wire_context = lease_context(prefix_context, self.session, self.sequence,
+                                        self.receiver_boot_id, issued_ns, deadline_ns)
         self.active = dict(sequence=self.sequence, raw=copy.deepcopy(raw),
-                           digest=payload_sha256(raw, prefix_context), prefix_context=prefix_context, first_wall=now,
-                           deadline=now + self.pipeline_timeout,
+                           digest=payload_sha256(raw, wire_context), prefix_context=prefix_context,
+                           wire_context=wire_context, first_wall=now, deadline=deadline,
                            receipt_deadline=now + self.receipt_timeout,
                            stage="offering", received=False, audit_started=False, resent=False,
                            cancel_wall=None, cancel_resent=False,
@@ -137,9 +182,15 @@ class CandidateSender:
 
     def _message(self, action, now):
         a = self.active
+        context = a["wire_context"]
+        digest = a["digest"]
+        if action not in ("offer", "deliver", "cancel") and context != a["prefix_context"]:
+            # C++ pre-audit recovery compares the original planner's exact bytes.
+            context = a["prefix_context"]
+            digest = payload_sha256(a["raw"], context)
         return transfer_message(action, self.session, a["sequence"],
-                                self.receiver_boot_id, a["raw"], a["digest"],
-                                max(0.0, a["deadline"] - now), a["prefix_context"])
+                                self.receiver_boot_id, a["raw"], digest,
+                                max(0.0, a["deadline"] - now), context)
 
     def cancel(self, now, recover=False):
         a = self.active

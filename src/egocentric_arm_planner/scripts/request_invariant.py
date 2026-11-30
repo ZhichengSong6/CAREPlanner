@@ -96,7 +96,7 @@ class Successors:
         self.terminal = set()
         self.leases = {}
 
-    def transfer(self, now, action, session, sequence, raw_ns, remaining):
+    def transfer(self, now, action, session, sequence, raw_ns, remaining, deadline_ns=None):
         key = (str(session), str(sequence), str(raw_ns))
         if not session or sequence <= 0 or raw_ns <= 0:
             return
@@ -110,9 +110,9 @@ class Successors:
             and math.isfinite(remaining)
             and remaining > 0
         ):
-            # Receiver time plus the producer's remaining budget is the latest
-            # possible expiry. Retries of the same owner never extend that bound.
-            end = now + int(remaining * NS)
+            # Only the historical relative protocol needs this local upper bound.
+            # The sim protocol carries an immutable source deadline on every retry.
+            end = now + int(remaining * NS) if deadline_ns is None else deadline_ns
             self.leases[key] = min(self.leases.get(key, end), end)
 
     def reviewing(self, now):
@@ -120,6 +120,9 @@ class Successors:
         active = False
         for key in tuple(self.candidates):
             until = self.leases.get(key)
+            cap = self.candidates[key]
+            if until is not None and cap is not None:
+                until = min(until, cap)
             if until is None:
                 unbound = True
             elif now < until:
@@ -167,7 +170,11 @@ class Successors:
         elif (
             stage in ("offered", "received", "gcdf", "vbc") and key not in self.terminal
         ):
-            self.candidates[key] = stage
+            cap = self.candidates.get(key)
+            if row.get('lease_deadline_ros_ns', '').isdigit():
+                received_cap = int(row['lease_deadline_ros_ns'])
+                cap = received_cap if cap is None else min(cap, received_cap)
+            self.candidates[key] = cap
 
     def tracker(self, row):
         owner = int(row.get("execution_stamp_ns", "0"))

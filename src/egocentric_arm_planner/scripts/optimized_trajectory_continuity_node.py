@@ -52,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gcdf_rejection_feedback import rejection_points
 from occupied_clearance import occupied_violations
 from task_deadlines import simulation_deadlines, task_now
-from candidate_admission import payload_sha256, WallWorker
+from candidate_admission import payload_sha256, read_candidate_lease, WallWorker
 from initial_shell_recovery import context as shell_context, commit_check as shell_commit_check
 from recovery_motion import ramp_step, interpolate_motion, has_nodal_motion
 from handoff_schedule import terminal_hold_start, state_variation_ready, predict_held_motion, certified_segment_times
@@ -704,6 +704,9 @@ class OptimizedTrajectoryContinuityNode:
         for message in messages:self.candidate_discovery_pub.publish(message)
 
     def _admission_status_locked(self, entry, stage, tail=""):
+        if 'lease_deadline_ros_ns' in entry:
+            tail += ' lease_issued_ros_ns={} lease_deadline_ros_ns={}'.format(
+                entry['lease_issued_ros_ns'], entry['lease_deadline_ros_ns'])
         gate=getattr(self,'_candidate_discovery',None)
         if gate is not None:
             key=(entry['session'],entry['sequence'])
@@ -767,9 +770,13 @@ class OptimizedTrajectoryContinuityNode:
         if not self.admission_enabled:
             return
         clock = task_now()
+        ros_ns = rospy.Time.now().to_nsec() if simulation_deadlines() else None
         for key, entry in list(self._admission_entries.items()):
+            expired = (ros_ns >= entry['lease_deadline_ros_ns']
+                       if ros_ns is not None and 'lease_deadline_ros_ns' in entry else
+                       clock >= entry['deadline'])
             if (entry["stage"] not in ("terminal", "cancelled", "expired", "rejected") and
-                    clock >= entry["deadline"]):
+                    expired):
                 self._admission_expiry_count += 1
                 self._admission_cancel_locked(key, "expired")
 
@@ -850,6 +857,11 @@ class OptimizedTrajectoryContinuityNode:
         raw = msg.trajectory
         if not raw.points or raw.header.stamp.to_nsec() <= 0:
             return
+        try:
+            context, issued_ns, expiry_ns = read_candidate_lease(msg)
+            lease_error = None
+        except ValueError as exc:
+            context, issued_ns, expiry_ns, lease_error = None, None, None, str(exc)
         key = (msg.session, int(msg.sequence))
         with self._state_guard('_transfer_cb'):
             self._admission_expire_locked()
@@ -881,6 +893,11 @@ class OptimizedTrajectoryContinuityNode:
                         self._admission_cancel_locked(old_key)
                         del self._admission_entries[old_key]
                 self._admission_entries[key] = entry
+                cap = self.final_gcdf_timeout_s + self.verification_timeout_s
+                if issued_ns is not None:
+                    end = min(expiry_ns, issued_ns + int(round(cap * 1e9)))
+                    entry.update(lease_issued_ros_ns=issued_ns, lease_deadline_ros_ns=end,
+                                 deadline=end * 1e-9)
                 invalid_reason = None
                 if msg.action != "offer":
                     invalid_reason = "offer_action_invalid"
@@ -888,23 +905,31 @@ class OptimizedTrajectoryContinuityNode:
                     invalid_reason = "offer_budget_expired"
                 elif payload_sha256(raw, msg.planned_prefix_context) != msg.payload_sha256:
                     invalid_reason = "offer_payload_digest_mismatch"
-                elif not self._offer_prefix_valid_locked(entry, msg.planned_prefix_context):
+                elif lease_error:
+                    invalid_reason = lease_error
+                elif issued_ns is not None and rospy.Time.now().to_nsec() < issued_ns:
+                    invalid_reason = "offer_issuer_clock_in_future"
+                elif issued_ns is not None and rospy.Time.now().to_nsec() >= end:
+                    invalid_reason = "deadline_expired"
+                elif not self._offer_prefix_valid_locked(entry, context):
                     invalid_reason = entry.get('context_error', 'offer_prefix_context_invalid')
                 else:
                     invalid_reason = self._chain_offer_locked(entry, msg.action, rospy.Time.now())
                 valid_offer = invalid_reason is None
                 if msg.action == "cancel":
                     self._admission_cancel_locked(key)
+                elif invalid_reason == "deadline_expired":
+                    self._admission_expiry_count += 1
+                    self._admission_cancel_locked(key, "expired")
                 elif not valid_offer:
                     self._admission_cancel_locked(key, "rejected", invalid_reason)
                 else:
-                    entry["deadline"] = task_now() + min(
-                        msg.remaining_budget_s,
-                        self.final_gcdf_timeout_s + self.verification_timeout_s)
+                    if issued_ns is None:
+                        entry["deadline"] = task_now() + min(msg.remaining_budget_s, cap)
                     self._admission_status_locked(entry, "offered")
             elif (entry["digest"] != msg.payload_sha256 or
                   entry["raw_stamp"] != raw.header.stamp.to_nsec() or
-                  payload_sha256(raw, msg.planned_prefix_context) != entry["digest"]):
+                  payload_sha256(raw, msg.planned_prefix_context) != entry["digest"] or lease_error):
                 self._admission_cancel_locked(key, "rejected", "payload_identity_mismatch")
             elif msg.action == "cancel":
                 self._admission_cancel_locked(key)

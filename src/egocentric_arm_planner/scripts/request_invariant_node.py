@@ -11,6 +11,7 @@ from std_msgs.msg import Bool, String
 from trajectory_msgs.msg import JointTrajectory
 from care_velocity_controller.msg import CommandStatus
 from egocentric_arm_planner.msg import CandidateTransfer
+from candidate_admission import payload_sha256, read_candidate_lease
 from urdf_parser_py.urdf import URDF
 from compute_ee_workspace_bounds import (
     find_chain_joints,
@@ -207,14 +208,26 @@ class Node:
             self.signed.verdict(rospy.Time.now().to_nsec(), tokens(m.data))
 
     def transfer_cb(self, m):
+        if m.action not in ('offer', 'deliver', 'cancel'):
+            return
+        try:
+            _, issued, end = read_candidate_lease(m)
+        except ValueError:
+            return
+        if issued is not None and payload_sha256(m.trajectory, m.planned_prefix_context) != m.payload_sha256:
+            return
         with self.lock:
+            now = rospy.Time.now().to_nsec()
+            if issued is not None and issued > now:
+                return
             self.signed.transfer(
-                rospy.Time.now().to_nsec(),
+                now,
                 m.action,
                 m.session,
                 m.sequence,
                 m.trajectory.header.stamp.to_nsec(),
                 m.remaining_budget_s,
+                end,
             )
 
     def admission_cb(self, m):
