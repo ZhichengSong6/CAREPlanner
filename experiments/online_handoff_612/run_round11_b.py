@@ -212,8 +212,9 @@ def trial_score(root, directory, row, tag):
         raise ValueError("This is not the registered 60 s simulation clock")
     lo = clock["arm_clock_ns"]
     end = lo + 60000000000
-    from round11_dual_clock import ClockPairs
+    from round11_dual_clock import ClockPairs, registered_cutoff
 
+    cutoff = registered_cutoff(clock)
     try:
         centered_clock = ClockPairs.load(timing / "clock_pairs.csv").interval(lo, end)
     except ValueError as error:
@@ -232,7 +233,9 @@ def trial_score(root, directory, row, tag):
         reason.append("renderer_not_nvidia")
     if clock["elapsed_sim_s"] < 60 or clock["completion_clock_ns"] < end:
         reason.append("truncated_sim_time")
-    if clock["rtf"] < 0.9:
+    if cutoff is None:
+        reason.append("missing_exact_cutoff_bounds")
+    if clock["rtf"] < 0.9 or cutoff and cutoff["rtf_interval"][0] < .9:
         reason.append("low_rtf")
     if not physical["whole_window_source_verified"] or physical["missing_ticks"]:
         reason.append("incomplete_physics_contact_capture")
@@ -353,6 +356,7 @@ def trial_score(root, directory, row, tag):
         rtf=clock["rtf"],
         clock_samples=clock["clock_pairs"],
         registered_duration_clock_pairs=centered_clock,
+        physical_clock_cutoff=cutoff,
         archive_sha256=data["archive_sha256"],
         controller_channel=channel,
         physics_ticks=physical["observed_ticks"],

@@ -5,6 +5,23 @@ import csv
 from pathlib import Path
 
 
+def registered_cutoff(clock):
+    """Bounds at arm+60 actual simulated seconds using the contemporaneous physical clock samples."""
+    lo = int(clock["arm_clock_ns"])
+    end = lo + 60_000_000_000
+    if clock.get("clock_domain") != "sim" or round(clock["target_sim_duration_s"] * 1.e9) != end-lo:
+        raise ValueError("Different declared clock or simulation horizon")
+    if clock.get("cutoff_ros_ns") != end or not clock.get("cutoff_bracket"):
+        return None
+    left, right = clock["cutoff_bracket"]
+    origin = int(clock["arm_monotonic_ns"])
+    if not left[0] <= end <= right[0] or right[1] < left[1] or left[1] <= origin:
+        raise ValueError("Invalid native clock boundary measurements")
+    low_s, high_s = (left[1] - origin)*1.e-9, (right[1] - origin)*1.e-9
+    return dict(exact_elapsed_sim_s=60., wall_s_interval=[low_s, high_s],
+                rtf_interval=[60./high_s,60./low_s], source="arm and bracketing native /clock receipts")
+
+
 class ClockPairs:
     def __init__(self, samples):
         points = sorted((int(r["clock_ns"]), int(r["monotonic_ns"])) for r in samples)

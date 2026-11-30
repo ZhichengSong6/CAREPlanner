@@ -11,6 +11,16 @@ from run_round9_directed import paths
 
 
 class DirectedContract(unittest.TestCase):
+    def test_clock_boundary_uses_native_pairs_despite_a_rounded_float_duration(self):
+        from round11_dual_clock import registered_cutoff
+        clock = dict(arm_clock_ns=10_000_000_000, target_sim_duration_s=60.00000000000001,
+                     cutoff_ros_ns=70_000_000_000, clock_domain="sim", arm_monotonic_ns=100_000_000_000,
+                     cutoff_bracket=[[69_990_000_000, 164_990_000_000, 1],[70_001_000_000, 165_002_000_000, 2]])
+        result = registered_cutoff(clock)
+        self.assertTrue(result["rtf_interval"][0] <= 60/65 <= result["rtf_interval"][1])
+        self.assertEqual(result["exact_elapsed_sim_s"], 60)
+        self.assertIsNone(registered_cutoff(dict(clock, cutoff_bracket=[])))
+
     def test_registered_scope_and_cell(self):
         with TemporaryDirectory() as area, patch.dict(os.environ, CARE_ROUND11_DIRECTED_RESULTS="true"):
             folder = Path(area)

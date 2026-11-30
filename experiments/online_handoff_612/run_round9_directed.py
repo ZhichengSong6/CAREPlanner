@@ -399,17 +399,18 @@ def assess_window(root, stage, tag, release, forecast):
     message, schema = contacts_reader(contacts)
     sim_clock = None
     if os.getenv("CARE_ROUND11_DIRECTED_RESULTS") == "true":
+        from round11_dual_clock import registered_cutoff
         sim_clock = load(stage / "d/timing" / tag / "task_clock.json")
         since = int(sim_clock["arm_clock_ns"])
-        if sim_clock["clock_domain"] != "sim" or sim_clock["target_sim_duration_s"] != 60:
-            raise ValueError("The directed capture has a different clock or horizon")
+        cutoff = registered_cutoff(sim_clock)
         contact = score_contacts(root, contacts, tag, message, schema, interval_ns=(since, since + 60_000_000_000))
     else:
         contact = score_contacts(root, contacts, tag, message, schema)
     save(contacts / tag / "window.json", contact)
     complete = contact["whole_window_source_verified"] and contact["missing_ticks"] == 0
     reason = "complete" if complete else "incomplete_physics_contact_capture"
-    if sim_clock and (not sim_clock["renderer_matches"] or sim_clock["rtf"] < .9 or
+    if sim_clock and (not cutoff or cutoff["rtf_interval"][0] < .9 or
+                      not sim_clock["renderer_matches"] or sim_clock["rtf"] < .9 or
                       sim_clock["completion_clock_ns"] < sim_clock["arm_clock_ns"] + 60_000_000_000):
         reason = "incomplete_or_low_rtf_simulation"
     return dict(

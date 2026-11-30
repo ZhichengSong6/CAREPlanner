@@ -39,6 +39,13 @@ FLAGS = (
     "VBC_SWEPT_VOLUME_MARGIN_M",
     "EXECUTION_VBC_SWEPT_VOLUME_MARGIN_M",
     "CARE_BRAKE_START_ENVELOPE_FILE",
+    "CARE_CERTIFIED_HANDOFF_OVERLAP_SIM_S",
+    "CARE_CERTIFIED_HANDOFF_P99_SIM_S",
+    "CARE_CERTIFIED_HANDOFF_PIPELINE",
+    "CARE_CERTIFIED_HANDOFF_TRACE",
+    "CARE_J1_FINISH_CERTIFIED_PATH",
+    "CARE_J1_RECOVER_CERTIFIED_PATH",
+    "CARE_J1_REGISTERED_PROFILE_FILE",
 )
 NODES = (
     "/confidence_map_node",
@@ -90,6 +97,8 @@ def capture(directory):
     )
     if os.environ.get("CARE_REQUEST_INVARIANT") == "true":
         wanted = tuple(dict.fromkeys((*wanted, *C5_PUBLISHERS.values())))
+    if os.environ.get("CARE_CERTIFIED_HANDOFF_PIPELINE") == "true":
+        wanted += ("/trajectory_execution_manager_node", "/vbc_deadline_waypoint_rolling")
     until = time.monotonic() + 15
     # Runs in the existing supervisor's recorder group. This reader has no
     # publishers, changes no ROS parameter, and does not participate in arming.

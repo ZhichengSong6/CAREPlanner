@@ -46,6 +46,16 @@ def run(workspace, repeat):
                      tag_prefix="c621d", contact_stage=stage)
     if result["valid"]:
         scientific = trial_score(workspace, out, row, tag)
+        actual = load(out / "timing" / tag / "active_nodes.json")["nodes"]
+        tracker = actual.get("/trajectory_execution_manager_node", {})
+        if tracker.get("executable_sha256") != release["binaries"]["trajectory_execution_manager_node"]:
+            scientific.update(valid=False, reason="different_registered_tracker")
+        for key in ("/optimized_trajectory_continuity", "/vbc_deadline_waypoint_rolling"):
+            observed = actual.get(key, {})
+            if (any(observed.get("environment", {}).get(k) != v for k,v in HANDOFF.items()) or
+                    observed.get("file_sha256", {}).get("CARE_J1_REGISTERED_PROFILE_FILE") !=
+                    load(original)["forecasts"][repeat-1]["profile_sha256"]):
+                scientific.update(valid=False, reason="different_registered_handoff_controls_" + key.lstrip("/"))
         if not scientific["valid"] or scientific["archive_sha256"] != result["archive_sha256"]:
             result.update(valid=False, reason=scientific["reason"])
         result["registered_runtime"] = scientific
