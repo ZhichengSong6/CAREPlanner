@@ -47,7 +47,7 @@ def raw_score(root, out, tag):
 
 
 def score(root, directory, entry):
-    from audit_final_failure_recovery import score as liveness
+    from audit_final_failure_recovery import score as liveness, save as save_with_numpy_scalars
     from audit_round7_r1 import samples
     from collect_replan_receipts import collect
     from replay_floor_stops import score as floor_stops
@@ -185,7 +185,7 @@ def score(root, directory, entry):
         controller_scope=guard_note,
         controller_start=start,
     )
-    save(out / "metrics.json", score)
+    save_with_numpy_scalars(out / "metrics.json", score)
     return score
 
 

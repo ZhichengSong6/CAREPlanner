@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 
 from round11_known_ground import patch_gate
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS, UNKNOWN, json_file
@@ -240,6 +241,15 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
+    if row["pipeline"] == "611":
+        # P0 added this diagnostics helper before the feature-overlay range.
+        # An older, otherwise intact 611 deployment cannot import the 612
+        # reviewer when this source is left at its pre-P0 revision.
+        rel = Path("src/egocentric_arm_planner/scripts/handoff_schedule.py")
+        checkout = Path(__file__).resolve().parents[2]
+        source = subprocess.check_output(["git", "show", "b52b998:" + str(rel)], cwd=checkout)
+        put(runtime, rel, source, (tree / rel).stat().st_mode)
+        changes.append(rel)
     for rel, item in native["binaries"].items():
         path = Path(rel)
         source = Path(item["file"])
@@ -328,4 +338,13 @@ def install_science(workspace, runtime, tree, row, native):
     )
     put(runtime, RECORDER, recorder.encode(), 0o755)
     changes.append(RECORDER)
+    importer = Path(__file__).with_name("round11_preflight_import.py")
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1/devel/setup.bash" && exec /usr/bin/python3 -B "$2" "$1"',
+         "private-scientific-import", str(runtime), str(importer)],
+        check=True, capture_output=True, text=True,
+        env={**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"},
+    )
+    import json
+    save(runtime.parents[2] / "scientific_import.json", json.loads(proc.stdout.splitlines()[-1]))
     return list(dict.fromkeys(changes)), paths

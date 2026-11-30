@@ -207,7 +207,7 @@ def trial_score(root, directory, row, tag):
         )
     timing = directory / "timing" / tag
     clock = load(timing / "task_clock.json")
-    if clock["clock_domain"] != "sim" or clock["target_sim_duration_s"] != 60:
+    if clock["clock_domain"] != "sim" or round(clock["target_sim_duration_s"] * 1e9) != 60_000_000_000:
         raise ValueError("This is not the registered 60 s simulation clock")
     lo = clock["arm_clock_ns"]
     end = lo + 60000000000

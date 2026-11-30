@@ -131,7 +131,14 @@ def compile_target(workspace, folder, target):
         "-I" + str(tree / "src" / p / "include")
         for p in (PKG, CMAP, "care_collision_cdf", "care_velocity_controller")
     ]
+    compiled_headers = folder / "compile_headers"
+    if compiled_headers.is_dir():
+        includes.insert(0, "-I" + str(compiled_headers))
     includes += ["-I" + str(tree / "src/third_party/piqp/include")]
+    status_msg = workspace / "devel/.private/care_velocity_controller/include"
+    if not (status_msg / "care_velocity_controller/CommandStatus.h").is_file():
+        raise ValueError("Receiver-side controller status header is missing")
+    includes.append("-I" + str(status_msg))
     link = shlex.split(
         (recipe / "link.txt").read_text().replace(obsolete, str(runtime))
     )
@@ -170,6 +177,11 @@ def compile_target(workspace, folder, target):
                 "/usr/bin/c++",
                 *includes,
                 *flags,
+                *(
+                    ["-include", "pinocchio/fwd.hpp"]
+                    if unit == "local_sparse_scp_planner.cpp"
+                    else []
+                ),
                 "-O2",
                 "-c",
                 str(path),
@@ -199,6 +211,62 @@ def native(workspace, checkout, pipeline):
     folder = prepare(workspace, checkout, pipeline)
     dest = folder / "native"
     dest.mkdir(exist_ok=True)
+    if pipeline in ("611", "F1_F2", "G2_H1_cap"):
+        # The retained runtime overlays contain deployment files. The native
+        # target also included unchanged headers from its own build revision.
+        rev = "b52b998"
+        if pipeline != "611":
+            snapshot = load(workspace / STUDY / "612_round10/j1/i3a/deployment.json")["groups"][
+                "baseline" if pipeline == "F1_F2" else "g2"
+            ]["source"]
+            rev = load(Path(snapshot) / "round3_sources.json")["revision"]
+        recipe = load(folder / "instrumentation.json")
+        original_source = Path(recipe["source"])
+        roots = [f"src/{pkg}/include" for pkg in (PKG, CMAP)]
+        paths = subprocess.check_output(
+            ["git", "ls-tree", "-r", "--name-only", rev, "--", *roots],
+            cwd=checkout,
+            text=True,
+        ).splitlines()
+        extra = {}
+        for rel in paths:
+            if (original_source / rel).is_file():
+                continue
+            if rel in recipe["instrumented"]:
+                continue
+            raw = subprocess.check_output(
+                ["git", "show", rev + ":" + rel], cwd=checkout
+            )
+            target = folder / "tree" / rel
+            if target.exists() and target.read_bytes() != raw:
+                raise ValueError(
+                    "An existing compile dependency differs from the registered ancestor "
+                    + rel
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            extra[rel] = digest(target)
+        immutable(folder / "inherited_compile_inputs.json", extra)
+        if pipeline == "G2_H1_cap":
+            # H6 shipped an unused pre-retry header in its ROS overlay. The
+            # recorded C++ TU and final executable both use Retry / beginSlower.
+            # Only the compiler sees the matching header from the frozen H6
+            # source revision; keep the older deployment bytes available.
+            name = "egocentric_arm_planner/monitor_start_refusal.hpp"
+            rel = "src/" + PKG + "/include/" + name
+            raw = subprocess.check_output(["git", "show", rev + ":" + rel], cwd=checkout)
+            owner = Path(load(workspace / STUDY / "612_round10/j1/i3a/deployment.json")["groups"]["g2"]["native"])
+            symbols = subprocess.check_output(["nm", "-C", str(owner)], text=True)
+            if "MonitorStartRefusal::Retry::~Retry" not in symbols or "MonitorStartRefusal::beginSlower" not in symbols or b"struct Retry" not in raw:
+                raise ValueError("Original H6 executable lacks the claimed Retry implementation")
+            target = folder / "compile_headers" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            immutable(folder / "frozen_compile_header.json", dict(
+                header=rel, revision=rev, compile_sha256=digest(target), deployed_sha256=digest(folder / "tree" / rel),
+                historical_executable=str(owner), historical_executable_sha256=digest(owner),
+                required_symbols=["MonitorStartRefusal::Retry::~Retry", "MonitorStartRefusal::beginSlower"],
+            ))
     entries = {}
     for target in (PLANNER, QPW, MAP, VBC, *((TRACK,) if pipeline == "611" else ())):
         r = compile_target(workspace, folder, target)
@@ -271,9 +339,24 @@ def native(workspace, checkout, pipeline):
         binaries=entries,
         c1_source_sha256=instrumented["c1"]["instrumented_sha256"],
     )
-    immutable(
-        workspace / STUDY / "612_round11/b/build" / pipeline / "native.json", report
-    )
+    if pipeline == "G2_H1_cap":
+        report["historical_compile_header"] = load(folder / "frozen_compile_header.json")
+    listing = workspace / STUDY / "612_round11/b/build" / pipeline / "native.json"
+    if listing.exists() and load(listing) != report:
+        earlier = load(listing)
+        before = dict(earlier.pop("changed_sources"))
+        after = report["changed_sources"]
+        revised = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        lease_modules = {
+            "src/egocentric_arm_planner/scripts/candidate_admission.py",
+            "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+        }
+        if revised != lease_modules or earlier != {k:v for k,v in report.items() if k != "changed_sources"}:
+            raise ValueError("A registered native build changed; a new isolated comparison is required")
+        immutable(listing.with_name("native_before_absolute_ros_lease.json"), load(listing))
+        save(listing, report)
+    else:
+        immutable(listing, report)
     return report
 
 
