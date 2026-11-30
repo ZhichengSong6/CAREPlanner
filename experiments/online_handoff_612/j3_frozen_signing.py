@@ -99,7 +99,11 @@ def main(root, directory, output, selector, historical=False):
 
     if QueryConfidence._md5sum != "e87edd10b8970d058d4a3666f8409c0e":
         raise ValueError("ROS query service type differs from the native auditor")
-    with np.load(directory / "map.npz") as f:
+    map_file = directory / "map.npz"
+    map_file_sha = sha(map_file)
+    if map_file_sha != meta["map_npz_sha256"]:
+        raise ValueError("Map input archive differs from the registered J3 world map")
+    with np.load(map_file) as f:
         state = f["state"]
         start = f["q_start"]
         prior = (
@@ -157,7 +161,10 @@ def main(root, directory, output, selector, historical=False):
     if fname.exists():
         with gzip.open(fname, "rt") if fname.suffix == ".gz" else fname.open() as f:
             record = json.load(f)
-        if digest != record["map_sha256"]:
+        # J3 registered the complete NPZ (grid, q, mask and prior). The R9
+        # historical offer registered the materialized voxel-state byte array.
+        expected_sha = digest if historical else map_file_sha
+        if expected_sha != record["map_sha256"]:
             raise ValueError("Supplied path and scenario grid differ")
         path_sha = sha(fname)
         parts += [("moving_path", p) for p in record["segments"]]
@@ -194,7 +201,11 @@ def main(root, directory, output, selector, historical=False):
                 )
                 vbc = result["vbc"]
                 if vbc.get("unified_envelope_sha256") != gate_hash:
-                    raise ValueError("Final-node envelope differs")
+                    raise ValueError(
+                        f"Native VBC envelope identity differs for {role} {part['index']}: {vbc}"
+                    )
+                wrist_xyz = np.asarray(result["wrist_occupied_cells"]).reshape(-1, 3)
+                wrist_ijk = np.rint((wrist_xyz - replay.LO) / replay.RES).astype(int)
                 row = dict(
                     role=role,
                     index=part["index"],
@@ -205,29 +216,41 @@ def main(root, directory, output, selector, historical=False):
                     learned_min=result["hard_learned_min"],
                     occupied_geometry_min_m=result["occupied_volume_min_m"],
                     occupied_volume_rejects=result["occupied_volume_rejects"],
-                    wrist_occupied=np.asarray(result["wrist_occupied_cells"]).tolist(),
+                    wrist_occupied_xyz_m=wrist_xyz.tolist(),
+                    wrist_occupied_cell_ids=np.ravel_multi_index(
+                        wrist_ijk.T, tuple(replay.SHAPE)
+                    ).tolist(),
                     vbc=vbc,
                     stamp=result["stamp"],
                 )
                 rows.append(row)
                 f.write(json.dumps(row) + "\n")
     travel = [r for r in rows if r["role"] == "moving_path"]
+    provenance = {
+        key: value.tolist() if isinstance(value, np.ndarray) else value
+        for key, value in gates.provenance.items()
+    }
+    provenance["learned_occupied_score_threshold"] = provenance.pop(
+        "occupied_gcdf_margin_m"
+    )
     save_json(
         output / "result.json",
         dict(
             input_map=digest,
+            registered_j3_input_archive_sha256=map_file_sha,
             map_scope=profile_counterfactual,
             trajectory_file_sha256=path_sha,
+            native_selector_sha256=sha(selector),
+            envelope_sha256=gate_hash,
+            collision_urdf_sha256=sha(urdf),
+            source_map_stamp_ns=stamp,
             evidence="Offline all-known/fill-free counterfactual map; fresh hypothetical state at each handoff",
             start_hold=rows[0],
             path_segments=len(travel),
             path_pass=sum(r["pass_final"] for r in travel),
             first_failed=next((r for r in travel if not r["pass_final"]), None),
             learned_threshold=gates.learned_margin,
-            provenance={
-                key: value.tolist() if isinstance(value, np.ndarray) else value
-                for key, value in gates.provenance.items()
-            },
+            provenance=provenance,
         ),
     )
 
