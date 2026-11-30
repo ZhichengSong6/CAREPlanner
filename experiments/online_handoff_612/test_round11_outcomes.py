@@ -1,9 +1,21 @@
 import unittest
 
-from round11_outcomes import decision, ground_pairs
+from round11_outcomes import configuration_summary, decision, ground_pairs
 
 
 class GroundOutcomes(unittest.TestCase):
+    def test_configuration_table_has_independent_denominators_and_units(self):
+        common = dict(group="B5", kind="main", case="014", scene="baseline", known_ground=False)
+        test = configuration_summary([
+            dict(common, status="scored", strict=False, final_position_m=0.25, M1_prebrake=0.3),
+            dict(common, status="retained", strict=True, final_position_m=0.01),
+            dict(common, status="pending"),
+        ])[0]
+        self.assertEqual((test["registered"], test["valid"], test["strict_reaches"]), (3, 2, 1))
+        self.assertEqual((test["goal_error_cm_n"], test["goal_error_cm_median"]), (2, 13))
+        self.assertEqual((test["M1_pct_n"], test["M1_pct_median"]), (1, 30))
+        self.assertIsNone(test["M2_sim_s_median"])
+
     def counts(self, values):
         return {
             k: dict(complete=True, success=v)

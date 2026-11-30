@@ -345,6 +345,41 @@ def ground_pairs(rows):
     return results
 
 
+def configuration_summary(rows):
+    grouped = {}
+    for r in rows:
+        key = (r["group"], r["kind"], r["case"], r["scene"], r["known_ground"])
+        grouped.setdefault(key, []).append(r)
+    result = []
+    for key, registered in sorted(grouped.items()):
+        accepted = [r for r in registered if r["status"] != "pending"]
+        group, kind, case, scene, ground = key
+        summary = dict(group=group, kind=kind, case=case, scene=scene, ground=ground,
+                       registered=len(registered), valid=len(accepted),
+                       strict_reaches=sum(r["strict"] for r in accepted))
+        measures = {
+            "rtf": ("rtf", 1.),
+            "goal_error_cm": ("final_position_m", 100.),
+            "M1_pct": ("M1_prebrake", 100.),
+            "M2_sim_s": ("M2_near_static_sim_s", 1.),
+            "hold_sim_s": ("M2_hold_sim_s", 1.),
+            "slow_reference_sim_s": ("M2_slow_sim_s", 1.),
+            "tracking_lag_sim_s": ("M2_tracking_lag_sim_s", 1.),
+            "R1_commands": ("R1_published", 1.),
+            "measured_unknown_clearance_mm": ("d_min_mm", 1.),
+            "cell_penetration_bound_mm": ("penetration_bound_mm", 1.),
+            "link1_flange_clearance_mm": ("S6_link1_flange_mm", 1.),
+        }
+        for metric, (field, scale) in measures.items():
+            values = [r[field] * scale for r in accepted if r.get(field) is not None]
+            summary[metric + "_n"] = len(values)
+            summary[metric + "_median"] = median(values) if values else None
+            summary[metric + "_min"] = min(values) if values else None
+            summary[metric + "_max"] = max(values) if values else None
+        result.append(summary)
+    return result
+
+
 def summarize(folder):
     rows = retained(folder / "b") + retained(folder / "c5")
     groups = {
@@ -399,6 +434,11 @@ def summarize(folder):
         )
         writer.writeheader()
         writer.writerows(rows)
+    configurations = configuration_summary(rows)
+    with (folder / "configuration_summary.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=configurations[0].keys())
+        writer.writeheader()
+        writer.writerows(configurations)
     data = dict(
         enrolled=len(rows),
         retained=sum(r["status"] != "pending" for r in rows),
