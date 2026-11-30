@@ -12,7 +12,7 @@ from compute_fixed_mount_mask import RobotGeometry
 from round12_runtime import PIPELINE, prepare
 from run_round11_b import run
 from run_round8_regression import STUDY, immutable, load, save
-from score_hard_floor import SHADOW_GRID, nearest_unknown, physical_streams
+from score_hard_floor import GRID, SHADOW_GRID, nearest_unknown, physical_streams
 from score_round11_b import score
 from slow_motion_attribution import archive_case
 
@@ -78,6 +78,47 @@ def shadow_metrics(workspace, root, item):
     return result
 
 
+def excluded_diagnostic(workspace, root, tag):
+    from score_hard_floor import score as physical_floor
+
+    case, archive, _ = archive_case(workspace, tag)
+    history=next(load(p) for p in (root/"attempts").glob("*.json")
+                 if any(row["tag"]==tag for row in load(p)))
+    entry=next(r for r in history if r["tag"]==tag)
+    if entry["valid"] or entry["reason"]!="low_rtf":
+        raise ValueError("Only complete, below-RTF windows are eligible for this separate diagnosis")
+    start=load(root/"timing"/tag/"task_clock.json")["arm_clock_ns"]
+    interval=start,start+60_000_000_000
+    output=root/"excluded_diagnostics"/tag
+    actual=physical_floor(workspace,tag,output,interval_ns=interval)
+    geometry=RobotGeometry(case/"baseline/fixed/runtime/src/arm_description/urdf/Arm_with_self_filter_collision.urdf")
+    topics=(GRID,SHADOW_GRID) if entry["registered"]["no_return"] else (GRID,)
+    measures={}
+    with ZipFile(archive) as z:
+        for topic in topics:
+            t,q,_,grids,index,stamps,_=physical_streams(z,geometry.joints,*interval,topic)
+            counts=[]
+            for dt in (.5,1.,5.):
+                j=min(int(np.searchsorted(t,start+round(1e9*dt))),len(t)-1)
+                counts.append(dict(offset_s=dt,free=int((grids[index[j]]==1).sum()),
+                                   map_stamp_ns=int(stamps[j])))
+            states=dict(free_at_times=counts)
+            if topic==SHADOW_GRID:
+                links=sorted(set(geometry.geometry_by_link)-geometry.fixed_links)
+                d,_=nearest_unknown(geometry,links,q,grids,index)
+                dl=d.min(axis=1)
+                main=np.load(output/(tag+"_physical.npz"))
+                if not np.array_equal(main["t_ns"],t):
+                    raise ValueError("Different shadow sample time")
+                gaps=np.diff(np.r_[t,interval[1]])*1e-9
+                flags=(dl<.005)&(main["distances_m"].min(axis=1)>=.005)
+                states.update(d_min_m=float(dl.min()),depends_on_no_return_s=float(gaps[flags].sum()))
+            measures[topic]=states
+    save(output/"diagnostic.json",dict(tag=tag,rtf=entry["rtf"],cohort_eligible=False,
+         strict_success=entry["strict_success"],final_position_m=entry["final_position_error_m"],
+         actual_d_min_m=actual["d_min_m"],actual_below_h_frames=actual["below_h_frames"],maps=measures))
+
+
 def series(workspace, prepare_only, group):
     root, rows = register(workspace)
     prepare(workspace,Path(__file__).resolve().parents[2])
@@ -113,5 +154,9 @@ if __name__=="__main__":
     cli.add_argument("workspace",type=Path)
     cli.add_argument("--prepare-only",action="store_true")
     cli.add_argument("--group",choices=("S0","M0","M1","M0c","S0d","M0d"))
+    cli.add_argument("--measure-excluded")
     args=cli.parse_args()
-    series(args.workspace,args.prepare_only,args.group)
+    if args.measure_excluded:
+        excluded_diagnostic(args.workspace,args.workspace/STUDY/"612_round12/c",args.measure_excluded)
+    else:
+        series(args.workspace,args.prepare_only,args.group)

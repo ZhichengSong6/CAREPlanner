@@ -11,7 +11,7 @@ from run_round8_regression import STUDY, digest, immutable, load, save
 from score_round11_b import score
 
 
-def series(workspace):
+def series(workspace, wait_for_series=False):
     # The frozen shell uses arithmetic under nounset and expects Conda's
     # normal inactive marker, even from a system Python launcher.
     os.environ.setdefault("CONDA_SHLVL", "0")
@@ -36,7 +36,7 @@ def series(workspace):
                   scope="Round 12 historical diagnostic windows"))
     completed = []
     with (previous/"gazebo_series.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        fcntl.flock(lock,fcntl.LOCK_EX if wait_for_series else fcntl.LOCK_EX|fcntl.LOCK_NB)
         for row in sorted(rows,key=lambda r:(r["repeat"],r["case"]!="014",r["group"])):
             for attempt in range(3):
                 save(current/"progress.json",dict(completed=completed,active=row,attempt=attempt+1))
@@ -59,4 +59,6 @@ def series(workspace):
 if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument("workspace",type=Path)
-    series(cli.parse_args().workspace)
+    cli.add_argument("--wait-for-series",action="store_true")
+    args=cli.parse_args()
+    series(args.workspace,args.wait_for_series)
