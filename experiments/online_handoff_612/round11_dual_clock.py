@@ -38,6 +38,15 @@ class ClockPairs:
         )
         return round(w), d
 
+    def sim_bounds_ns(self, monotonic):
+        """Bound a host event with the neighboring actual /clock receipts."""
+        i = bisect.bisect_left(self.wall, monotonic)
+        if i < len(self.wall) and self.wall[i] == monotonic:
+            return self.ros[i], self.ros[i]
+        if i == 0 or i == len(self.wall):
+            raise ValueError("Host event is outside the recorded clock")
+        return self.ros[i - 1], self.ros[i]
+
     def interval(self, a, b):
         start, ga = self.wall_ns(a)
         end, gb = self.wall_ns(b)

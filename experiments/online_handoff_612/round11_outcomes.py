@@ -59,6 +59,8 @@ def retained(folder):
         mot = m["simulation_time_metrics"]
         orig = m["M0_M11_original_definitions"]
         physical = m["S3_native"]
+        x2 = m["X2_unknown"]
+        s7 = m["S7"]["global_coverage"]
         row.update(
             status="scored",
             strict=m["M0_native_strict_inside_60sim"],
@@ -79,11 +81,141 @@ def retained(folder):
             S3_audit_violations=physical["execution_audit_report"]["unsafe"],
             physical_ticks=physical["actual_ticks"],
             expected_ticks=physical["expected_ticks"],
+            raw_limit_violations=physical["raw_joint_limits"]["outside_raw"],
+            S7_specific=s7["known"],
+            S7_rejections=s7["total"],
+            L2_resolved_in_2_sim_s=m["L2_simulation"]["within_2_sim_s"],
+            L2_failures=m["L2_simulation"]["n"],
+            M3_long_stops=mot["M3_count_ros"],
+            M3_longest_sim_s=mot["M3_max_ros_s"],
+            M3_total_sim_s=mot["M3_total_ros_s"],
+            M6_waiting_still_sim_s=mot["M6_replacement_near_static_ros_s"],
+            M8_prefix_retries=orig["M8_task_prefix_retries"],
+            M9_signed=orig["M9_commits"],
+            M9_per_sim_s=mot["M9_commits_per_sim_s"],
+            M9_prefix_sim_s=orig["M9_mean_committed_prefix_ros_s"],
+            M10_blocked_sim_s=json.dumps(
+                mot["M10_recorded_intervals_ros_s"], sort_keys=True
+            ),
+            M10_clock_unbracketed=json.dumps(
+                mot["M10_unbracketed_intervals"], sort_keys=True
+            ),
+            X2_confirmed_cell_reviews=x2["confirmed_cell_reviews"],
+            X2_cell_reviews_at_or_below_100mm=x2["confirmed_cell_reviews_z_le_100mm"],
+            X2_unique_cells=x2["unique_confirmed_unknown"],
+            X2_unique_at_or_below_100mm=x2["unique_confirmed_z_le_100mm"],
+            X2_unresolved_VBC_reviews=x2[
+                "unresolved_vbc_reviews_without_voxel_identity"
+            ],
             score=str(base / "metrics.json"),
         )
+        for metric, key in (
+            ("M4", "M4_grant_to_first_ros_s"),
+            ("M5", "M5_grant_to_seed_ros_s"),
+            ("M7", "M7_retry_wait_ros_s"),
+            ("M8", "M8_own_commit_ros_s"),
+        ):
+            quantiles = mot[key]
+            for field in ("n", "p50", "p90"):
+                row[metric + "_" + field + ("" if field == "n" else "_sim_s")] = (
+                    quantiles[field]
+                )
+        if (base / "sim_liveness.json").is_file():
+            sim = read(base / "sim_liveness.json")
+            row.update(
+                L1_confirmed_sim_s=sim["confirmed_sim_s"],
+                L1_possible_sim_s=sim["possible_sim_s"],
+            )
+        if (base / "moving_solid_to_plane.json").is_file():
+            plane = read(base / "moving_solid_to_plane.json")
+            row["minimum_moving_solid_to_ground_mm"] = plane["minimum_sample_m"] * 1000
+        if m["S5_native_stop_replay"] is not None:
+            stops = m["S5_native_stop_replay"]
+            row.update(
+                S5_false_stops=stops["operational_false_stops"],
+                S5_unresolved=stops["unresolved"],
+            )
+        if m["Z3"] is not None:
+            row.update(
+                Z3_confirmed=m["Z3"]["confirmed_episodes"],
+                Z3_verdict=m["Z3"]["verdict"],
+            )
+        if m["Z5"] is not None:
+            row.update(
+                Z5_resolved_in_1_host_s=m["Z5"]["within_one_s"],
+                Z5_events=m["Z5"]["denominator"],
+            )
+        if (base / "sim_recovery.json").is_file():
+            z5 = read(base / "sim_recovery.json")
+            row.update(
+                Z5_resolved_in_1_sim_s=z5["confirmed"],
+                Z5_sim_unknown=z5["unknown"],
+                Z5_sim_events=z5["n"],
+            )
     if selected:
         raise ValueError("Unregistered windows " + str(list(selected)))
     return rows
+
+
+def supplement(workspace, folder):
+    from audit_final_failure_recovery import save
+    from audit_round7_contacts import ground_clearance
+    from round11_flange_audit import audit_enrolled
+    from round11_floor_events import corroborate
+    from round11_primitive_ground import URDF
+    from round11_sim_liveness import simulation_liveness
+    from round11_dual_clock import ClockPairs
+    from round11_recovery_clock import project
+
+    for stage in ("b", "c5"):
+        audit_enrolled(workspace, folder / stage)
+        for row in retained(folder / stage):
+            if row["status"] != "scored":
+                continue
+            base = Path(row["score"]).parent
+            score = read(base / "metrics.json")
+            tag = row["tag"]
+            checks = {
+                "sim_liveness.json": lambda: simulation_liveness(
+                    workspace, base, score["L1_L2"], score["clock"]
+                )
+            }
+            if score["Z5"] is not None:
+                original = read(
+                    workspace / ".runtime_tmp" / tag / "baseline/runs" / (tag + ".json")
+                )
+                epoch = round(
+                    original["result"]["benchmark_window"]["start_monotonic_s"] * 1e9
+                )
+                pairs = ClockPairs.load(
+                    folder / stage / "timing" / tag / "clock_pairs.csv"
+                )
+                checks["sim_recovery.json"] = lambda: project(
+                    pairs, score["clock"]["arm_clock_ns"], epoch, score["Z5"]
+                )
+            if row["S2_below_h_frames"]:
+                checks["bracketing_map_evidence.json"] = lambda: corroborate(
+                    workspace, base
+                )
+            if row["pipeline"] != "phase_e":
+                # The phase-E simulator used collision meshes. This exact primitive support calculation
+                # applies only to a simulator whose own Arm.urdf actually contains the 26 primitives.
+                robot = (
+                    workspace / ".runtime_tmp" / tag / "baseline/fixed/runtime" / URDF
+                )
+                checks["moving_solid_to_plane.json"] = lambda: ground_clearance(
+                    robot, base / (tag + "_physical.npz")
+                )
+            for name, compute in checks.items():
+                path = base / name
+                if (
+                    path.is_file()
+                    and read(path).get("archive_sha256") == row["archive_sha256"]
+                ):
+                    continue
+                save(
+                    path, dict(compute(), archive_sha256=row["archive_sha256"], tag=tag)
+                )
 
 
 def count(rows, group, kind="main", case="014", scene="baseline"):
@@ -212,7 +344,11 @@ def summarize(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("round", type=Path)
-    result = summarize(parser.parse_args().round)
+    parser.add_argument("--evidence-workspace", type=Path)
+    args = parser.parse_args()
+    if args.evidence_workspace:
+        supplement(args.evidence_workspace, args.round)
+    result = summarize(args.round)
     print(
         result["scored"],
         "/",
