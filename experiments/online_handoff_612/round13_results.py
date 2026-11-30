@@ -1,0 +1,91 @@
+"""Export measured Round 13 diagnostics without promoting incomplete gates."""
+import argparse,csv,json,math,subprocess
+from pathlib import Path
+from run_round8_regression import STUDY,load,save
+
+
+def summary(root,checkout):
+    directory=root/STUDY/'612_round13'
+    records=[]
+    for group in ('c','xf','route_diagnostic'):
+        for file in sorted((directory/group/'attempts').glob('*.json')):
+            completed=[r for r in load(file) if r.get('rtf')]
+            if not completed:continue
+            row=completed[-1];tag=row['tag']
+            native=load(root/'.runtime_tmp'/tag/'baseline/runs'/(tag+'.json'))
+            ledger=directory/'ledger'/tag/'summary.json'
+            physical=directory/'floor'/tag/(tag+'_summary.json')
+            floor=load(physical) if physical.exists() else None
+            audit=native.get('result',{})
+            records.append(dict(group=row['group'],tag=tag,rtf=row['rtf'],
+                release_eligible=False,diagnostic=True,arrival=row['strict_success'],
+                final_error_cm=100*row['final_position_error_m'],validity_reason=row['reason'],
+                near_static_sim_s=load(ledger)['total_near_static_sim_s'] if ledger.exists() else None,
+                d_min_mm=1000*floor['d_min_m'] if floor else None,
+                penetration_upper_mm=25-1000*floor['d_min_m']/math.sqrt(3) if floor else None,
+                execution_negative_reports=audit.get('execution_vbc',{}).get('unsafe'),
+                measured_below_h_frames=floor['below_h_frames'] if floor else None,
+                commits=audit.get('commits'),
+                prior_cells_note='1229 observed, not the requested 1227' if row['group']=='M1' else '291'))
+    save(directory/'window_results.json',records)
+    with (directory/'window_results.csv').open('w') as stream:
+        writer=csv.DictWriter(stream,fieldnames=list(records[0]));writer.writeheader();writer.writerows(records)
+    ledgers=[load(p) for p in sorted((directory/'ledger').glob('*/summary.json'))]
+    with (directory/'hold_ledger.csv').open('w') as stream:
+        writer=csv.DictWriter(stream,fieldnames=['tag','cause','sim_s','full_semantics_qualified'])
+        writer.writeheader()
+        for entry in ledgers:
+            writer.writerows(dict(tag=entry['tag'],cause=cause,sim_s=seconds,full_semantics_qualified=False)
+                             for cause,seconds in entry['exclusive_sim_s'].items())
+    boxes=[load(p) for p in sorted((directory/'near_native_join_complete').glob('*native_guard.json'))]
+    conflicts=load(directory/'qp_conflicts.json')
+    report=dict(
+        status='partial_not_released',source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=checkout,text=True).strip(),
+        baseline_commit='d38ac71',windows=records,
+        findings=[
+            'The finite-only live route hint gate is present in the deployed 612 source. The opt-in all-free path is implemented.',
+            'All three representative native ray-packet replays match hint FREE cells exactly, including occupied precedence and measured-self-return endpoint behavior.',
+            'Each archived infeasible QP has a replayable deletion-minimal conflicting subsystem without a CDF row. Three include material-speed caps and variable lower bounds; one includes acceleration/box bounds. This does not enumerate all alternative IISs.',
+            'The evidence is insufficient to trigger the additional-UNKNOWN-margin recovery condition. The unified margin and occupied constraints are unchanged.',
+            'M0L and repaired-clock XF both observed zero arrivals in three windows. All are below the RTF release gate. Requested XF1/XF2/frozen-B1 conditional controls remain outstanding.',
+            'The all-free plus request-recovery empty-world diagnostic also failed to arrive. Its measured d_min is 20.1501 mm, while native audit produced four monitor_infeasible reports; no safety pass is claimed.',
+            'G box-interior cell centers are not FREE in the native measurements. Some intersecting boundary voxels are FREE with centers outside the box, which must not be described as measured solid penetration.',
+            'Later G static cases rebuilt 299 prior cells after physical posture changed, so these are not three matched 291-prior release checks.',
+        ],
+        gates=dict(
+            unit_tests=dict(passed=10,evidence='verification/unit_tests.log',scope='pure route, default-off recording, rendering, finite-too-close, ray-evidence and minimal-conflict checks'),
+            disabled_native_map_replay=load(directory/'disabled_map_replay/byte_replay.json'),
+            C_native_hint_replay=load(directory/'hint_native_replay_tf/hint_native_replay.json'),
+            A_numeric_conservation=all(r['numeric_conservation_pass'] for r in ledgers),
+            K1_full_semantics=False,
+            G_three_placements='not_qualified: matched prior and full eight-head same-pose depth checks outstanding; boundary-voxel result retained',
+            RTF_release_windows=sum(r['rtf']>=.9 for r in records),
+            H2_started=False,E2_implemented=False,F_started=False,
+            promotion=dict(corrected_plus_G=False,all_free_plus_recovery=False,start_recovery=False)),
+        qp_minimal_subsystems=[dict(tag=r['tag'],rows=len(r['conflicts']),families=sorted(set(c['family'] for c in r['conflicts'])),
+            speed_excess_mps=[c['excess_over_speed_cap_mps'] for c in r['conflicts'] if 'excess_over_speed_cap_mps' in c]) for r in conflicts],
+        near_plane_native=boxes,pipeline=load(directory/'pipeline_results.json'),
+        incomplete=[
+            'A: join veto ownership, goal tolerance and route-readiness evidence into a fully qualified single-cause ledger; obligation-margin timeline and all-subscriber/snapshot latency remain incomplete.',
+            'B: resolve the 1229-versus-1227 diagnostic prior mismatch, then run the conditional XF1/XF2/frozen-B1 sequence. Earlier XF attempts with a completion-clock NameError are excluded.',
+            'D: RTF remains below 0.9. CPU and source-to-map delay measurements are diagnostic, not proof of the entire holding cause.',
+            'E: exact measured qdot, nonlinear d0 and complete historical row-margin provenance are absent. New failure matrix recording is available but was not enabled in the existing cohorts; Q7 is not fully met.',
+            'G: complete matched-start 291-prior checks and full eight-head depth equivalence before any obstacle candidate-mainline window.',
+            'H2/H3: unstarted; no release or complete-round claim. G and RTF gates are retained.',
+            'F: the optional final three 16937 handoff trials are deferred, with no fabricated ToF evidence.',
+        ],
+        safety_contract=dict(h_m=.005,unified_margin='h+e+s unchanged',bootstrap_main_cells=291,map_ray_step_m=.025,
+            ground_prior=False,body_swept_online=False,fixed_mount_voxels=22),
+        runtime_notes=[
+            'XF uses frozen planner binaries and current native map/fusion, actual frozen-camera optical receipt, cold-gate-compatible raw readiness, and repaired inherited completion-clock adapter.',
+            'The extra Cdiag run is an empty-world diagnostic with G disabled. It is not an H2 release window.',
+            'Near-plane fixtures and all interrupted launcher attempts are retained separately from the selected completed cohort rows.',
+            'No map throughput semantics, pixel stride, frame rate, sensor range, hard floor, final GCDF/VBC checks, or freshness limits were relaxed.',
+        ])
+    save(directory/'round13_report.json',report)
+    print(json.dumps(dict(status=report['status'],completed_diagnostic_windows=len(records),release_windows=report['gates']['RTF_release_windows'])))
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('workspace',type=Path)
+    args=parser.parse_args();summary(args.workspace,Path(__file__).resolve().parents[2])
