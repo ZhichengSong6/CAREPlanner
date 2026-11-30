@@ -26,9 +26,21 @@ def enrollments(root, directory):
                 if not clean.exists() or load(clean)["remaining"]:
                     raise ValueError("Cleanup incomplete for " + tag)
                 if not row["valid"]:
-                    excluded.append(
-                        dict(arm=arm, tag=tag, reason=row["reason"], armed=row["armed"])
+                    entry = dict(
+                        arm=arm, tag=tag, reason=row["reason"], armed=row["armed"]
                     )
+                    status = list(
+                        (clean.parent / "baseline/fixed/runtime/outputs").glob(
+                            "c5_5_vbc_gcdf_regime/*/run/goal_stop_status.json"
+                        )
+                    )
+                    if len(status) == 1:
+                        entry.update(
+                            native_status_file=str(status[0].relative_to(root)),
+                            native_status_sha256=digest(status[0]),
+                            native_startup_error=load(status[0]).get("startup_error"),
+                        )
+                    excluded.append(entry)
                     continue
                 contact_file = directory / "contacts" / tag / "window.json"
                 contact = load(contact_file)
