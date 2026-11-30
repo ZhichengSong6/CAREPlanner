@@ -131,10 +131,10 @@ def write_rows(path, rows):
             )
 
 
-def evaluate(root, tag, targets=(16937,)):
+def evaluate(root, tag, targets=(16937,), *, packet_directory=None, output_directory=None):
     b = root / STUDY
-    old = b / "612_round8/h4/g5_actual"
-    out = b / "612_round9/i5/chords"
+    old = packet_directory or b / "612_round8/h4/g5_actual"
+    out = output_directory or b / "612_round9/i5/chords"
     out.mkdir(exist_ok=True, parents=True)
     prior = read(old / (tag + ".json"))
     records = []
