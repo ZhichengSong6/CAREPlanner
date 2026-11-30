@@ -16,13 +16,17 @@ def summary(root,checkout):
             ledger=directory/'ledger'/tag/'summary.json'
             physical=directory/'floor'/tag/(tag+'_summary.json')
             floor=load(physical) if physical.exists() else None
+            motion_file=directory/'diagnostic_metrics'/tag/'dual_motion.json'
+            if not motion_file.exists():motion_file=motion_file.with_name('independent_motion.json')
+            motion=load(motion_file) if motion_file.exists() else {}
             audit=native.get('result',{})
             window=audit.get('benchmark_window',{});arm=window.get('start_ros_ns')
             pose=window.get('first_qualified_pose_ros_ns');rest=window.get('first_confirmed_terminal_rest_ros_ns')
             records.append(dict(group=row['group'],tag=tag,rtf=row['rtf'],
                 release_eligible=False,diagnostic=True,arrival=row['strict_success'],
                 final_error_cm=100*row['final_position_error_m'],validity_reason=row['reason'],
-                near_static_sim_s=load(ledger)['total_near_static_sim_s'] if ledger.exists() else None,
+                near_static_sim_s=load(ledger)['total_near_static_sim_s'] if ledger.exists() else motion.get('M2_near_static_ros_s'),
+                near_static_before_arrival_sim_s=motion.get('near_static_before_arrival_sim_s'),
                 d_min_mm=1000*floor['d_min_m'] if floor else None,
                 penetration_upper_mm=25-1000*floor['d_min_m']/math.sqrt(3) if floor else None,
                 execution_negative_reports=audit.get('execution_vbc',{}).get('unsafe'),
@@ -61,6 +65,7 @@ def summary(root,checkout):
             'The finite-only live route hint gate is present in the deployed 612 source. The opt-in all-free path is implemented.',
             'All three representative native ray-packet replays match hint FREE cells exactly, including occupied precedence and measured-self-return endpoint behavior.',
             'Each archived infeasible QP has a replayable deletion-minimal conflicting subsystem without a CDF row. Three include material-speed caps and variable lower bounds; one includes acceleration/box bounds. This does not enumerate all alternative IISs.',
+            'All six newly retained max-iteration QPs are also LP-infeasible, with conflicting subsystems in material-speed caps or acceleration/box bounds and no CDF row.',
             'The evidence is insufficient to trigger the additional-UNKNOWN-margin recovery condition. The unified margin and occupied constraints are unchanged.',
             'M0L and repaired-clock XF both observed zero arrivals in three windows. All are below the RTF release gate. Requested XF1/XF2/frozen-B1 conditional controls remain outstanding.',
             'The all-free plus request-recovery empty-world diagnostic also failed to arrive. Its measured d_min is 20.1501 mm, while native audit produced four monitor_infeasible reports; no safety pass is claimed.',
@@ -70,7 +75,7 @@ def summary(root,checkout):
         gates=dict(
             unit_tests=dict(passed=12,evidence='verification/unit_tests.log',scope='pure route, default-off recording, rendering, finite-too-close, ray-evidence and minimal-conflict checks'),
             disabled_native_map_replay=load(directory/'disabled_map_replay/byte_replay.json'),
-            C_native_hint_replay=load(directory/'hint_native_replay_tf/hint_native_replay.json'),
+            C_native_hint_replay=load(directory/'hint_native_independent/hint_native_replay.json'),
             A_numeric_conservation=all(r['numeric_conservation_pass'] for r in ledgers),
             K1_full_semantics=False,
             G_three_placements='not_qualified: matched prior and full eight-head same-pose depth checks outstanding; boundary-voxel result retained',
@@ -79,6 +84,8 @@ def summary(root,checkout):
             promotion=dict(corrected_plus_G=False,all_free_plus_recovery=False,start_recovery=False)),
         frozen_geometry_comparison=load(directory/'frozen_geometry_comparison.json'),
         obligation_margin=load(directory/'obligation_margin_timeline.json'),
+        diagnostic_metric_details=load(directory/'diagnostic_metrics.json'),
+        new_qp_minimal_subsystems=load(directory/'new_qp_conflicts.json'),
         qp_family_ablations=load(directory/'qp_family_ablation.json'),
         qp_minimal_subsystems=[dict(tag=r['tag'],rows=len(r['conflicts']),families=sorted(set(c['family'] for c in r['conflicts'])),
             speed_excess_mps=[c['excess_over_speed_cap_mps'] for c in r['conflicts'] if 'excess_over_speed_cap_mps' in c]) for r in conflicts],
@@ -86,10 +93,11 @@ def summary(root,checkout):
         incomplete=[
             'A: join veto ownership, goal tolerance and route-readiness evidence into a fully qualified single-cause ledger; all-subscriber/snapshot latency remain incomplete. The existing-summary obligation-margin timeline is delivered separately.',
             'B: resolve the 1229-versus-1227 diagnostic prior mismatch, then run the conditional XF1/XF2/frozen-B1 sequence. Earlier XF attempts with a completion-clock NameError are excluded.',
+            'C: native hint parity is demonstrated before G. G-enabled near-guard/hint parity and end-to-end recording-toggle decision replay are still unqualified.',
             'D: RTF remains below 0.9. CPU and source-to-map delay measurements are diagnostic, not proof of the entire holding cause.',
             'E: offline family ablation also leaves all four problems infeasible after removing every CDF row; two become feasible when material-speed caps are removed. These ablations never authorize motion. Exact measured qdot, nonlinear d0 and complete historical row-margin provenance are absent. New failure matrix recording is available but was not enabled in the existing cohorts; Q7 is not fully met.',
             'G: complete matched-start 291-prior checks and full eight-head depth equivalence before any obstacle candidate-mainline window.',
-            'H2/H3: unstarted; no release or complete-round claim. G and RTF gates are retained.',
+            'H2: unstarted; no release or complete-round claim. The conditional H3 XF1 control completed; G and RTF gates are retained.',
             'F: the optional final three 16937 handoff trials are deferred, with no fabricated ToF evidence.',
         ],
         safety_contract=dict(h_m=.005,unified_margin='h+e+s unchanged',bootstrap_main_cells=291,map_ray_step_m=.025,
