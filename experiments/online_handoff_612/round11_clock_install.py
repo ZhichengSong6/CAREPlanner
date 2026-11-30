@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 from round11_clock_consumers import CLOCK_HEADER, TRANSFORMS
 
@@ -16,6 +17,9 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 PORT = Path(__file__).with_name("round11_clock_port")
 PATCHED = "014cd71"
 ORIGINAL = "b52b998"
+LEASE_REVISION = "f7c409c"
+LEASE_FILES = tuple("src/egocentric_arm_planner/scripts/" + name for name in
+                    ("candidate_admission.py", "optimized_trajectory_continuity_node.py"))
 HELPERS = (
     "src/egocentric_arm_planner/include/egocentric_arm_planner/task_deadlines.hpp",
     "src/egocentric_arm_planner/scripts/task_deadlines.py",
@@ -29,6 +33,16 @@ def git(*args):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def source_bound_lease(rel, data):
+    """Apply the same issuer-side simulation deadline to each retained admission variant."""
+    delta = git("diff", "-U1", LEASE_REVISION+"^", LEASE_REVISION, "--", rel)
+    with tempfile.TemporaryDirectory() as temp:
+        src=Path(temp)/"old"
+        src.write_bytes(data)
+        return subprocess.run(["patch", "-f", "-s", "--fuzz=0", "--reject-file", temp+"/reject",
+                               "-o","-",str(src)],input=delta,stdout=subprocess.PIPE,check=True).stdout
 
 
 def install(tree):
@@ -82,6 +96,16 @@ def install(tree):
         if original != result:
             changes[target] = result
         receipts[rel] = dict(before=digest(original), after=digest(result))
+    lease_sources=json.loads((PORT / "transport.json").read_bytes())
+    for rel in LEASE_FILES:
+        target=tree/rel
+        data=changes[target] if target in changes else target.read_bytes()
+        fixed=source_bound_lease(rel,data)
+        if lease_sources[rel].get(digest(data))!=digest(fixed):
+            raise ValueError("Unregistered admission transport source in "+rel)
+        changes[target]=fixed
+        record=receipts.setdefault(rel,dict(before=digest(data)))
+        record.update(after=digest(fixed),transport_before=digest(data),transport_revision=LEASE_REVISION)
     for target, data in changes.items():
         target.parent.mkdir(exist_ok=True, parents=True)
         # Frozen runtimes may contain symlinks or hardlinks to the release.

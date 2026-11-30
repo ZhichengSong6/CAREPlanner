@@ -42,12 +42,12 @@
   "af44a7918a58b347fbfef7351f73a19ee8a827c0db3684ffc86f7f916010639a": [
     "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
     "local_sparse_scp_planner_af44a7918a.patch",
-    "bdb1a9ff397fb40c491e4e8333e2c1eaf017e550b3fa52ead4177f0b2951a241"
+    "7f273db3442e6f3a8fda4caf5aecc68f4cb37e76e140c16ac68122c729c798f2"
   ],
   "be86753d8aeb80512943e1e8fc0f61f6f53747ecf452de464755a02014b57659": [
     "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
     "local_sparse_scp_planner_be86753d8a.patch",
-    "720c25ed29c0004e2c347ac408321721225786e0d3276ad52de117a1ed811e9f"
+    "49c069292035e253146990d7119b5d53c17241ee7daf5d33d2673c49db53e09a"
   ],
   "cc0dcaf079366f75a73621c389cc5e58a239e1a7d40b6308032a2d98a87b2e3a": [
     "src/care_visibility_cdf/scripts/viewpoint_goal.py",
