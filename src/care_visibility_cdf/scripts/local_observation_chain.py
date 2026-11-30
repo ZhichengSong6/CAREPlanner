@@ -5,6 +5,7 @@ from itertools import product
 import os
 import threading
 import time
+from task_deadlines import task_now
 
 import numpy as np
 
@@ -248,7 +249,7 @@ class LocalObservationChain:
             counts=Counter(),
             total=Counter(),
             committed=None,
-            generation_started_wall=time.monotonic(),
+            generation_started_wall=task_now(self.runtime.now),
             issued_ns=0,
         )
         s["step_started"] = {1: s["since_ns"]}
@@ -297,7 +298,7 @@ class LocalObservationChain:
             if self.active is not s or s["state"] == "await_stop":
                 return
             s["state"] = "await_stop"
-            s["stop_started"] = time.monotonic()
+            s["stop_started"] = task_now(self.runtime.now)
             s["stop_reason"] = reason
             s["activity_ended_ros_ns"] = self.now()
             if reason == "token_invalid":
@@ -397,7 +398,7 @@ class LocalObservationChain:
                         return True
                     s["completed_ns"] = complete
                     s["state"] = "measuring"
-                    s["measurement_started"] = time.monotonic()
+                    s["measurement_started"] = task_now(self.runtime.now)
                 elif (
                     state == "ready"
                     and s["state"] == "await_ready"
@@ -415,7 +416,7 @@ class LocalObservationChain:
                         sensor=s["fixed_head"],
                         counts=Counter(),
                         committed=None,
-                        generation_started_wall=time.monotonic(),
+                        generation_started_wall=task_now(self.runtime.now),
                         issued_ns=0,
                     )
                     s["step_started"][s["step"]] = self.now()
@@ -482,7 +483,7 @@ class LocalObservationChain:
                 return
             s["last_endpoint_packet_ns"] = packet[0]
             s["state"] = "await_stop"
-            s["stop_started"] = time.monotonic()
+            s["stop_started"] = task_now(self.runtime.now)
             s["stop_reason"] = "blocked_region_echo"
             s["activity_ended_ros_ns"] = self.now()
             payload = {k: bucket[k] for k in RAY_COUNTS}
@@ -578,7 +579,7 @@ class LocalObservationChain:
                     start_margin=candidate["start_margin_m"],
                     proposed_end_margin=candidate["target_margin_m"],
                     issued_ns=self.now(),
-                    stage_wall=time.monotonic(),
+                    stage_wall=task_now(self.runtime.now),
                 )
         if candidate is None:
             self.log(
@@ -613,7 +614,7 @@ class LocalObservationChain:
     def feedback(self, s):
         measured = self.measured(s["completed_ns"])
         if measured is None:
-            if time.monotonic() - s["measurement_started"] >= 1.0:
+            if task_now(self.runtime.now) - s["measurement_started"] >= 1.0:
                 self.stop(
                     s,
                     "source_evidence_unavailable",
@@ -635,7 +636,7 @@ class LocalObservationChain:
             if self.active is not s or s["state"] != "measuring" or not self.current(s):
                 return
             s["state"] = "await_ready"
-            s["stage_wall"] = time.monotonic()
+            s["stage_wall"] = task_now(self.runtime.now)
             s["weak"] = s["weak"] + 1 if end - s["start_margin"] < GAIN - 1e-10 else 0
             s["measured_end_margin"] = end
             counts = {k: s["counts"][k] for k in (*RAY_COUNTS, "verified_head_frames")}
@@ -676,7 +677,7 @@ class LocalObservationChain:
         if s is None:
             return False
         if s["state"] == "await_stop":
-            if time.monotonic() - s["stop_started"] > 3.0:
+            if task_now(self.runtime.now) - s["stop_started"] > 3.0:
                 self.finish(s, "native_stop_ack_timeout_" + s["stop_reason"])
             return True
         if not self.current(s):
@@ -684,7 +685,7 @@ class LocalObservationChain:
             return True
         try:
             if s["state"] == "generating":
-                if time.monotonic() - s["generation_started_wall"] > 6.0:
+                if task_now(self.runtime.now) - s["generation_started_wall"] > 6.0:
                     self.stop(s, "generation_expired")
                 else:
                     self.generate(s)
@@ -692,7 +693,7 @@ class LocalObservationChain:
                 self.feedback(s)
             elif (
                 s["state"] in ("await_accept", "await_ready")
-                and time.monotonic() - s["stage_wall"] > 3.0
+                and task_now(self.runtime.now) - s["stage_wall"] > 3.0
             ):
                 self.stop(
                     s, "source_evidence_unavailable", detail="native_" + s["state"]

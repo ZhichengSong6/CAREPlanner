@@ -41,9 +41,21 @@ def transfer_message(action, session, sequence=0, boot="", raw=None,
 
 
 class WallWorker:
-    """ROS time may pause; transport deadlines use a monotonic wall clock."""
+    """Poll on the same clock as the admission lease."""
     def __init__(self, callback, on_error, period=0.05):
+        from task_deadlines import simulation_deadlines
         self.stop = threading.Event()
+        if simulation_deadlines():
+            import rospy
+            def tick(_):
+                if self.stop.is_set():
+                    return
+                try:
+                    callback()
+                except Exception as exc:
+                    on_error(exc)
+            self.timer = rospy.Timer(rospy.Duration.from_sec(period), tick, reset=True)
+            return
         def run():
             while not self.stop.wait(period):
                 try:

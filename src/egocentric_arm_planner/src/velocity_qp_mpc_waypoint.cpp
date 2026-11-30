@@ -1,3 +1,4 @@
+#include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/velocity_qp_mpc_waypoint.hpp"
 
 #include <algorithm>
@@ -699,9 +700,9 @@ void VelocityQPMPCWaypoint::cdfConstraintBatchCallback(
   ++cdf_shadow_batch_callback_count_;
   ++cdf_shadow_job_received_;
 
-  const ros::WallTime wall_now = ros::WallTime::now();
+  const auto snapshot_now = egocentric_arm_planner::task_deadlines::now();
   while (!cdf_shadow_snapshots_.empty() &&
-         (wall_now - cdf_shadow_snapshots_.front().created_wall).toSec() >
+         (snapshot_now - cdf_shadow_snapshots_.front().lease_start).toSec() >
              cdf_snapshot_timeout_s_) {
     cdf_shadow_snapshots_.pop_front();
   }
@@ -1898,6 +1899,7 @@ void VelocityQPMPCWaypoint::timerCallback(const ros::TimerEvent&) {
     CDFQPSnapshot snapshot;
     snapshot.prediction_stamp = prediction_stamp;
     snapshot.created_wall = ros::WallTime::now();
+    snapshot.lease_start = egocentric_arm_planner::task_deadlines::now();
     snapshot.q_current = q_current;
     snapshot.hessian = hessian;
     snapshot.gradient = gradient;

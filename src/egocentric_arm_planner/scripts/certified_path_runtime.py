@@ -7,6 +7,7 @@ import os
 import struct
 import threading
 import time
+from task_deadlines import task_now
 
 import numpy as np
 import rospy
@@ -475,7 +476,7 @@ class Executor:
             finish_registered=bool(finish_registered),
             recover_registered=bool(finish_registered and self.registered_retry_profile is not None),
             phase="waiting_for_certification",
-            since=time.monotonic(),
+            since=task_now(),
             last_raw=0,
         )
         self.emit("waiting_for_certification", token=token, id=data["id"])
@@ -528,7 +529,7 @@ class Executor:
             last_raw=stamp,
             desc=desc,
             phase="waiting_for_review",
-            since=time.monotonic(),
+            since=task_now(),
         )
         self.planned.publish(
             CandidateTransfer(
@@ -554,7 +555,7 @@ class Executor:
             s.update(
                 retries=1,
                 phase="wait_certified_hold",
-                since=time.monotonic(),
+                since=task_now(),
                 desc=None,
                 prepared_ns=0,
             )
@@ -605,7 +606,7 @@ class Executor:
                 step=s["step"] + 1,
                 prepared_ns=0,
                 phase="running_final" if part["final"] else "segment_ready",
-                since=time.monotonic(),
+                since=task_now(),
             )
 
     def advance(self, _):
@@ -628,7 +629,7 @@ class Executor:
                 return
             if (
                 s["phase"] == "waiting_for_review"
-                and time.monotonic() - s["since"] > 1.5
+                and task_now() - s["since"] > 1.5
             ):
                 self.invalidated(s, "review_deadline")
             if s["phase"] not in ("wait_certified_hold", "waiting_for_certification"):

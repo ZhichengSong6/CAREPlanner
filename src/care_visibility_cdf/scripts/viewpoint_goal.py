@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import threading
 import time
+from task_deadlines import task_now
 
 import numpy as np
 
@@ -335,20 +336,20 @@ class ViewpointRuntime:
                     # The map writer and original packet may be delivered in
                     # either order. Leave a single ROS delivery interval to join
                     # their receipts, then retire the reference even if unproven.
-                    first=self.active.setdefault("known_wall",time.monotonic())
-                    if time.monotonic()-first>=.10:
+                    first=self.active.setdefault("known_wall",task_now())
+                    if task_now()-first>=.10:
                         self.end(self.active,"map_known_without_provenance")
                 if (self.oracle and self.active and not self.active["accepted"]
-                        and time.monotonic()-self.active["wall"]>.5):
+                        and task_now()-self.active["wall"]>.5):
                     self.log("offer_unacknowledged",id=self.active["id"])
                     self.active=None
                     return
-                if self.active and time.monotonic()-self.active["wall"]>(21. if self.oracle and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true") and os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" else 9.):
+                if self.active and task_now()-self.active["wall"]>(21. if self.oracle and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true") and os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" else 9.):
                     self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
                     self.active=None
                 return
             if self.oracle:
-                self.offer_oracle_locked(rospy.Time.now().to_nsec(), time.monotonic())
+                self.offer_oracle_locked(rospy.Time.now().to_nsec(), task_now())
                 return
             state=getattr(self.node,"_trace_measured",None)
             if state is None or self.grid is None or self.goal is None or self.epoch is None:return
@@ -387,7 +388,7 @@ class ViewpointRuntime:
                 self.log("search_retired",token=token,cell=cells,reason="source_epoch_or_cell_changed")
                 return
             s=dict(id=ident,token=token,cell=cells,sensor=int(answer["sensor_id"]),start_ns=ident,
-                   wall=time.monotonic(),accepted=False,updates=[],ended=False,proven=set(),counts={})
+                   wall=task_now(),accepted=False,updates=[],ended=False,proven=set(),counts={})
             self.active=s
             request=dict(action="offer",id=ident,token=token,epoch=epoch,q=answer["q_view"],center=cell_center(cells).tolist(),frontier_stamp_ns=source)
             self.request.publish(json.dumps(request));self.log("offered",**request,cell=cells)

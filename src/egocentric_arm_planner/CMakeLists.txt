@@ -220,7 +220,7 @@ target_link_libraries(ee_interactive_marker_node
   ${catkin_LIBRARIES}
 )
 
-install(FILES scripts/known_ground.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(FILES scripts/known_ground.py scripts/task_deadlines.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(FILES scripts/certified_path_runtime.py scripts/certified_path_contract.py
   scripts/certified_path_search.py scripts/certified_speed_profile.py scripts/unified_margin.py scripts/phase_envelope.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})

@@ -8,6 +8,7 @@ import json
 import math
 import re
 import time
+from task_deadlines import task_now
 
 from candidate_admission import payload_sha256
 from execution_motion_limits import violation
@@ -27,7 +28,7 @@ QUALIFICATION_GAPS = {
 
 
 class ExecutionHandoffShadow:
-    def __init__(self, names, velocity, acceleration, runtime_sha256='', wall_clock=time.monotonic):
+    def __init__(self, names, velocity, acceleration, runtime_sha256='', wall_clock=task_now):
         if len(names) != 7 or len(set(names)) != 7 or any(
                 len(v) != 7 or any(not math.isfinite(x) or x <= 0 for x in v)
                 for v in (velocity, acceleration)):
