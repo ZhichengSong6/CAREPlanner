@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from round11_protocol import GROUND_FILE
 from round11_runtime import effective_controls
@@ -121,6 +122,41 @@ class RevisedTrialTests(unittest.TestCase):
             save(root / "active_nodes.json", data)
             await_c5r_processes(root, root, spec, 0)
             self.assertEqual(load(root / "c5r_prearm.json")["errors"], [])
+
+    def test_postwindow_stops_on_actual_floor_breach_or_changed_input_or_safety_owner(self):
+        from run_round11_c5r import postcheck
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage, _, refs = self.make_reference(root)
+            row = register(root)[0]
+            previous = tag_for(refs[0], 1)
+            src = stage / "c5/attempts" / (previous + ".json")
+            old = load(src)
+            old[0]["native_locked_prior_cells"] = [291]
+            save(src, old)
+            tag = tag_for(row, 1)
+            matched = {tag: dict(tag=previous, archive_sha256=old[0]["archive_sha256"])}
+            result = dict(tag=tag,archive_sha256="new",native_locked_prior_cells=[291],moving_contact_frames=0,
+                          physics_ticks=60001,expected_physics_ticks=60001,c5_actual_controls=dict(errors=[]))
+            measured = stage / "c5r/metrics" / tag
+            save(stage / "c5r/timing" / tag / "c5r_prearm.json", dict(errors=[],measured_monotonic_ns=90))
+            for distance, inputs, safety, expected in (
+                (.005, True, True, []),
+                (.0049, True, True, ["measured_unknown_clearance_below_5mm"]),
+                (.019, False, True, ["different_registered_inputs"]),
+                (.019, True, False, ["safety_owners_or_prearm_evidence_changed"]),
+            ):
+                with self.subTest(expected=expected):
+                    floor = dict(archive_sha256="new",physical_frames=6000,d_min_m=distance,
+                                 below_h_frames=int(distance < .005))
+                    save(measured / "metrics.json", dict(S2_measured=floor, clock=dict(arm_monotonic_ns=110)))
+                    with patch("run_round11_c5r.validate_release", return_value=dict(matched_archives=matched)), \
+                         patch("run_round11_c5r.matched_inputs", return_value=dict(input_match=inputs,safety_match=safety)), \
+                         patch("run_round11_c5r.subprocess.run"):
+                        answer = postcheck(root,row,result)
+                    self.assertEqual(answer["errors"],expected)
+                    self.assertEqual(answer["qualified_to_continue"],not expected)
 
 
 if __name__ == "__main__":
