@@ -76,6 +76,7 @@ def pair_key(spec):
 def ensure_scores(root, directory, originals, tags):
     from c1_hold_timeline import score as hold
     from c2_score_window import score as invariant
+    from c2_invariant_dispositions import score as request_dispositions
     from c3_queue_score import score as queue
     from c3_admission_latency import score as review_latency
     from c4_rejection_causes import score as refusals
@@ -174,6 +175,8 @@ def ensure_scores(root, directory, originals, tags):
             continue
         if not (out / "c2" / (tag + ".json")).is_file():
             invariant(root, stage, out / "c2", out / "c1", tag)
+        if not (out / "c2_dispositions" / (tag + ".json")).is_file():
+            request_dispositions(root, out, tag)
         f = out / "c3" / (tag + ".json")
         paired = b4.get(pair_key(r["spec"]))
         if not f.is_file() or (
