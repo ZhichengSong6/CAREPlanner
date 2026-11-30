@@ -20,10 +20,10 @@ HARD_FLOOR_M = 0.005
 POINT_GRID="/care_planner/confidence_map/points"
 
 
-def states_from_point_grid(msg):
+def states_from_point_grid(msg, *, confidence_field="confidence"):
     """Decode the legacy mapper's complete effective grid with its own published center coordinates."""
     fields={f.name:f for f in msg.fields}
-    names=("x","y","z","confidence","occupancy")
+    names=("x","y","z",confidence_field,"occupancy")
     if (msg.header.frame_id.lstrip("/")!="base_link" or msg.is_bigendian or
         any(n not in fields or fields[n].datatype!=7 or fields[n].count!=1 for n in names) or
         msg.row_step!=msg.point_step*msg.width or msg.width*msg.height!=int(np.prod(replay.SHAPE))):
@@ -37,14 +37,16 @@ def states_from_point_grid(msg):
     flat=np.ravel_multi_index(indices.T,replay.SHAPE)
     if not np.all(np.bincount(flat,minlength=len(a))==1):
         raise ValueError("Legacy point grid contains duplicate or absent cells")
-    if not np.isfinite(a["confidence"]).all() or not np.isfinite(a["occupancy"]).all():
+    if not np.isfinite(a[confidence_field]).all() or not np.isfinite(a["occupancy"]).all():
         raise ValueError("Nonfinite native point-grid evidence")
     values=np.zeros(len(a),dtype=np.uint8)
-    values[flat]=np.where(a["occupancy"]>.5,2,a["confidence"]>.5).astype(np.uint8)
+    values[flat]=np.where(a["occupancy"]>.5,2,a[confidence_field]>.5).astype(np.uint8)
     return values
 
 
-def physical_streams(archive, names, lo, hi, grid_topic=GRID):
+def physical_streams(archive, names, lo, hi, grid_topic=GRID, *, point_confidence_field="confidence"):
+    if grid_topic == GRID and point_confidence_field != "confidence":
+        raise ValueError("Per-source confidence requires the native point cloud")
     states, snapshots = {}, {}
     with open_bag(archive.read("run/geometry_observations.bag")) as bag:
         for topic, msg, _ in bag.read_messages(topics=[grid_topic, JOINT_TOPIC]):
@@ -60,7 +62,8 @@ def physical_streams(archive, names, lo, hi, grid_topic=GRID):
                     raise ValueError("Conflicting measured joint states at one physical timestamp")
                 states[stamp] = value
             else:
-                values = states_from_grid(msg) if grid_topic==GRID else states_from_point_grid(msg)
+                values = states_from_grid(msg) if grid_topic==GRID else states_from_point_grid(
+                    msg, confidence_field=point_confidence_field)
                 key = (stamp, int(msg.header.seq))
                 if key in snapshots and not np.array_equal(values, snapshots[key]):
                     raise ValueError("Conflicting maps for one native grid identity")

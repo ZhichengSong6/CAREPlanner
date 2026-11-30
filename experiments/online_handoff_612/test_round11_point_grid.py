@@ -21,6 +21,16 @@ class LegacyGeometryTests(unittest.TestCase):
             self.assertEqual(states_from_point_grid(self.cloud([2,0,1])).tolist(),[0,1,2])
             with self.assertRaises(ValueError):states_from_point_grid(self.cloud([2,0,0]))
 
+    def test_raw_ray_confidence_excludes_bootstrap_and_retains_occupied(self):
+        cloud = self.cloud([2, 0, 1])
+        combined = np.frombuffer(cloud.data, dtype="<f4").reshape(3, 5)
+        cloud.data = np.column_stack((combined, [0., 1., 0.])).astype("<f4").tobytes()
+        cloud.fields.append(SimpleNamespace(name="residual_confidence", datatype=7, count=1, offset=20))
+        cloud.point_step, cloud.row_step = 24, 72
+        with patch.object(replay,"SHAPE",(3,1,1)), patch.object(replay,"LO",np.zeros(3)), patch.object(replay,"RES",1):
+            self.assertEqual(states_from_point_grid(cloud).tolist(), [0, 1, 2])
+            self.assertEqual(states_from_point_grid(cloud, confidence_field="residual_confidence").tolist(), [1, 0, 2])
+
     def test_stop_episodes_keep_closed_window_duration(self):
         self.assertEqual(runs(100,10,np.array([True,True,False,True])),[(100,120),(130,140)])
 

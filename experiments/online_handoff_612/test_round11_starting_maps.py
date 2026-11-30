@@ -4,11 +4,21 @@ import unittest
 import numpy as np
 import yaml
 
-from round11_starting_maps import prior_slack
+from round11_starting_maps import free_evidence, prior_slack
 from compute_fixed_mount_mask import RobotGeometry
 
 
 class StartingMapAttribution(unittest.TestCase):
+    def test_prior_only_dual_evidence_and_occupied_in_prior(self):
+        prior = np.array([True, True, False, True, False])
+        residual = np.array([0, 1, 1, 2, 0])
+        combined = np.array([1, 1, 1, 2, 0])
+        evidence = free_evidence(combined, residual, prior)
+        self.assertEqual(evidence["bootstrap_only_free_ids"], [0])
+        self.assertEqual(evidence["residual_free_ids"], [1, 2])
+        with self.assertRaises(ValueError):
+            free_evidence(np.array([1, 1, 1, 1, 1]), residual, prior)
+
     def test_release_write_count_and_contemporary_witness_at_the_recorded_pose(self):
         root = Path(__file__).resolve().parents[2]
         geom = RobotGeometry(
