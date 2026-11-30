@@ -183,6 +183,26 @@ print('[G1_CONTROLLER] loaded_sha256=' + loaded)
     return script.replace(anchor, proof.replace("EXPECTED_SO", repr(expected)) + anchor)
 
 
+def refresh_registered_paths(deployment,workspace,runtime,changed,digest):
+    """Pin both original-template and already-private manifest rows to the newly installed bytes."""
+    base=Path("outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime")
+    current=runtime.relative_to(workspace)
+    changed=set(map(Path,changed))
+    for group in ("files","entry_files","binaries"):
+        for item in deployment.get(group,[]):
+            if not isinstance(item,dict) or "path" not in item:
+                continue
+            path=Path(item["path"])
+            if path.is_absolute():
+                try: path=path.relative_to(workspace)
+                except ValueError: continue
+            parent=next((b for b in (current,base) if b in path.parents),None)
+            if parent is None:continue
+            rel=path.relative_to(parent)
+            if rel in changed:
+                item.update(path=str(current / rel),sha256=digest(runtime / rel))
+
+
 def run(workspace, tag, scene, stage, native, source_tree=None, safety_native=None, tracking_envelope=None,
         speed_envelope=None, braking_response=None, unified_envelope=None):
     lock_dir = workspace / ".runtime_tmp"
@@ -201,6 +221,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
     from run_realtime_timing_diagnostic import digest, launch_diagnostic, read, save
 
     folder = workspace / ".runtime_tmp" / tag
+    registered = None
+    if os.getenv("CARE_ROUND11_TRIAL_FILE"):
+        from round11_runtime import trial
+        registered = trial(workspace, tag)
     changes = {
         "CARE_HANDOFF_TIMING": "false" if stage == "baseline" else "true",
         "CARE_REPLACEMENT_DEDICATED_TICK": "true"
@@ -340,6 +364,9 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         tag=tag,
         configuration="baseline" if scene == "empty" else "height_clutter",
     )
+    if registered:
+        from round11_runtime import install_registration
+        changes.update(install_registration(workspace, folder, window, registered))
     protocol = read(folder / "protocol.json")
     protocol["windows"] = [window]
     save(folder / "protocol.json", protocol)
@@ -376,7 +403,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             if source_tree
             else Path(__file__).resolve().parents[2]
         )
-        install(runtime, checkout, native.resolve())
+        release_sources = [r for r in SOURCES if (checkout / r).is_file()] if registered else SOURCES
+        install(runtime, checkout, native.resolve(), release_sources)
         binaries = [
             Path(subdir) / entry
             for subdir in [
@@ -385,7 +413,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             ]
             for entry in [NATIVE, "optimized_trajectory_continuity_node.py"]
         ]
-        changed = [*SOURCES, *binaries, Path("devel/setup.bash")]
+        changed = [*release_sources, *binaries, Path("devel/setup.bash")]
         if tracking:
             from tracking_deployment import install_tracking
             changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
@@ -488,6 +516,16 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 temp.chmod(0o755)
                 os.replace(temp,entry)
                 changed.append(Path(directory)/name)
+        if registered:
+            from round11_runtime import install_science
+            report = read(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"]))
+            if report["pipeline"] != registered["pipeline"] or Path(report["source_tree"]).resolve() != checkout.resolve():
+                raise ValueError("Unregistered scientific executable selection")
+            additions, relays = install_science(workspace, runtime, checkout, registered, report)
+            changed.extend(additions)
+            deployment["round11_source_lineage"] = dict(
+                registered=registered, native_build_sha256=digest(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"])),
+                instrumented=report["changed_sources"], actual_python_entry_sources=relays)
         if record_world:
             from install_contact_journal import install as install_contacts
             entry, contact_metadata = install_contacts(
@@ -530,6 +568,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         deployment["round11_window"] = installed["manifest"]
         deployed = deployment.setdefault("handoff_612_changes", {})
         deployed.update({str(p): digest(runtime / p) for p in installed["changed"]})
+        refresh_registered_paths(deployment,workspace,runtime,installed["changed"],digest)
         save(folder / "deployment.json", deployment)
     try:
         receipt = launch_diagnostic(folder, window, changes)

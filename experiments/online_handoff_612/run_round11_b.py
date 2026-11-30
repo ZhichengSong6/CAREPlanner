@@ -1,0 +1,405 @@
+"""Run a registered B/C5 window and preserve its real controller, source, clock and contact evidence."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
+from run_baseline import verify_calibration_controller
+from run_round8_regression import STUDY, digest, immutable, load, save
+from score_world_contacts import contacts_reader, score as score_contacts
+
+
+def registration(root, stage, group, case, scene, repeat):
+    directory = root / STUDY / "612_round11" / stage
+    path = directory / "preregistration.json"
+    cases = [
+        r
+        for r in load(path)["rows"]
+        if (r["group"], r["case"], r["scene"], r["repeat"])
+        == (group, case, scene, repeat)
+    ]
+    if len(cases) != 1:
+        raise ValueError("Selection does not identify one registered trial")
+    return directory, path, cases[0]
+
+
+def tag_for(row, attempt):
+    scene = {"baseline": "e", "height_clutter": "h", "detour_box": "d"}[row["scene"]]
+    stem = "c621" + row["group"].lower() + row["case"] + scene + str(row["repeat"])
+    return stem + ("retry" + str(attempt - 1) if attempt > 1 else "")
+
+
+def gates(root, row):
+    d = root / STUDY / "612_round11"
+    a = load(d / "a/gate.json")
+    if a.get("qualified") is not True or a.get("renderer") != "hardware":
+        raise ValueError("Full-stack timing or equivalence has not qualified")
+    for key in (
+        "depth_equivalence_passed",
+        "map_equivalence_passed",
+        "rgb_zero_subscribers",
+    ):
+        if a.get(key) is not True:
+            raise ValueError("A evidence missing " + key)
+    if row["pipeline"] == "phase_e":
+        decision = d / "b/phase_e_scope_decision.json"
+        if not decision.exists():
+            raise ValueError(
+                "Original 1227-cell and common 291-cell protocols conflict; waiting on scope"
+            )
+        q = load(decision)
+        if q.get("approved_mode") != "common_291":
+            raise ValueError(
+                "Released-phase setup must follow the recorded user decision"
+            )
+    if row["stage"] == "c5":
+        gate = load(d / "c/c5_release.json")
+        if gate.get("authorized") is not True:
+            raise ValueError("C5 interventions are not yet frozen")
+    return a
+
+
+def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
+    out = root / STUDY / "612_round11"
+    folder = root / ".runtime_tmp" / tag
+    pipeline = row["pipeline"]
+    native_file = out / "b/build" / pipeline / "native.json"
+    runtime = root / ".runtime_tmp/c621_build" / pipeline
+    model = load(root / STUDY / "612_round10/j1/i3a/deployment.json")
+    selected = directory / "inputs" / (tag + ".json")
+    immutable(selected, dict(tag=tag, row=row, registration_sha256=digest(pr)))
+    env = {
+        "CARE_ROUND11_TRIAL_FILE": str(selected),
+        "CARE_ROUND11_NATIVE_BUILD": str(native_file),
+        "CARE_SIM_CLOCK_DEADLINES": "true",
+        "CARE_HOLD_TIMELINE": "true",
+        "CARE_WINDOW_CLOCK": "sim",
+        "CARE_ENABLE_RGB": "false",
+        "CARE_RENDERER": "hardware",
+        "CARE_WINDOW_CLOCK_DIRECTORY": str(directory / "timing" / tag),
+        "CARE_FULL_WORLD_CONTACTS": "true",
+        "CARE_WORLD_CONTACT_ROOT": str(out / "contacts"),
+        "CARE_WORLD_CONTACT_PLUGIN": str(
+            root / ".runtime_tmp/libc618_contact_journal.so"
+        ),
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+    }
+    if renderer_settings:
+        for name, value in renderer_settings.items():
+            if name in env and env[name] != value:
+                raise ValueError(
+                    "The approved renderer settings alter the registered trial " + name
+                )
+            env[name] = str(value)
+    for name in (
+        "CARE_CERTIFIED_PATH_EXEC",
+        "CARE_PHASE_ENVELOPE",
+        "CARE_ORACLE_STEP",
+        "CARE_SIM_HARD_BRAKE",
+        "CARE_MONITOR_DUPLICATE_REPLAN",
+        "CARE_STOP_SWEEP_REFINEMENT",
+    ):
+        env[name] = "false"
+    legacy = pipeline in ("phase_e", "611")
+    env["CARE_CALIBRATION_CONTROLLER"] = str(not legacy).lower()
+    stage = (
+        "p0" if legacy else "speed_margin" if pipeline == "F1_F2" else "unified_margin"
+    )
+    cmd = [
+        sys.executable,
+        "-B",
+        str(Path(__file__).resolve().with_name("run_baseline.py")),
+        "--workspace",
+        str(root),
+        "--tag",
+        tag,
+        "--scene",
+        "empty" if row["scene"] == "baseline" else "clutter",
+        "--source-tree",
+        str(runtime / "tree"),
+        "--native",
+        str(runtime / "native/local_sparse_scp_planner_node"),
+        "--stage",
+        stage,
+    ]
+    if not legacy:
+        grp = "baseline" if pipeline == "F1_F2" else "g2"
+        env.update(
+            {
+                k: str(v).lower()
+                for k, v in model["groups"][grp]["stage_switches"].items()
+            }
+        )
+        calibration = (
+            root / STUDY / "612_round7/g1/brake_start_envelope.json"
+            if grp == "baseline"
+            else Path(model["approved_unified_file"])
+        )
+        if (
+            digest(calibration)
+            != model[
+                "G1_table_sha256" if grp == "baseline" else "approved_unified_sha256"
+            ]
+        ):
+            raise ValueError("Original calibration changed")
+        env["CARE_CALIBRATION_CONTROLLER_RECORD"] = str(calibration)
+        cmd.extend(
+            [
+                "--safety-native",
+                str(runtime / "safety"),
+                "--tracking-envelope",
+                str(root / STUDY / "612_round5/e1/tracking_envelope.json"),
+            ]
+        )
+        cmd.extend(
+            [
+                "--speed-envelope",
+                str(root / STUDY / "612_round6/f2/tracking_speed_envelope.json"),
+            ]
+            if grp == "baseline"
+            else ["--unified-envelope", str(calibration)]
+        )
+    if row["stage"] == "c5":
+        settings = load(out / "c/c5_release.json")
+        env.update(settings["environment"])
+    return folder, cmd, env
+
+
+def trial_score(root, directory, row, tag):
+    folder = root / ".runtime_tmp" / tag
+    p = folder / "baseline/runs" / (tag + ".json")
+    if not p.exists():
+        return dict(
+            tag=tag, valid=False, armed=False, reason="startup_without_task_receipt"
+        )
+    full = load(p)
+    data = full.get("result", {})
+    window = data.get("benchmark_window", {})
+    if not window.get("valid") or full.get("status") != "COMPLETE":
+        native = next(
+            (folder / "baseline/fixed/runtime/outputs").glob(
+                "c5_5_vbc_gcdf_regime/*/run/goal_stop_status.json"
+            ),
+            None,
+        )
+        armed = bool(
+            window.get("arm_token")
+            or (native and load(native).get("benchmark_window", {}).get("arm_token"))
+        )
+        return dict(
+            tag=tag,
+            valid=False,
+            armed=armed,
+            reason="armed_incomplete" if armed else "not_armed",
+            run_receipt=str(p),
+            original_error=full.get("error"),
+        )
+    timing = directory / "timing" / tag
+    clock = load(timing / "task_clock.json")
+    if clock["clock_domain"] != "sim" or clock["target_sim_duration_s"] != 60:
+        raise ValueError("This is not the registered 60 s simulation clock")
+    lo = clock["arm_clock_ns"]
+    end = lo + 60000000000
+    from round11_dual_clock import ClockPairs
+
+    try:
+        centered_clock = ClockPairs.load(timing / "clock_pairs.csv").interval(lo, end)
+    except ValueError as error:
+        centered_clock = dict(paired_rtf=None, evidence=str(error))
+    contact = directory.parent / "contacts"
+    msg, schema = contacts_reader(contact)
+    physical = score_contacts(root, contact, tag, msg, schema, interval_ns=(lo, end))
+    save(contact / tag / "window.json", physical)
+    ids = (
+        load(timing / "active_nodes.json")
+        if (timing / "active_nodes.json").is_file()
+        else {}
+    )
+    reason = []
+    if not clock["renderer_matches"]:
+        reason.append("renderer_not_nvidia")
+    if clock["elapsed_sim_s"] < 60 or clock["completion_clock_ns"] < end:
+        reason.append("truncated_sim_time")
+    if clock["rtf"] < 0.9:
+        reason.append("low_rtf")
+    if not physical["whole_window_source_verified"] or physical["missing_ticks"]:
+        reason.append("incomplete_physics_contact_capture")
+    comp = load(folder / "comparison.json")
+    if (str(comp["case"]), comp["seed"], full["configuration"]) != (
+        row["case"],
+        row["seed"],
+        row["scene"],
+    ):
+        raise ValueError("Wrong actual case, seed or world")
+    audited = (
+        "confidence_map_node",
+        "trajectory_vbc_selector_node",
+        "local_sparse_scp_planner_node",
+    )
+    wanted = str(row["known_ground"]).lower()
+    for node in audited:
+        obs = ids.get("nodes", {}).get("/" + node, {})
+        if not obs:
+            reason.append("absent_process_environment_" + node)
+            continue
+        env = obs["environment"]
+        if any(env.get(k) != wanted for k in GROUND_FLAGS) or any(
+            env.get(k) != "true"
+            for k in ("CARE_HOLD_TIMELINE", "CARE_SIM_CLOCK_DEADLINES")
+        ):
+            reason.append("stage_controls_mismatch_" + node)
+        if any((k in env) != row["known_ground"] for k in GROUND_PATHS):
+            reason.append("ground_surface_presence_" + node)
+        if row["known_ground"] and any(
+            obs["file_sha256"].get(k)
+            != digest(folder / "baseline/fixed/runtime" / GROUND_FILE)
+            for k in GROUND_PATHS
+        ):
+            reason.append("different_registered_ground_" + node)
+    calibrated = row["pipeline"] not in ("phase_e", "611")
+    if calibrated:
+        verify_calibration_controller(full)
+    commands = ids.get("controller_transport", {}).get("subscribers", {})
+    channel = "/care_arm/arm_group_velocity_controller/" + (
+        "command_stamped" if calibrated else "command"
+    )
+    if "/gazebo" not in commands.get(channel, []):
+        reason.append("missing_actual_controller_receiver")
+    if not window.get("arm_token"):
+        reason.append("missing_physical_arm")
+    if row["pipeline"] not in ("phase_e",):
+        trace = (
+            folder
+            / "baseline/fixed/runtime/outputs/cdf_model_ab"
+            / (tag + "_sensor_gate.jsonl")
+        )
+        gate = (
+            [json.loads(x) for x in trace.read_text().splitlines()]
+            if trace.is_file()
+            else []
+        )
+        cold = [x["state"] for x in gate if x["event"] == "armed_bounded_initial_prior"]
+        if (
+            len(cold) != 1
+            or cold[0]["prearm_free_cells"] != 291
+            or cold[0]["prearm_out_of_envelope_cells"]
+            or cold[0]["prearm_occupied_cells"]
+        ):
+            reason.append("wrong_initial_observation_prior")
+    return dict(
+        tag=tag,
+        valid=not reason,
+        armed=True,
+        reason="complete" if not reason else ",".join(reason),
+        case=row["case"],
+        scene=row["scene"],
+        seed=row["seed"],
+        group=row["group"],
+        repeat=row["repeat"],
+        strict_success=data.get("strict_success"),
+        task_success=data.get("task_success"),
+        final_position_error_m=data.get("final_position_error_m"),
+        final_orientation_error_rad=data.get("final_orientation_error_rad"),
+        first_qualified_pose_ros_ns=window.get("first_qualified_pose_ros_ns"),
+        first_confirmed_terminal_rest_ros_ns=window.get(
+            "first_confirmed_terminal_rest_ros_ns"
+        ),
+        elapsed_sim_s=clock["elapsed_sim_s"],
+        elapsed_wall_s=clock["elapsed_wall_s"],
+        rtf=clock["rtf"],
+        clock_samples=clock["clock_pairs"],
+        registered_duration_clock_pairs=centered_clock,
+        archive_sha256=data["archive_sha256"],
+        controller_channel=channel,
+        physics_ticks=physical["observed_ticks"],
+        expected_physics_ticks=physical["expected_ticks"],
+        moving_contact_frames=physical["moving_robot_contact_frames"],
+        physics_sha256=digest(contact / tag / "window.json"),
+        effective_input_sha256=digest(folder / "registered_effective_controls.json"),
+        actual_process_evidence_sha256=digest(timing / "active_nodes.json")
+        if ids
+        else None,
+        initial_prior_records=cold if row["pipeline"] != "phase_e" else None,
+    )
+
+
+def run(root, row_args, prepare=False):
+    directory, pr, row = registration(root, *row_args)
+    stem = tag_for(row, 1)
+    history = directory / "attempts" / (stem + ".json")
+    attempts = load(history) if history.is_file() else []
+    if attempts and attempts[-1]["valid"]:
+        return attempts[-1]
+    tag = tag_for(row, len(attempts) + 1)
+    settings = {} if prepare else gates(root, row)
+    folder, cmd, env = arguments(
+        root, directory, pr, row, tag, renderer_settings=settings.get("launch_env")
+    )
+    if prepare:
+        return dict(tag=tag, row=row, argv=cmd, environment=env, host_started=False)
+    native = load(Path(env["CARE_ROUND11_NATIVE_BUILD"]))
+    if (
+        not native["changed_sources"]
+        or not Path(cmd[cmd.index("--native") + 1]).is_file()
+    ):
+        raise ValueError(
+            "Missing compiled historical native with verified A6/C1 instrumentation"
+        )
+    if folder.exists():
+        cleanup = folder / "supervisor.cleanup.json"
+        if not cleanup.is_file() or load(cleanup)["remaining"]:
+            raise ValueError(
+                "A prior attempt is still active or unarchived; inspect its supervisor before using this ID"
+            )
+        scored = trial_score(root, directory, row, tag)
+        scored.update(registered=row, restored_after_supervisor_cleanup=True)
+        attempts.append(scored)
+        save(history, attempts)
+        return scored
+    save(
+        directory / "inputs" / (tag + "_actual_launch.json"),
+        dict(
+            argv=cmd,
+            environment=env,
+            source_artifacts=digest(Path(env["CARE_ROUND11_NATIVE_BUILD"])),
+            A_gate_sha256=digest(directory.parent / "a/gate.json"),
+        ),
+    )
+    log = directory / "logs" / (tag + ".log")
+    log.parent.mkdir(exist_ok=True)
+    with log.open("x") as f:
+        rc = subprocess.run(
+            cmd, cwd=root, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **env}
+        ).returncode
+    scored = trial_score(root, directory, row, tag)
+    scored.update(runner_status=rc, registered=row, log=str(log))
+    attempts.append(scored)
+    save(history, attempts)
+    return scored
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--stage", choices=("b", "c5"), default="b")
+    p.add_argument("--group", required=True)
+    p.add_argument("--case", default="014")
+    p.add_argument("--scene", default="baseline")
+    p.add_argument("--repeat", type=int, choices=(1, 2, 3), required=True)
+    p.add_argument("--prepare-only", action="store_true")
+    a = p.parse_args()
+    print(
+        json.dumps(
+            run(
+                a.workspace.resolve(),
+                (a.stage, a.group, a.case, a.scene, a.repeat),
+                a.prepare_only,
+            ),
+            indent=2,
+        )
+    )

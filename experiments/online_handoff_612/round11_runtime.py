@@ -1,0 +1,304 @@
+"""Install one registered B comparison into its own verified 611 study harness."""
+
+import os
+from pathlib import Path
+import shlex
+import shutil
+
+from round11_known_ground import patch_gate
+from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS, UNKNOWN, json_file
+from round11_sources import EDITABLE
+from run_round8_regression import STUDY, digest, immutable, load, save
+from tracking_deployment import private_directory
+
+
+RECORDER = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
+ENTRY = Path("scripts/run_phase_e_case001_r1_mainline.sh")
+GATE = Path("scripts/sensor_only_map_gate.py")
+TOPICS = (
+    "/care_planner/local_planner/hold_accounting",
+    "/care_planner/perception/task_tof_ray_observations",
+    "/care_planner/perception/valid_interval_tof_rays",
+    "/care_planner/perception/tof_ray_observations/source_provenance",
+    "/care_planner/execution/tracker_velocity_desired",
+    "/care_arm/arm_group_velocity_controller/command",
+    "/care_arm/arm_group_velocity_controller/command_stamped",
+    "/care_arm/arm_group_velocity_controller/state",
+)
+C_TOPICS = (
+    "/care_planner/local_planner/request_invariant",
+    "/care_planner/local_planner/request_invariant_state",
+    "/care_planner/final_gcdf/priority_timing",
+)
+
+
+def trial(workspace, tag):
+    pathname = os.getenv("CARE_ROUND11_TRIAL_FILE")
+    if not pathname:
+        return None
+    declared = load(Path(pathname))
+    row = declared["row"]
+    pr = workspace / STUDY / "612_round11" / row["stage"] / "preregistration.json"
+    if (
+        declared["tag"] != tag
+        or declared["registration_sha256"] != digest(pr)
+        or load(pr)["rows"].count(row) != 1
+    ):
+        raise ValueError("Missing original registered round-11 participant " + tag)
+    return row
+
+
+def put(runtime, rel, data, mode):
+    target = runtime / rel
+    private_directory(target.parent, runtime)
+    target.parent.mkdir(exist_ok=True, parents=True)
+    temp = target.with_name(target.name + ".round11-input")
+    temp.write_bytes(data)
+    temp.chmod(mode & 0o777)
+    os.replace(temp, target)
+
+
+def effective_controls(row, runtime):
+    enabled = row["known_ground"]
+    values = dict(
+        CARE_HOLD_TIMELINE="true",
+        CARE_SIM_CLOCK_DEADLINES="true",
+        CARE_GROUND_BACKEND="native",
+        CARE_RESEARCH_PROFILE="nominal_plane_point_v1",
+        CARE_ROUND11_GROUND_COMPARISON="true",
+        CARE_ROUND11_GROUND_SHA256=digest(runtime / GROUND_FILE),
+    )
+    values.update({k: str(enabled).lower() for k in GROUND_FLAGS})
+    if enabled:
+        values.update({k: str(runtime / GROUND_FILE) for k in GROUND_PATHS})
+    if row["pipeline"] in ("phase_e", "611"):
+        from run_baseline import round3_switches
+
+        values.update({name: "false" for name in round3_switches("unified_margin")})
+        values["CARE_HANDOFF_TIMING"] = "false"
+    if row["stage"] == "b":
+        values.update(
+            CARE_REQUEST_INVARIANT="false",
+            CARE_SOLVER_MARGIN_CONSISTENT="false",
+            CARE_GCDF_REVIEW_PRIORITY="false",
+        )
+    return dict(environment=values, remove=[] if enabled else list(GROUND_PATHS))
+
+
+def install_registration(workspace, folder, window, row):
+    runtime = folder / "baseline/fixed/runtime"
+    configurations = runtime.parent / "scenes.json"
+    scenes = load(configurations)
+    # Use the exact historical 007/detour static box when comparing the known
+    # successful task, including its native guard geometry and world bytes.
+    if row["scene"] == "detour_box":
+        study = (
+            workspace / "outputs/r1_full48_repaired_20261110/baseline/fixed/scenes.json"
+        )
+        original = json_file(study)[0]["configurations"]["detour_box"]
+        if digest(Path(original["world"])) != original["world_sha256"]:
+            raise ValueError(
+                "Development box differs from the independently qualified geometry"
+            )
+        scenes["configurations"]["detour_box"] = original
+        save(configurations, scenes)
+    setup = folder / "baseline/run_full48.py"
+    if row["pipeline"] == "phase_e":
+        release = workspace / ".runtime_tmp/c621_phasee_release"
+        shutil.copy2(release / "run.py", setup)
+        shutil.copy2(release / "fixed/run_study.py", runtime.parent / "run_study.py")
+        for source in (release / "fixed/runtime/outputs/cdf_model_ab").glob("*.py"):
+            shutil.copy2(source, runtime / "outputs/cdf_model_ab" / source.name)
+    source = setup.read_text()
+    if (
+        row["scene"] == "detour_box"
+        and "'detour_box'" not in source.split("--configuration", 1)[1].splitlines()[0]
+    ):
+        anchor = "'--configuration',choices=['baseline',"
+        if source.count(anchor) != 1:
+            raise ValueError("Unrecognized configuration registry")
+        source = source.replace(anchor, anchor + "'detour_box',", 1)
+    controls = effective_controls(row, runtime)
+    controls["environment"]["CARE_SENSOR_GATE_TRACE"] = str(
+        runtime / "outputs/cdf_model_ab" / (window["tag"] + "_sensor_gate.jsonl")
+    )
+    declaration = folder / "registered_effective_controls.json"
+    immutable(declaration, controls)
+    marker = "        return env\n"
+    if source.count(marker) != 1:
+        raise ValueError("Ambiguous final child process environment factory")
+    src = (
+        "        controls = json.loads((O.parent / 'registered_effective_controls.json').read_text())\n"
+        "        for name in controls['remove']: env.pop(name, None)\n"
+        "        env.update(controls['environment'])\n"
+    )
+    setup.write_text(source.replace(marker, src + marker))
+    window.update(
+        configuration=row["scene"],
+        case=row["case"],
+        seed=row["seed"],
+        repeat=row["repeat"],
+    )
+    return controls["environment"]
+
+
+def geometry_recording(source, phase, stock, stage, legacy_maps=False):
+    if phase:
+        # The release had the original full map PointCloud2 recorder. Retain it
+        # and add the shared real source gate/ROS-depth adapter from the 611.
+        start = stock.index("setsid python3 -B scripts/sensor_only_map_gate.py")
+        end = stock.index('REC_NAMES+=("/valid_interval_ray_adapter")', start)
+        end = stock.index("\n", end)
+        after = 'REC_NAMES+=("/phase_e_record_geometry")\n'
+        if source.count(after) != 1 or "scripts/sensor_only_map_gate.py" in source:
+            raise ValueError("Unexpected released sensor startup")
+        source = source.replace(after, after + stock[start:end] + "\n")
+    lines = source.splitlines(keepends=True)
+    indices = [
+        i
+        for i, x in enumerate(lines)
+        if "exec rosbag record " in x and "geometry_observations.bag" in x
+    ]
+    if len(indices) != 1:
+        raise ValueError("Cannot identify the real geometry/evidence bag")
+    i = indices[0]
+    original = lines[i]
+    topics = list(TOPICS)
+    if legacy_maps:
+        topics.append("/care_planner/confidence_map/points")
+    if stage == "c5":
+        topics.extend(C_TOPICS)
+    missing = [t for t in topics if t not in original.split()]
+    lines[i] = original.replace(
+        " __name:=phase_e_record_geometry",
+        " " + " ".join(missing) + " __name:=phase_e_record_geometry",
+        1,
+    )
+    anchor = 'REC_NAMES+=("/phase_e_record_geometry")\n'
+    if "".join(lines).count(anchor) != 1:
+        raise ValueError("Missing independent recorder process group")
+    return "".join(lines).replace(
+        anchor,
+        anchor
+        + 'setsid /usr/bin/python3 -B scripts/round11_live_identity.py --directory "${CARE_WINDOW_CLOCK_DIRECTORY}" '
+        '> "${LOG}/round11_live_identity.log" 2>&1 &\nREC_PIDS+=("$!")\n',
+    )
+
+
+def install_science(workspace, runtime, tree, row, native):
+    from private_runtime import NATIVE
+
+    recorded = native["pristine_sha256"]
+    instrumentation = native["changed_sources"]
+    if any(digest(tree / p) != sha for p, sha in instrumentation.items()):
+        raise ValueError("Clock or hold probe differs from the compiled deployment")
+    old = row["pipeline"] in ("phase_e", "611")
+    phase = row["pipeline"] == "phase_e"
+    changes = []
+    for p, sha in recorded.items():
+        current = digest(tree / p)
+        if current != sha and current != instrumentation.get(p):
+            raise ValueError("Source lineage changed " + p)
+    if old:
+        for namespace in ("src", "scripts"):
+            for src in (tree / namespace).rglob("*"):
+                if (
+                    not src.is_file()
+                    or src.suffix not in EDITABLE
+                    or "__pycache__" in src.parts
+                ):
+                    continue
+                rel = src.relative_to(tree)
+                target = runtime / rel
+                if not target.is_file() or digest(target) != digest(src):
+                    put(runtime, rel, src.read_bytes(), src.stat().st_mode)
+                    changes.append(rel)
+    for rel, item in native["binaries"].items():
+        path = Path(rel)
+        source = Path(item["file"])
+        if digest(source) != item["sha256"]:
+            raise ValueError("Changed native binary " + source.name)
+        targets = [path]
+        if len(path.parts) == 4:  # package nodes are found via either catkin prefix
+            pkg = path.parts[2]
+            targets.append(Path("devel/.private") / pkg / "lib" / pkg / path.name)
+        else:
+            mappings = {
+                "libcare_velocity_controller.so": "care_velocity_controller",
+                "libegocentric_arm_planner.so": "egocentric_arm_planner",
+            }
+            if path.name in mappings:
+                targets.append(
+                    Path("devel/.private") / mappings[path.name] / "lib" / path.name
+                )
+        for rel in targets:
+            put(runtime, rel, source.read_bytes(), 0o755)
+            changes.append(rel)
+    setup = Path("devel/setup.bash")
+    body = (
+        (runtime / setup).read_text()
+        + "\nexport LD_LIBRARY_PATH="
+        + shlex.quote(str(runtime / "devel/lib"))
+        + ':"${LD_LIBRARY_PATH:-}"\n'
+    )
+    put(runtime, setup, body.encode(), 0o755)
+    changes.append(setup)
+    if (
+        len(
+            [p for p in changes if p.parts[:2] == ("devel", "lib") and p.name == NATIVE]
+        )
+        != 1
+    ):
+        raise ValueError("Private active native planner was not installed")
+    # Catkin-generated script relays use absolute source paths from their
+    # original build. Overlays must invoke the registered, per-window scripts.
+    paths = {}
+    for package in (
+        "egocentric_arm_planner",
+        "care_visibility_cdf",
+        "care_confidence_map",
+    ):
+        for source in (runtime / "src" / package / "scripts").glob("*.py"):
+            if not (runtime / "devel/lib" / package / source.name).is_file():
+                continue
+            line = (
+                "#!/bin/sh\nexec /usr/bin/python3 "
+                + shlex.quote(str(source))
+                + ' "$@"\n'
+            ).encode()
+            for rel in [
+                Path("devel/lib") / package / source.name,
+                Path("devel/.private") / package / "lib" / package / source.name,
+            ]:
+                put(runtime, rel, line, 0o755)
+                changes.append(rel)
+            paths[str(source.relative_to(runtime))] = digest(source)
+    stock = workspace / UNKNOWN / "baseline/fixed/runtime"
+    if phase:
+        # The original launch always overwrote the source path with its much
+        # larger prior. This experiment explicitly registers the common 291-cell
+        # cold start; retain the phase-E default when the variable is absent.
+        src = (runtime / ENTRY).read_text()
+        a = 'export CONFIDENCE_MAP_CONFIG_FILE="${REPO}/src/care_confidence_map/config/confidence_map_static_box_ray.yaml"'
+        b = 'export CONFIDENCE_MAP_CONFIG_FILE="${CONFIDENCE_MAP_CONFIG_FILE:-${REPO}/src/care_confidence_map/config/confidence_map_static_box_ray.yaml}"'
+        if src.count(a) != 1:
+            raise ValueError("Released phase-E prior selection changed")
+        put(runtime, ENTRY, src.replace(a, b).encode(), 0o755)
+        changes.append(ENTRY)
+    gate = patch_gate((stock / GATE).read_text())
+    put(runtime, GATE, gate.encode(), 0o755)
+    helper = GATE.with_name("round11_known_ground.py")
+    put(runtime, helper, Path(__file__).with_name(helper.name).read_bytes(), 0o644)
+    identity = GATE.with_name("round11_live_identity.py")
+    put(runtime, identity, Path(__file__).with_name(identity.name).read_bytes(), 0o755)
+    changes.extend([GATE, helper, identity])
+    recorder = geometry_recording(
+        (runtime / RECORDER).read_text(),
+        phase,
+        (stock / RECORDER).read_text(),
+        row["stage"],
+        legacy_maps=old,
+    )
+    put(runtime, RECORDER, recorder.encode(), 0o755)
+    changes.append(RECORDER)
+    return list(dict.fromkeys(changes)), paths

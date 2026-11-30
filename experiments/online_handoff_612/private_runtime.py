@@ -15,7 +15,7 @@ SOURCES = [
 ]
 
 
-def install(runtime, source, binary):
+def install(runtime, source, binary, sources=None):
     devel = runtime / "devel"
     if not devel.is_symlink():
         raise ValueError("Expected a freshly prepared private study deployment")
@@ -26,7 +26,7 @@ def install(runtime, source, binary):
     for item in original.iterdir():
         if item.name not in (".catkin", "lib", ".private", "setup.bash"):
             (devel / item.name).symlink_to(item)
-    for rel in SOURCES:
+    for rel in (SOURCES if sources is None else sources):
         target = runtime / rel
         if target.is_symlink():
             target.unlink()

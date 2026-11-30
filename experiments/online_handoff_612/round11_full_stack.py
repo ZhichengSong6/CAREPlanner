@@ -25,7 +25,7 @@ def arguments(workspace, tag, renderer, enable_rgb, scene, destination):
                CARE_WINDOW_CLOCK_DIRECTORY=str(directory), OPENBLAS_NUM_THREADS="1")
     for key in ("CARE_PHASE_ENVELOPE","CARE_CERTIFIED_PATH_EXEC","CARE_ORACLE_STEP","CARE_MONITOR_DUPLICATE_REPLAN"):
         env[key] = "false"
-    script = Path(__file__).with_name("run_baseline.py")
+    script = Path(__file__).resolve().with_name("run_baseline.py")
     args = [sys.executable, "-B", str(script), "--workspace", str(workspace), "--tag", tag, "--scene", scene,
             "--stage", group["stage"], "--source-tree", group["source"], "--native", group["native"],
             "--safety-native", group["safety_native"], "--tracking-envelope", str(study / "612_round5/e1/tracking_envelope.json"),

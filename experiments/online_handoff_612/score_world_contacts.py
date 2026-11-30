@@ -110,7 +110,7 @@ def clock_coverage(start, end, step, stamps):
     )
 
 
-def score(workspace, root, tag, message_type, schema_sha):
+def score(workspace, root, tag, message_type, schema_sha, *, interval_ns=None):
     data = root / tag
     trial = workspace / ".runtime_tmp" / tag
     receipt_path = trial / "baseline/runs" / f"{tag}.json"
@@ -125,6 +125,10 @@ def score(workspace, root, tag, message_type, schema_sha):
     if not official.get("valid"):
         raise ValueError(f"No completed official task interval for {tag}")
     start, end = official["start_ros_ns"], official["end_ros_ns"]
+    if interval_ns is not None:
+        start, end = interval_ns
+        if not isinstance(start, int) or not isinstance(end, int) or start >= end:
+            raise ValueError("Invalid physical clock interval")
     urdf = trial / "baseline/fixed/runtime/src/arm_description/urdf/Arm.urdf"
     urdf_bytes = urdf.read_bytes()
     roles = robot_roles(urdf_bytes)

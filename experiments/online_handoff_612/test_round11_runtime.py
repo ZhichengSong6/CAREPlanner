@@ -1,0 +1,128 @@
+import ast
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from round11_known_ground import ground_mode
+from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
+from round11_runtime import effective_controls, geometry_recording, install_registration
+from run_round11_b import tag_for
+from run_baseline import refresh_registered_paths
+from run_round8_regression import digest
+from round11_dual_clock import ClockPairs
+
+
+class StagingTests(unittest.TestCase):
+    def test_manifest_refreshes_both_references_after_clock_installation(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current = root / ".runtime_tmp/tag/baseline/fixed/runtime"
+            rel = Path("scripts/run_phase_c4_4_verified_regime_smoke.sh")
+            (current / rel).parent.mkdir(parents=True)
+            (current / rel).write_text("final")
+            old = Path(
+                "outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime"
+            )
+            obj = dict(
+                files=[dict(path=str(old / rel), sha256="old")],
+                entry_files=[
+                    dict(path=str(current.relative_to(root) / rel), sha256="middle")
+                ],
+            )
+            refresh_registered_paths(obj, root, current, [rel], digest)
+            for rows in obj.values():
+                self.assertEqual(
+                    rows,
+                    [
+                        dict(
+                            path=str((current / rel).relative_to(root)),
+                            sha256=digest(current / rel),
+                        )
+                    ],
+                )
+
+    def test_dual_clock_does_not_extrapolate_an_unrecorded_endpoint(self):
+        c = ClockPairs(
+            [{"clock_ns": r, "monotonic_ns": 2 * r + 5} for r in (10, 20, 30)]
+        )
+        self.assertEqual(c.interval(15, 25)["paired_rtf"], 0.5)
+        with self.assertRaises(ValueError):
+            c.interval(15, 31)
+
+    def test_independent_seed_world_and_actual_ground_source(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            runtime = folder / "baseline/fixed/runtime"
+            (runtime / GROUND_FILE).parent.mkdir(parents=True)
+            (runtime / GROUND_FILE).write_text("survey geometry")
+            (runtime.parent / "scenes.json").write_text(
+                '{"configurations":{"baseline":{}}}'
+            )
+            wrapper = folder / "baseline/run_full48.py"
+            orig = "import json\nfrom pathlib import Path\nO = Path(__file__).parent\ndef capture():\n    def environment():\n        env={'CARE_ANALYTIC_GROUND_APPLY':'false'}\n        return env\n    return environment()\n"
+            wrapper.write_text(orig)
+            row = dict(
+                stage="b",
+                group="B3",
+                case="014",
+                scene="baseline",
+                seed=2026112620,
+                pipeline="611",
+                known_ground=True,
+                repeat=2,
+            )
+            window = {"tag": tag_for(row, 1)}
+            install_registration(folder, folder, window, row)
+            scope = {"__file__": str(wrapper)}
+            exec(compile(ast.parse(wrapper.read_text()), str(wrapper), "exec"), scope)
+            plan = scope["capture"]()
+            self.assertEqual(
+                {k: plan[k] for k in GROUND_FLAGS}, dict.fromkeys(GROUND_FLAGS, "true")
+            )
+            self.assertTrue(ground_mode(plan)["enabled"])
+            self.assertEqual(plan["CARE_HANDOFF_TIMING"], "false")
+            self.assertEqual(plan["CARE_UNIFIED_MARGIN"], "false")
+            self.assertEqual(plan["CARE_GCDF_REVIEW_PRIORITY"], "false")
+            self.assertEqual(
+                (window["case"], window["seed"], window["configuration"]),
+                ("014", 2026112620, "baseline"),
+            )
+            row["known_ground"] = False
+            off = effective_controls(row, runtime)
+            self.assertEqual(set(off["remove"]), set(GROUND_PATHS))
+            self.assertFalse(ground_mode(off["environment"])["enabled"])
+            self.assertEqual(tag_for(row, 3), "c621b3014e2retry2")
+
+    def test_source_recorder_keeps_one_gate_and_separates_C5(self):
+        old = (
+            'setsid bash -lc "exec rosbag record -O geometry_observations.bag /clock /tf'
+            ' __name:=phase_e_record_geometry" &\nREC_NAMES+=("/phase_e_record_geometry")\n'
+        )
+        new = (
+            old
+            + 'setsid python3 -B scripts/sensor_only_map_gate.py > out &\nREC_PIDS+=("$!")\n'
+            'REC_NAMES+=("/sensor_only_map_gate")\nsetsid python3 -B scripts/valid_ray_node.py > out &\n'
+            'REC_PIDS+=("$!")\nREC_NAMES+=("/valid_interval_ray_adapter")\n'
+        )
+        for stage, phase, src in (
+            ("b", True, old),
+            ("b", False, new),
+            ("c5", False, new),
+        ):
+            result = geometry_recording(src, phase, new, stage, legacy_maps=phase)
+            self.assertEqual(result.count("scripts/sensor_only_map_gate.py"), 1)
+            self.assertEqual(result.count("scripts/round11_live_identity.py"), 1)
+            self.assertEqual(
+                result.count("/care_planner/local_planner/hold_accounting"), 1
+            )
+            self.assertEqual(
+                result.count("/care_planner/final_gcdf/priority_timing"),
+                int(stage == "c5"),
+            )
+            self.assertEqual(
+                result.count("/care_planner/confidence_map/points"), int(phase)
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
