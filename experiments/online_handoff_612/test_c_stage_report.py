@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from c_stage_report import controls, margin_dominates, registered, save
+from c_stage_report import cohort_gates, controls, margin_dominates, registered, save
 from freeze_c5_selection import freeze, selection
-from c_group_diagnostics import diagnostics, margin_blockers
+from c_group_diagnostics import diagnostics, margin_blockers, measured_motion
 
 
 class CStageTests(unittest.TestCase):
@@ -74,6 +74,20 @@ class CStageTests(unittest.TestCase):
             self.assertEqual(
                 outcomes, {"native_terminal": "3", "last_terminal_per_solved": "2"}
             )
+
+    def test_speed_bins_keep_missing_held_data_and_inclusive_threshold(self):
+        ticks = [
+            dict(
+                start_ros_ns=t * 10000000,
+                end_ros_ns=(t + 1) * 10000000,
+                peak_measured_rad_s=v,
+            )
+            for t, v in enumerate((".01", ".011", "", 0))
+        ]
+        observed = measured_motion(ticks, 0, 40000000)
+        self.assertEqual(observed["M2_near_static_bounds_ros_s"], [0.02, 0.03])
+        with self.assertRaisesRegex(ValueError, "discontinuous"):
+            measured_motion(ticks[1:], 0, 40000000)
 
     def test_repeated_margin_blocker_has_its_own_denominator_and_distance_bounds(self):
         w = dict(
@@ -180,6 +194,42 @@ class CStageTests(unittest.TestCase):
             (root / "c/c4/b51.json").write_text('{"different_evidence":true}')
             with self.assertRaisesRegex(ValueError, "source_windows"):
                 freeze(root, rows, gate)
+
+    def test_obstacle_liveness_has_no_paired_empty_gcdf_gate(self):
+        main = dict(
+            stage="c5",
+            group="C5",
+            kind="main",
+            scene="baseline",
+            tag="empty",
+            received=True,
+            q1_pass=True,
+            q2_pass=None,
+            q3_pass=True,
+        )
+        box = dict(
+            main,
+            kind="liveness",
+            scene="height_clutter",
+            tag="box",
+            q2_pass=False,
+            q3_pass=False,
+        )
+        pending = dict(main, received=False, tag=None)
+        r = cohort_gates([main, box, pending])
+        self.assertEqual(r["Q3_C5_empty_paired_B4"]["passed"], 1)
+        self.assertEqual(
+            (
+                r["Q3_C5_empty_paired_B4"]["failed"],
+                r["Q3_C5_empty_paired_B4"]["pending"],
+            ),
+            (0, 1),
+        )
+        self.assertIsNone(r["Q3_C5_empty_paired_B4"]["all_pass"])
+        self.assertIs(r["Q2_C5_all"]["all_pass"], False)
+        self.assertEqual(r["Q2_C5_all"]["failed_tags"], ["box"])
+        self.assertEqual(r["Q2_C5_all"]["unqualified_received"], 1)
+        self.assertIsNone(r["Q1_B_controls"]["all_pass"])
 
     def test_decide_margin_only_from_registered_complete_exposure(self):
         counted = dict(

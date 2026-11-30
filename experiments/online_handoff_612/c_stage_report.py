@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import csv
 import hashlib
+import gzip
 import json
 from pathlib import Path
 from statistics import median
@@ -81,6 +82,8 @@ def ensure_scores(root, directory, originals, tags):
     from c4_native_plan_ids import prepare as plan_ids
     from c_audit_admission_expiry import score as expiry
     from c_intervention_provenance import record as intervention
+    from c_group_diagnostics import measured_motion
+    from c_intervention_provenance import file_hash
 
     out = directory / "c"
     b4 = {
@@ -120,6 +123,24 @@ def ensure_scores(root, directory, originals, tags):
             "mode_qualified_latch_attribution"
         ):
             hold(root, stage, out / "c1", tag)
+        motion_bounds = out / "physical_motion" / (tag + ".json")
+        c1_source = out / "c1" / tag
+        measured = read(c1_source / "summary.json")
+        if load_if(motion_bounds).get("ticks_sha256") != measured["ticks_sha256"]:
+            ticks = c1_source / "ticks.csv.gz"
+            if file_hash(ticks) != measured["ticks_sha256"]:
+                raise ValueError("Physical sampling record differs from C1 for " + tag)
+            with gzip.open(ticks, "rt") as stream:
+                values = measured_motion(
+                    csv.DictReader(stream),
+                    measured["window_start_ros_ns"],
+                    measured["window_end_ros_ns"],
+                )
+            motion_bounds.parent.mkdir(exist_ok=True, parents=True)
+            save(
+                motion_bounds,
+                dict(values, tag=tag, ticks_sha256=measured["ticks_sha256"]),
+            )
         latency = out / "admission_review" / (tag + ".json")
         if r["spec"]["group"] in ("B4", "B5", "C5") and not latency.is_file():
             measured = read(out / "c1" / tag / "summary.json")
@@ -267,6 +288,15 @@ def assemble(directory, originals):
             stage / "metrics" / tag / "window_scores" / (tag + ".json")
         ).get("metrics", {})
         motion = load_if(stage / "metrics" / tag / "dual_motion.json")
+        direct = load_if(out / "physical_motion" / (tag + ".json"))
+        motion_source = (
+            "standard_dual_motion"
+            if motion
+            else "C1_measured_speed_bins"
+            if direct
+            else None
+        )
+        motion = motion or direct
         phys = load_if(stage / "metrics" / tag / "metrics.json")
         h = c3.get("hold", {})
         tol = c4.get("denominator_solved_dynamic_fraction")
@@ -279,6 +309,13 @@ def assemble(directory, originals):
             m1_on_time=original.get("M1_on_time"),
             m1_eligible=original.get("M1_eligible"),
             m2_sim_s=motion.get("M2_near_static_ros_s"),
+            m2_source=motion_source,
+            m2_from_c1_measured_s=direct.get("M2_near_static_ros_s"),
+            m2_standard_minus_c1_s=(
+                motion["M2_near_static_ros_s"] - direct["M2_near_static_ros_s"]
+            )
+            if motion_source == "standard_dual_motion" and direct
+            else None,
             m2_lower_sim_s=(motion.get("M2_near_static_bounds_ros_s") or [None, None])[
                 0
             ],
@@ -417,6 +454,42 @@ def controls(rows):
     return dict(groups=groups, C5_contrasts=result)
 
 
+def cohort_gates(rows):
+    c5 = [r for r in rows if r["group"] == "C5"]
+    empty = [r for r in c5 if r["kind"] == "main" and r["scene"] == "baseline"]
+    cohorts = [
+        ("Q1_B_controls", "q1_pass", [r for r in rows if r["stage"] == "b"]),
+        ("Q1_C5_all", "q1_pass", c5),
+        ("Q2_C5_all", "q2_pass", c5),
+        ("Q3_C5_empty_paired_B4", "q3_pass", empty),
+        ("Q4_C5_empty_per_solved_plan", "q4_solved_pass", empty),
+        ("Q4_C5_empty_per_final_review", "q4_final_pass", empty),
+    ]
+    result = {}
+    for name, field, group in cohorts:
+        received = [r for r in group if r["received"]]
+        flags = [r.get(field) for r in received]
+        failures = [r["tag"] for r in received if r.get(field) is False]
+        verdict = (
+            False
+            if failures
+            else True
+            if group and flags.count(True) == len(group)
+            else None
+        )
+        result[name] = dict(
+            registered=len(group),
+            received=len(received),
+            passed=flags.count(True),
+            failed=len(failures),
+            failed_tags=failures,
+            unqualified_received=flags.count(None),
+            pending=len(group) - len(received),
+            all_pass=verdict,
+        )
+    return result
+
+
 def markdown(directory, report):
     out = directory / "c"
     lines = [
@@ -475,6 +548,29 @@ def markdown(directory, report):
                 m2["n"],
             )
         )
+    lines += [
+        "",
+        "| 指标和适用窗口 | 通过 | 未通过 | 已收到但未定 | 待收 | 组判定 |",
+        "|---|---:|---:|---:|---:|---|",
+    ]
+    for title, result in report["cohort_gates"].items():
+        verdict = (
+            "通过"
+            if result["all_pass"] is True
+            else "未通过"
+            if result["all_pass"] is False
+            else "待取证"
+        )
+        lines.append(
+            "| {} | {} | {} | {} | {} | {} |".format(
+                title,
+                result["passed"],
+                result["failed"],
+                result["unqualified_received"],
+                result["pending"],
+                verdict,
+            )
+        )
     gate = report["formal_B5_margin_activation"]
     lines += [
         "",
@@ -515,6 +611,7 @@ def main():
         prearm_or_invalid_attempts=failed,
         formal_B5_margin_activation=gate,
         empty_case014=controls(rows),
+        cohort_gates=cohort_gates(rows),
         scope="All durations are simulation seconds unless marked. C5 obstacle windows score liveness. The B4 paired waiting control exists only in case014 empty. Missing measurements and zero denominators are retained as null.",
     )
     out.mkdir(exist_ok=True, parents=True)

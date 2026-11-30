@@ -12,6 +12,36 @@ def csv_table(path, columns, rows):
         w.writerows(rows)
 
 
+def measured_motion(ticks, begin, end):
+    import math
+
+    previous = begin
+    near = missing = samples = 0
+    for row in ticks:
+        a, b = int(row["start_ros_ns"]), int(row["end_ros_ns"])
+        if a != previous or not a < b <= end:
+            raise ValueError("Measured motion bins are discontinuous")
+        speed = row["peak_measured_rad_s"]
+        if speed in (None, ""):
+            missing += b - a
+        else:
+            value = float(speed)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Invalid peak measured joint speed")
+            if value <= 0.01:
+                near += b - a
+        samples += 1
+        previous = b
+    if previous != end:
+        raise ValueError("Measured motion bins end before the registered cutoff")
+    return dict(
+        measured_bins=samples,
+        missing_sim_s=missing / 1e9,
+        M2_near_static_ros_s=near / 1e9,
+        M2_near_static_bounds_ros_s=[near / 1e9, (near + missing) / 1e9],
+    )
+
+
 def margin_blockers(c4):
     from c_stage_report import distribution
 
