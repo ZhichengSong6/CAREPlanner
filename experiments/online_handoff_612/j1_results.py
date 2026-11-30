@@ -141,6 +141,11 @@ def task_rows(directory, accepted):
             row["physical_clock_s"] = (
                 clocks["end_ros_ns"] - clocks["start_ros_ns"]
             ) * 1e-9
+            if row["Z3"] == "unresolved":
+                gates = load(out / "gates" / (row["tag"] + ".json"))
+                if gates["archive_sha256"] != row["archive_sha256"]:
+                    raise ValueError("Z3 interval source mismatch " + row["tag"])
+                row["uncertain_z3"] = gates["Z3"]["possible"]
     grouped = []
     for scene in ("clutter", "empty"):
         for group in ("baseline", "g2"):
@@ -188,6 +193,10 @@ def task_rows(directory, accepted):
                     signed_commits=counts("M9_commits"),
                     R1_issued=[int(r["G3_r1_published"]) for r in part],
                     Z3_confirmed=counts("Z3_confirmed"),
+                    Z3_possible_intervals=counts("Z3_possible_intervals"),
+                    Z3_unresolved={
+                        r["tag"]: r["uncertain_z3"] for r in part if "uncertain_z3" in r
+                    },
                     L1_confirmed_s=sum(numbers("G3_L1_confirmed_s")),
                     L1_possible_s=sum(numbers("G3_L1_possible_s")),
                     L2_within_two_s=counts("G3_L2_failures_within_two_seconds"),
@@ -279,7 +288,18 @@ def directed_rows(directory, accepted):
         events = [
             dict(
                 (k, e.get(k))
-                for k in ("event", "status", "reason", "token", "path_id", "ros_ns")
+                for k in (
+                    "event",
+                    "status",
+                    "reason",
+                    "token",
+                    "path_id",
+                    "ros_ns",
+                    "elapsed_wall_s",
+                    "map_ns",
+                    "segments",
+                    "prefix_duration_s",
+                )
                 if k in e
             )
             for e in run["certifier_events"]
@@ -320,6 +340,25 @@ def directed_rows(directory, accepted):
 
 def number(value, digits=2):
     return "—" if value is None else f"{value:.{digits}f}"
+
+
+def p1_rad(session):
+    error = session.get("max_P1_rad")
+    return "—" if error is None else f"{error:.2e}"
+
+
+def stopped_at(row):
+    failures = [
+        (event["ros_ns"], event["reason"])
+        for event in row["native_outcomes"]
+        if event["event"] == "certification" and not event.get("path_id")
+    ]
+    failures.extend(
+        (review["received_ros_ns"], review["failure_kind"])
+        for review in row["candidate_review_and_profiles"]["reviews"]
+        if review["committed"] != "1"
+    )
+    return " / ".join(str(reason) for _, reason in sorted(failures)) or "—"
 
 
 def independent_floor(directory, windows):
@@ -457,27 +496,62 @@ def summarize(root, directory):
         text.append(
             f"| {group} | {scene} | {t['goal_success']}/3 | {number(100 * m1, 1) + '%' if m1 is not None else '无机会'} | {number(m['M2_near_static_s']['median'])} | {number(m['M2_hold_s']['median'])} | {number(100 * m['M11_final_position_m']['median'], 1)} | {t['signed_commits']} | {' / '.join(map(str, t['R1_issued']))} | {t['L2_within_two_s']}/{t['L2_total']} | {t['Z5_within_one_s']}/{t['Z5_total']} |"
         )
+    g2 = [t for t in tasks if t["group"] == "g2"]
+    unknown_z3 = [
+        f"{tag} 的 {start:.3f}–{end:.3f} 墙秒"
+        for t in g2
+        for tag, intervals in t["Z3_unresolved"].items()
+        for start, end in intervals
+    ]
+    native_lo = sum(r["native_floor_violation_bounds"][0] for r in floor)
+    native_hi = sum(r["native_floor_violation_bounds"][1] for r in floor)
+    state_replay_lo = sum(t["S3_floor_lower"] for t in tasks)
+    state_replay_hi = sum(t["S3_floor_upper"] for t in tasks)
+    alarms = sum(r["native_alarms"] for r in floor)
+    cleared = sum(
+        r["continuous_geometry"]["confirmed_above_h"]
+        for r in floor
+        if r["continuous_geometry"]
+    )
     text += [
         "",
         f"60 秒任务预算和近静止时间使用墙钟。十二窗实际推进的 ROS 物理时钟为 {min(t['physics_ros_s']['minimum'] for t in tasks):.2f}–{max(t['physics_ros_s']['maximum'] for t in tasks):.2f} 秒。定向路径交接和光学时刻均与本窗控制器同一 ROS 时钟对齐。",
         "",
         "M1 的中位数使用有合格相邻交接的窗口。L2 按真实起算或有归属的具名结束，Z5 按实发非零指令或具名反馈。逐窗表另列 Z5 中仅具名的次数、审核不确定的上下界、三类近静止和 R1 配对来源。[逐窗得分](i3a/windows.csv) · [中位数和范围](i3a/median_range.csv) · [配对保持变化](i3a/paired_hold_delta_s.csv) · [安全与回执汇总](summary.json)",
         "",
-        f"十二窗原生执行审核共上报 {sum(r['native_alarms'] for r in floor)} 次报警，原生判定逐次保留。对已完成连续几何复算的报警，另有 {sum(r['continuous_geometry']['confirmed_above_h'] for r in floor if r['continuous_geometry'])} 次证实整段运动保持 5 mm 净空。[原生审核](i3a/online/execution_floor/) · [全部运动连杆连续几何复核](i3a/continuous_execution_floor/)",
+        f"新配置 Z3 确认 {sum(t['Z3_confirmed'] for t in g2)} 段，可能达到 1 秒的区间上界为 {sum(t['Z3_possible_intervals'] for t in g2)} 段。"
+        + (
+            f"依据相邻记录时钟，{'、'.join(unknown_z3)}尚不能判定，全组 Z3 为 unresolved。"
+            if unknown_z3
+            else ""
+        )
+        + " [逐窗活性区间](i3a/gates/)",
         "",
-        "| 目标格 | 重复 | 安全签发段 | 经实发验证的刹车前交接 | 起动 ms | 全程 s | 预登记写入 s | 实测写入 s | 最小净距 mm | 定向结果 |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        f"十二窗原生执行审核共上报 {alarms} 次负面回执。仅从这些回执可给出的 5 mm 净空违规界为 {native_lo}–{native_hi} 次，加入既有状态重放后为 {state_replay_lo}–{state_replay_hi} 次。独立复算覆盖 {cleared}/{alarms} 次，在对应决策时刻以全图和全部运动连杆核对签发运动及制动尾段的几何范围。"
+        + (
+            f"这 {cleared} 个报警事件中低于 5 mm 的次数为 0。"
+            if cleared == alarms
+            else f"另外 {alarms - cleared} 个报警尚待几何确认。"
+        )
+        + "其他时刻的逐帧净距、全场接触和关节限位另列。[原生审核](i3a/online/execution_floor/) · [原生与几何的逐窗对照](i3a/native_vs_continuous_floor.json) · [连续几何证书](i3a/continuous_execution_floor/)",
+        "",
+        "| 目标格 | 重复 | 安全签发段 | 经实发验证的刹车前交接 | 起动 ms | P1 最大误差 rad | 全程 s | 预登记写入 s | 实测写入 s | 最小净距 mm | 定向结果 |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in directed:
         sessions = r["sessions"] or [{}]
         for s in sessions:
             score = r["P3"] if r["arm"] == "i3b" else r["confirmed_original_prediction"]
             text.append(
-                f"| {r['cell']} | {r['repeat']} | {s.get('signed_and_audited', 0)} | {s.get('tracker_strict_prebrake', 0)}/{r['mandatory_handoffs']} | {number(s.get('first_signed_to_motion_ms'), 1)} | {number(s.get('first_motion_to_final_rest_s'), 3)} | {number(r['original_prediction_s'], 3)} | {number(s.get('actual_writer_fused_s'), 3)} | {number(1000 * r['d_min_m'], 3)} | {'通过' if score else '未通过'} |"
+                f"| {r['cell']} | {r['repeat']} | {s.get('signed_and_audited', 0)} | {s.get('tracker_strict_prebrake', 0)}/{r['mandatory_handoffs']} | {number(s.get('first_signed_to_motion_ms'), 1)} | {p1_rad(s)} | {number(s.get('first_motion_to_final_rest_s'), 3)} | {number(r['original_prediction_s'], 3)} | {number(s.get('actual_writer_fused_s'), 3)} | {number(1000 * r['d_min_m'], 3)} | {'通过' if score else '未通过'} |"
             )
     text += [
         "",
         "定向表按真实会话列示，未启动或缺失的时刻以横线标记。20623 的 P3 要求同一认证路径的全部 49 次交接、13.3397 秒内到终点、原始回波证据以及原审核全部成立。16937 使用冻结协议中真实控制器起动后的写入预测。逐包表保留目标格的首次 UNKNOWN 转换、源传感器、融合时戳和全图身份。[20623 逐包与每段收据](i3b/) · [16937 逐包与每段收据](i3c/)",
+        "",
+        "表中安全签发段按首个实际执行路径的认证身份统计。恢复规划后的签发另列在对应路径的原生回执里。首版 20623 三窗的停止原因依次为 "
+        + "、".join(stopped_at(r) for r in directed if r["arm"] == "i3b")
+        + "。",
     ]
     optical = [
         s["original_optical_counts"]
@@ -485,6 +559,29 @@ def summarize(root, directory):
         if r["cell"] == 16937
         for s in r["sessions"]
     ]
+    first_handoffs = [
+        v
+        for r in directed
+        if r["cell"] == 16937
+        for s in r["sessions"]
+        for v in r["candidate_review_and_profiles"]["reviews"]
+        if v["path_id"] == s["path_id"]
+        and v["segment"] == 1
+        and v["failure_kind"] == "certified_path_handoff_missed"
+    ]
+    if first_handoffs:
+        text += [
+            "",
+            "16937 首个后继段送审时距原刹车起点还剩 "
+            + "、".join(
+                number(v["handoff_lead_at_submission_ms"], 1) for v in first_handoffs
+            )
+            + " ms。送审至收到终审结果分别用时 "
+            + "、".join(
+                number(v["submit_to_received_outcome_ms"], 1) for v in first_handoffs
+            )
+            + " ms，同一路径的首个后继段因此错过交接。",
+        ]
     text += [
         "",
         f"16937 的实测有限射线中，{sum(x['filtered_finite_traversal'] for x in optical)} 条过滤后穿过目标格，端点命中 {sum(x['filtered_hit'] for x in optical)} 条。{sum(x['no_sample_in_free_interval'] for x in optical)} 条穿越在格内的自由区间没有落入原映射器的 25 mm 采样点。目标格得到 {sum(x['free_write_rows'] for x in optical)} 条 FREE 和 {sum(x['occupied_write_rows'] for x in optical)} 条 OCCUPIED 写入。",
@@ -496,21 +593,16 @@ def summarize(root, directory):
             "",
             f"首版同种子 P3 为 {data['P3_windows']}/3。独立预登记的修订后三窗 P3 为 {data['independent_b_recovery']['P3_windows']}/3。两组各按自己的三个窗口计分。[修订预登记](i3b_recovery/recovery_protocol.json) · [全部修订回执和原始包](i3b_recovery/)",
             "",
-            "| 重复 | 完整认证曲线数 | 同身份送审回执 | 终审失败子原因 | 已签发 | 刹前交接 | 写入时间 s |",
-            "|---:|---:|---:|---|---:|---:|---:|",
+            "| 重复 | 完整认证曲线数 | 同身份送审回执 | 认证或终审停止原因 | 已签发 | 起动 ms | P1 最大误差 rad | 刹前交接 | 写入时间 s | 最小净距 mm |",
+            "|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
         ]
         for r in fixed:
             native = r["candidate_review_and_profiles"]
             rows = native["reviews"]
-            reasons = (
-                " / ".join(
-                    str(x["failure_kind"]) for x in rows if x["committed"] != "1"
-                )
-                or "—"
-            )
+            reasons = stopped_at(r)
             for session in r["sessions"] or [{}]:
                 text.append(
-                    f"| {r['repeat']} | {len(native['full_native_curves'])} | {len(rows)} | {reasons} | {session.get('signed_and_audited', 0)} | {session.get('tracker_strict_prebrake', 0)}/49 | {number(session.get('actual_writer_fused_s'), 3)} |"
+                    f"| {r['repeat']} | {len(native['full_native_curves'])} | {len(rows)} | {reasons} | {session.get('signed_and_audited', 0)} | {number(session.get('first_signed_to_motion_ms'), 1)} | {p1_rad(session)} | {session.get('tracker_strict_prebrake', 0)}/49 | {number(session.get('actual_writer_fused_s'), 3)} | {number(1000 * r['d_min_m'], 3)} |"
                 )
     (directory / "results.md").write_text("\n".join(text) + "\n")
     return data

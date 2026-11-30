@@ -2,11 +2,30 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from j1_results import enrollments, release
+from j1_results import enrollments, release, stopped_at
 from run_round8_regression import save
 
 
 class PhysicalRelease(unittest.TestCase):
+    def test_pre_candidate_certification_and_audit_failures_keep_ros_order(self):
+        row = dict(
+            native_outcomes=[
+                dict(
+                    event="certification", path_id="first", reason="direct", ros_ns=10
+                ),
+                dict(event="certification", reason="snapshot_unavailable", ros_ns=30),
+            ],
+            candidate_review_and_profiles=dict(
+                reviews=[
+                    dict(committed="1", received_ros_ns=15, failure_kind="none"),
+                    dict(
+                        committed="0", received_ros_ns=20, failure_kind="handoff_missed"
+                    ),
+                ]
+            ),
+        )
+        self.assertEqual(stopped_at(row), "handoff_missed / snapshot_unavailable")
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
