@@ -37,3 +37,10 @@
 +  ros::Time current_query_lease_start_;
    ros::WallTime current_plan_start_wall_;
    // C5.31 latency accounting for the event-driven trajectory->GCDF roundtrip.
+@@ -696,5 +697,5 @@
+     std::string owner,region;
+     ros::Time measured_stamp;
+-    ros::WallTime wall;
++    ros::Time captured_at;
+   };
+   std::vector<RepairWitness> repair_unknown_witnesses_;
