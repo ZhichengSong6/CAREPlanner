@@ -33,9 +33,9 @@ def registration_key(row):
     return tuple(row[k] for k in ("group", "kind", "case", "scene", "repeat", "seed"))
 
 
-def registered(directory):
+def registered(directory, stages=("b", "c5")):
     origins, failed = [], []
-    for name in ("b", "c5"):
+    for name in stages:
         stage = directory / name
         expected = {
             registration_key(row): row
@@ -143,7 +143,7 @@ def ensure_scores(root, directory, originals, tags):
                 dict(values, tag=tag, ticks_sha256=measured["ticks_sha256"]),
             )
         latency = out / "admission_review" / (tag + ".json")
-        if r["spec"]["group"] in ("B4", "B5", "C5") and not latency.is_file():
+        if r["spec"]["group"] in ("B4", "B5", "C5", "C5r") and not latency.is_file():
             measured = read(out / "c1" / tag / "summary.json")
             latency.parent.mkdir(exist_ok=True, parents=True)
             save(
@@ -162,7 +162,7 @@ def ensure_scores(root, directory, originals, tags):
         f = out / "c4" / (tag + ".json")
         if not f.is_file():
             mapping = original if original.is_file() else None
-            if mapping is None and r["spec"]["group"] in ("B5", "C5"):
+            if mapping is None and r["spec"]["group"] in ("B5", "C5", "C5r"):
                 mapping = plan_ids(
                     case / "baseline/fixed/runtime",
                     archive,
@@ -171,7 +171,7 @@ def ensure_scores(root, directory, originals, tags):
                 )
             if mapping is not None:
                 refusals(root, stage, tag, out / "c4", mapping)
-        if r["stage"] != "c5":
+        if r["stage"] not in ("c5", "c5r"):
             continue
         if not (out / "c2" / (tag + ".json")).is_file():
             invariant(root, stage, out / "c2", out / "c1", tag)
@@ -357,7 +357,7 @@ def assemble(directory, originals):
             q4_solved_pass=c4.get("certified_q4_solved"),
             q4_final_pass=c4.get("certified_q4_final_reviews"),
         )
-        if r["stage"] == "c5":
+        if r["stage"] in ("c5", "c5r"):
             receipt = load_if(out / "processes" / (tag + ".json"))
             for role in ("request", "priority", "solver"):
                 row["actual_" + role + "_flag_matches"] = (
@@ -587,6 +587,27 @@ def markdown(directory, report):
         "",
         "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟队深与分位数](gcdf_queue_dual_clock.csv)、[GCDF/VBC 整阶段双时钟耗时](review_stage_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[重复阻签的连杆与体素、距离与所需裕量](speed_margin_blockers.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
     ]
+    if (out / "c4r/replay_gate.json").is_file():
+        replay = read(out / "c4r/replay_gate.json")
+        numbers = replay["counts"]
+        traced = [
+            read(out / "c2_dispositions" / (tag + ".json"))
+            for tag in replay["original_windows"]
+        ]
+        faults = sum(row["faults"] for row in traced)
+        declined = sum(
+            ev["first_callback_kept_queued"] is False
+            for row in traced
+            for ev in row["records"]
+        )
+        lines.extend(
+            [
+                "",
+                f"原版 C5 六窗有 {numbers['final_wire_pure_check_same_class']} 次动态裕量拒绝在原图与送审轨迹上重现。{numbers['terminal_witness_mixed_components_select_larger_bin']} 次首个违规区间跨入了两个端点单算时均未到达的速度档。修正后有 {numbers['old_wire_fails_new_qp_constraint_on_terminal_link']} 条原始输出会在求解时被拦下。见[区间重放](c4r/replay_gate.json)和[逐轨迹样本](c4_sample_comparison/)。",
+                "",
+                f"原版六窗有 {faults} 次 100 ms 违例，随后的首个共享回调有 {declined} 次拒绝入队。原生回调未记录请求源身份。见[逐条请求](c2_dispositions/)和[修订版配对研究](../c5r/c_metrics/report.md)。",
+            ]
+        )
     (out / "report.md").write_text("\n".join(lines) + "\n")
 
 
