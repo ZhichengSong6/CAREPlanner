@@ -45,10 +45,16 @@ def armed_bounds(stage, tag, receipt):
     if not timing.is_file():
         return measured
     record = read(timing)
-    if record.get("clock_domain") != "sim" or record.get("target_sim_duration_s") != 60:
+    duration_ns = round(float(record["target_sim_duration_s"]) * 1e9)
+    if record.get("clock_domain") != "sim" or duration_ns != 60_000_000_000:
         raise ValueError("window does not have its registered 60 s simulation clock")
     start = int(record["arm_clock_ns"])
-    return dict(measured, start_ros_ns=start, end_ros_ns=start + 60_000_000_000)
+    end = start + duration_ns
+    if int(record.get("cutoff_ros_ns", end)) != end:
+        raise ValueError(
+            "Recorded exact cutoff disagrees with the registered ROS duration"
+        )
+    return dict(measured, start_ros_ns=start, end_ros_ns=end)
 
 
 def load_messages(z, topic):

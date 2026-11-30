@@ -31,8 +31,9 @@ class HoldTest(unittest.TestCase):
                 json.dumps(
                     {
                         "clock_domain": "sim",
-                        "target_sim_duration_s": 60,
+                        "target_sim_duration_s": 60.00000000000001,
                         "arm_clock_ns": 100,
+                        "cutoff_ros_ns": 60_000_000_100,
                     }
                 )
             )

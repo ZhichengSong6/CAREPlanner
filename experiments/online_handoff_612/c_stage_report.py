@@ -77,6 +77,7 @@ def ensure_scores(root, directory, originals, tags):
     from c2_score_window import score as invariant
     from c3_queue_score import score as queue
     from c4_rejection_causes import score as refusals
+    from c_audit_admission_expiry import score as expiry
 
     out = directory / "c"
     b4 = {
@@ -114,11 +115,12 @@ def ensure_scores(root, directory, originals, tags):
             raise ValueError("Armed clock evidence missing for " + tag)
         if not (out / "c1" / tag / "summary.json").is_file():
             hold(root, stage, out / "c1", tag)
-        if r["spec"]["group"] in ("B4", "B5", "C5"):
-            original = stage / "metrics" / tag / "window_scores" / (tag + ".json")
-            f = out / "c4" / (tag + ".json")
-            if original.is_file() and not f.is_file():
-                refusals(root, stage, tag, out / "c4", original)
+        if not (out / "lease_audit" / (tag + ".json")).is_file():
+            expiry(root, stage, tag, out / "lease_audit")
+        original = stage / "metrics" / tag / "window_scores" / (tag + ".json")
+        f = out / "c4" / (tag + ".json")
+        if original.is_file() and not f.is_file():
+            refusals(root, stage, tag, out / "c4", original)
         if r["stage"] != "c5":
             continue
         if not (out / "c2" / (tag + ".json")).is_file():
