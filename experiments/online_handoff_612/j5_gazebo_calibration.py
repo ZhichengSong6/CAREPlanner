@@ -1,6 +1,7 @@
 """Enroll, fit and independently validate a private, scoped 50% simulated actuator brake."""
 import argparse
 import collections
+import csv
 from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
@@ -10,11 +11,11 @@ import numpy as np
 
 from audit_g2_material import audit
 from brake_start_envelope import fit,measure
-from brake_start_trials import KINDS,MODEL,STUDY,RobotGeometry,design,screen_design,read
+from brake_start_trials import EDGES,KINDS,MODEL,STUDY,RobotGeometry,design,screen_design,read
 from calibrate_tracking_envelope import save_json,sha
 from j1_brake_holdout import motion_key,stop_evidence,unique_sources
 from refit_g2_measured_braking import adjust
-from round9_physical_sources import Trial,W
+from round9_physical_sources import LINKS,Trial,W
 
 SCHEMA="care_j5_gazebo_hard_brake_v1"
 COHORT={"main":(6205101,200),"independent":(6205191,70)}
@@ -108,7 +109,21 @@ def command_match(record, controls):
 def physical_row(job):
     folder,file,model=job;tr=Trial(folder,file);tail,physical=stop_evidence(tr)
     row=audit((folder,file,model),trial=tr,physical_tail=tail)
-    row.update(hard_brake=command_match(tr.record,tr.controls),physical=physical)
+    hard=command_match(tr.record,tr.controls)
+    if "applied_by_ns" in hard:
+        body=tr.phy[tr.phy["ns"]>=hard["applied_by_ns"]]
+        if len(tail):body=np.concatenate((body,tail))
+        if len(body):
+            accel=(body["post_v"]-body["v"])/.001
+            physical["physics_peak_abs_accel_rad_s2"]=np.max(abs(accel),axis=0).tolist()
+            physical["physics_p95_abs_accel_rad_s2"]=np.quantile(abs(accel),.95,axis=0).tolist()
+            if len(accel)>1:
+                physical["physics_peak_abs_jerk_rad_s3"]=np.max(abs(np.diff(accel,axis=0)/.001),axis=0).tolist()
+            physical["physics_dynamic_frames"]=len(body)
+    trigger_idx=int(np.searchsorted(tr.ns,tr.native["trigger_ns"]))
+    physical["trigger_link_speed_mps"]={
+        link:float(abs(tr.phy["v"][trigger_idx])@model["links"][link]["lever_m"]) for link in LINKS}
+    row.update(hard_brake=hard,physical=physical)
     return row
 
 
@@ -153,6 +168,31 @@ def assess(root,cohort):
                   physical_training_sha256=sorted(x["raw_control_sha256"] for x in rows),
                   earliest_independent_exposure="after this freeze",registered_sha256=sha(out/"registered.json"),
                   partial_research_only=sum(matched.values())!=600))
+    rate_rows=[];bin_rows=[]
+    for row in rows:
+        physical=row["physical"];hard=row["hard_brake"];by_link=physical["trigger_link_speed_mps"]
+        for link,v in by_link.items():
+            bin_rows.append(dict(trial=row["index"],kind=row["kind"],link=link,bin=int(np.searchsorted(EDGES,v)),speed_mps=v,
+                                 reaction_s=hard.get("trigger_to_actuator_s"),confirmed_actuator=hard["qualified"],
+                                 stop_observed=physical["physical_rest_confirmed"]))
+        for j,axis in enumerate(physical["joint_deceleration"]):
+            a=axis["mean_decel_rad_s2"];bound=axis["watchdog_rad_s2"]
+            rate_rows.append(dict(trial=row["index"],owner=row["actual_owner_ns"],kind=row["kind"],joint=d["joints"][j],
+                           confirmed_actuator=hard["qualified"],initial_measured_rad_s=axis["real_applied_abs_rad_s"],
+                           stable_s=axis["stable_s"],deceleration_rad_s2=a,original_hard_limit_rad_s2=bound,
+                           fraction_of_original_hard_limit=None if a is None else a/bound,
+                           requested_deceleration_rad_s2=.5*bound,command_jerk_limit_rad_s3=.5*bound/.05,
+                           physics_peak_abs_accel_rad_s2=physical.get("physics_peak_abs_accel_rad_s2",[None]*7)[j],
+                           physics_p95_abs_accel_rad_s2=physical.get("physics_p95_abs_accel_rad_s2",[None]*7)[j],
+                           physics_peak_abs_jerk_rad_s3=physical.get("physics_peak_abs_jerk_rad_s3",[None]*7)[j]))
+    for name,records in (("actual_joint_response",rate_rows),("reaction_by_link_speed",bin_rows)):
+        with (folder/(name+".csv")).open("w",newline="") as stream:
+            writer=csv.DictWriter(stream,fieldnames=list(records[0]));writer.writeheader();writer.writerows(records)
+    confirmed=[a for a in rate_rows if a["confirmed_actuator"] and a["deceleration_rad_s2"] is not None]
+    if confirmed:
+        units["moving_joint_responses"]=len(confirmed)
+        units["observed_median_deceleration_rad_s2"]=float(np.median([a["deceleration_rad_s2"] for a in confirmed]))
+        units["observed_median_fraction_configured_watchdog"]=float(np.median([a["fraction_of_original_hard_limit"] for a in confirmed]))
     units["qualified"]=(matched==counts and not any(units[k] for k in (
         "physical_rest_unconfirmed","observed_contact_trials","confirmed_overrun_trials","unresolved_material_trials","outside_domain_trials")))
     units["deploy_to_task_planner"]=False
