@@ -23,14 +23,14 @@ MAIN = "/care_planner/confidence_map/tracking_evidence"
 SHADOW = "/care_planner/confidence_map/tracking_strict_shadow"
 
 
-def run(root, out, binary, receipt, port):
+def run(root, out, binary, receipt, port, no_return=True):
     rt = default_runtime(root)
     stage = root / STUDY / "task_sweep_handoff"
     env = setup_env(rt, out, "hardware", port)
     token = uuid.uuid4().hex
     cfg = root / STUDY / "graduated_initial_prior_100mm_map.yaml"
     original = yaml.safe_load(cfg.read_text())
-    env.update(CARE_NO_RETURN_FREE="true", CARE_NO_RETURN_INTRINSICS="gazebo_square",
+    env.update(CARE_NO_RETURN_FREE=str(no_return).lower(), CARE_NO_RETURN_INTRINSICS="gazebo_square",
                CARE_NO_RETURN_OPTICS_RECEIPT=str(receipt), CARE_SENSOR_ONLY="true",
                CARE_SELF_VOLUME_ONLY="true", CARE_ANALYTIC_GROUND_APPLY="false",
                CARE_KNOWN_GROUND_ENABLED="false", CARE_TRACKING_SAFETY_MARGIN="true",
@@ -82,8 +82,10 @@ def run(root, out, binary, receipt, port):
         records = {MAIN: {}, SHADOW: {}}
         def receive(msg, topic):
             records[topic][msg.header.stamp.to_nsec()] = states_from_grid(msg)
+            if not no_return and topic==MAIN:
+                records[SHADOW][msg.header.stamp.to_nsec()] = records[MAIN][msg.header.stamp.to_nsec()]
         subs = [rospy.Subscriber(topic,PointCloud2,receive,callback_args=topic,queue_size=25)
-                for topic in records]
+                for topic in (records if no_return else (MAIN,))]
         pub = rospy.Publisher("/care_planner/benchmark/arm",String,queue_size=1,latch=True)
         rospy.wait_for_message("/care_planner/confidence_map/initial_prior_ready",Bool,timeout=45)
         wait_for(lambda: rospy.get_param(fusion+"/no_return_ready",False),20,"No finite-pixel preflight identity")
@@ -120,7 +122,8 @@ def run(root, out, binary, receipt, port):
             centers.append([p.x,p.y,p.z])
         nearest = np.linalg.norm(replay.COORDS[:,None,:]-np.array(centers)[None,:,:],axis=2).min(axis=1)
         shared = sorted(set(records[MAIN]) & set(records[SHADOW]))
-        result = dict(prearm=arm,snapshots=[])
+        result = dict(prearm=arm,snapshots=[],no_return_free=no_return,
+                      reference_is_physical_shadow=no_return)
         for when in (.5,1.,5.):
             stamp = next(s for s in shared if s >= begin+round(when*1e9))
             main, shadow = records[MAIN][stamp], records[SHADOW][stamp]

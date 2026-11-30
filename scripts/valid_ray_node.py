@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import numpy as np
 import rospy
 import tf2_ros
@@ -66,6 +67,7 @@ def convert(msg, axes, *, no_return_free=False, far=.75):
 def main():
     rospy.init_node('valid_interval_ray_adapter')
     enabled = os.getenv('CARE_NO_RETURN_FREE') == 'true'
+    pipeline_trace = os.getenv('CARE_MAP_PIPELINE_DIAGNOSTICS') == 'true'
     fusion = rospy.get_param('~fusion_node', '/tof_fusion_self_filter')
     far = float(rospy.get_param(fusion + '/no_return_free_max_depth', .75))
     if enabled and (not rospy.get_param('/use_sim_time', False)
@@ -83,6 +85,9 @@ def main():
         with lock:
             stamp = msg.header.stamp.to_nsec()
             entry = dict(input_stamp_ns=stamp, input_sha256=hashlib.sha256(msg.data).hexdigest())
+            if pipeline_trace:
+                entry.update(received_wall_ns=time.time_ns(),received_ros_ns=rospy.Time.now().to_nsec(),
+                             input_sequence=msg.header.seq)
             if not last_published_ns <= stamp <= rospy.Time.now().to_nsec() or not stamp:
                 entry.update(status='rejected', reason='nonmonotone_or_invalid_ray_stamp',
                              previous_published_ray_stamp_ns=last_published_ns)
@@ -121,6 +126,8 @@ def main():
                     source_transforms=[dict(sensor=k[0],sec=k[1],nsec=k[2],forward_axis=v.tolist()) for k,v in cache.items()],
                     finite_self_returns=int(np.sum(a['hit']==2)), output_sha256=hashlib.sha256(output.data).hexdigest())
                 pub.publish(output)
+                if pipeline_trace:
+                    entry.update(output_wall_ns=time.time_ns(),output_ros_ns=rospy.Time.now().to_nsec())
                 last_published_ns = stamp
             except Exception as e:
                 entry.update(status='rejected',reason=type(e).__name__+': '+str(e))

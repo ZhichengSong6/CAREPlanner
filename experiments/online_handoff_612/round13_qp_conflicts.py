@@ -77,9 +77,23 @@ def conflicts(problem):
         rows.append(dict(identity,family=family,bound_source=bound_source,
                          coefficients=list(zip(row.indices.tolist(),row.data.tolist())),
                          upper_bound=float(limits[i])))
-    return dict(feasible=False, conflicts=rows, initial_q_from_dynamics=problem['b'][:7],
+    variable_floors={r['index']:-r['upper_bound'] for r in rows
+                     if r['kind']=='box' and r['side']=='lower'}
+    for row in rows:
+        if row['family']=='unified_material_speed':
+            required=sum(coefficient*variable_floors.get(index,0.)
+                         for index,coefficient in row['coefficients'])
+            row['minimum_from_conflicting_bounds']=required
+            row['excess_over_speed_cap_mps']=required-row['upper_bound']
+    previous=initial_q=None
+    if a.shape[0]>=7 and a.shape[1]>=a.shape[0]+7:
+        previous=.5*(np.asarray(problem['h_l'][:7])+np.asarray(problem['h_u'][:7]))
+        velocity_first=a.shape[0]
+        initial_q=np.asarray(problem['b'][:7])+np.array([a[j,velocity_first+j] for j in range(7)])*previous
+    return dict(feasible=False, conflicts=rows,
+                planning_start_q_reconstructed=initial_q.tolist() if initial_q is not None else None,
                 query_stamp_ns=problem['query_stamp_ns'],
-                initial_velocity_from_acceleration_rows=(.5*(np.asarray(problem['h_l'][:7])+np.asarray(problem['h_u'][:7]))).tolist(),
+                previous_command_from_acceleration_rows=previous.tolist() if previous is not None else None,
                 additional_unknown_margin_hypothesis_supported=False,
                 minimality='Removing any one listed scalar inequality makes this subsystem feasible.',
                 missing_metadata=['measured velocity','non-CDF row family','exact per-row margin provenance',

@@ -10,7 +10,7 @@ from run_round8_regression import STUDY,load,save
 def report(root):
     stage=root/STUDY/'612_round13'
     rows=[]
-    for group in ('c','xf'):
+    for group in ('c','xf','route_diagnostic'):
         for attempts in sorted((stage/group/'attempts').glob('*.json')):
             for run in load(attempts):
                 tag=run['tag']
