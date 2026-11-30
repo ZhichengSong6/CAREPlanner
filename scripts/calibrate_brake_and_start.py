@@ -877,6 +877,12 @@ def main():
         save_json(path, d)
     elif args.action == "collect":
         d = read(path)
+        if d.get("schema") == "care_j1_prospective_braking_v1":
+            if os.environ.get("CARE_J1_PROSPECTIVE_BRAKES") != "true":
+                raise ValueError("Independent J1 collection requires CARE_J1_PROSPECTIVE_BRAKES=true")
+            from j1_brake_holdout import check_collect
+
+            check_collect(out, args.cohort)
         if d.get("schema") == "care_i5_prospective_plan_hold_v1":
             if os.environ.get("CARE_I5_PAIRED_ENVELOPE") != "true":
                 raise ValueError("Prospective two-speed physics collection requires CARE_I5_PAIRED_ENVELOPE=true")

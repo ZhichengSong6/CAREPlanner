@@ -38,9 +38,18 @@ def material_witness(anchor,physical,solid):
     return float(lower[winner]),float(np.max(upper)),winner
 
 
-def audit(job):
-    cohort,path,model=job;x=Trial(cohort,path);r=x.identity_record()
+def audit(job, trial=None, physical_tail=None):
+    cohort,path,model=job;x=trial if trial is not None else Trial(cohort,path);r=x.identity_record()
     r.update(domain=[],cells=[],overruns=[],uncertain=[],outside_domain_enclosures=[])
+    if physical_tail is not None and len(physical_tail):
+        if physical_tail['ns'][0]!=x.ns[-1]+1_000_000 or np.any(np.diff(physical_tail['ns'])!=1_000_000):
+            raise ValueError('Non-contiguous physical settling evidence')
+        if np.any(physical_tail['contacts']):
+            raise ValueError('Calibration contact during physical settling')
+        g,_=geometry(W/MODEL)
+        tail_geometry=g.poses(LINKS,np.vstack((physical_tail['q'],physical_tail['post_q'])))
+    else:
+        tail_geometry=None
     for link,solid,act,post,roles,inds in geometry_rows(x):
         tab=model['links'][link];cap=tab['max_calibrated_speed_mps'];lev=tab['lever_m']
         measured=np.abs(x.phy['v'])@lev;signed=np.abs(x.sv)@lev;issued=np.abs(x.prior[:,8:15])@lev
@@ -55,7 +64,21 @@ def audit(job):
             if len(outside):
                 j=int(outside[np.argmax(v[outside])]);r['domain'].append(dict(link=link,source=label,speed_mps=float(v[j]),
                        cap_mps=cap,stamp_ns=int(x.ns[j]),outside_frames=len(outside),beyond_fault_multiplier=bool(v[j]>1.05*cap)))
-        times=x.ns[inds];trajectory=np.stack((act,post),axis=1).reshape(-1,4,4)
+        times=x.ns[inds]
+        if tail_geometry is not None:
+            # Tail states extend the actual excursion of earlier owned references.
+            # They never grant ownership to new commands issued after STOPPED_HOLD.
+            tail_speed=np.maximum(np.abs(physical_tail['v'])@lev,np.abs(physical_tail['post_v'])@lev)
+            outside=np.flatnonzero(tail_speed>cap)
+            if len(outside):
+                j=int(outside[np.argmax(tail_speed[outside])])
+                r['domain'].append(dict(link=link,source='physical_settling',speed_mps=float(tail_speed[j]),
+                                     cap_mps=cap,stamp_ns=int(physical_tail['ns'][j]),outside_frames=len(outside),
+                                     beyond_fault_multiplier=bool(tail_speed[j]>1.05*cap)))
+            pre_tail,post_tail=np.split(tail_geometry[link],2)
+            act=np.concatenate((act,pre_tail));post=np.concatenate((post,post_tail))
+            times=np.concatenate((times,physical_tail['ns']))
+        trajectory=np.stack((act,post),axis=1).reshape(-1,4,4)
         step=displacements(act,post,solid)[1]
         if len(step)>1:step[:-1]+=displacements(post[:-1],act[1:],solid)[1]
         path_upper=np.cumsum(step[::-1])[::-1]
