@@ -1,13 +1,13 @@
 """Summarize true actuator responses and material bounds against the pre-holdout table."""
 import argparse
-from collections import defaultdict
+from collections import Counter,defaultdict
 from pathlib import Path
 
 import numpy as np
 from brake_start_trials import EDGES,read
 from calibrate_tracking_envelope import save_json,sha
 from j5_gazebo_calibration import LINKS,directory
-from j5_native_stop_origins import cohorts
+from j5_native_stop_origins import cohorts,inventory
 from j1_brake_holdout import motion_key
 
 
@@ -20,12 +20,13 @@ def distribution(values):
 
 
 def analyze(pool,model,routes):
-    delays=defaultdict(list);decelerations=defaultdict(list);overspeed=[];material=[]
+    delays=defaultdict(list);decelerations=defaultdict(list);overspeed=[];material=[];all_delays=[]
     summaries=[];by_kind=defaultdict(list)
     for record in pool:
         i=record["index"];kind=record["kind"];phys=record["physical"];hard=record["hard_brake"]
         keys=dict(index=i,kind=kind,owner=record["actual_owner_ns"],raw_control_sha256=record["raw_control_sha256"])
         if hard["qualified"]:
+            all_delays.append(hard["trigger_to_actuator_s"])
             for link,v in phys["trigger_link_speed_mps"].items():
                 b=int(np.searchsorted(EDGES,v));delays[link,b].append(hard["trigger_to_actuator_s"])
             for row in phys["joint_deceleration"]:
@@ -54,6 +55,7 @@ def analyze(pool,model,routes):
         return dict(n=len(rr),**{key:sum(bool(r[key]) for r in rr) for key in
               ("confirmed_material","only_interval_unresolved","outside","outside_1p05","controller_monitor_match","settled","contact")})
     return dict(counts=counts(summaries),by_kind={k:counts(v) for k,v in by_kind.items()},
+                all_trigger_to_applied_s=distribution(all_delays),
                 actual_trigger_to_applied_s=[dict(link=l,bin=b,speed_upper_mps=float(v),**distribution(delays[l,b]))
                     for l in LINKS for b,v in enumerate(EDGES)],
                 actually_moving_axes=[dict(joint=j,mean_deceleration_rad_s2=distribution([r[0] for r in vs]),
@@ -84,9 +86,19 @@ def run(root):
             if r["raw_control_sha256"] in control or key in owners:raise ValueError("Reused physical acquisition")
             control.add(r["raw_control_sha256"]);owners.add(key)
         groups[name]=analyze(rows,model,routes)
+    callbacks={}
+    for cohort in ("main","independent"):
+        counts=Counter()
+        for item in inventory(d,cohort):
+            rec=item["normalized"];owner=rec["execution_stamp_ns"]
+            cause=next(r[4] for r in rec["tracker"] if r[1]==owner and r[2] in ("STOPPING","STOPPED_HOLD"))
+            receipt=any(r[1].endswith("execution VBC stop token="+str(owner)) for r in rec["native_log"])
+            counts[item["origin"],cause,receipt]+=1
+        callbacks[cohort]=[dict(origin=k[0],tracker_stop_reason=k[1],native_vbc_callback=k[2],trials=n)
+                           for k,n in sorted(counts.items())]
     result=dict(model_sha256=sha(path),unique_physical_sources=len(control),sources={k:str(v[0]) for k,v in sources.items()},
                 unique_registered_training_motions=len(train_keys),unique_independent_motions=len(holdout_keys),
-                shared_registered_motions=0,eligible_for_online_deployment=False,
+                shared_registered_motions=0,eligible_for_online_deployment=False,scoped_native_stop_receipts=callbacks,
                 active_joint_threshold_rad_s=.01,scope="Start of stop through true measured settlement in the simulated plant. Each speed bin uses the trigger's true measured joint velocity; cap tests report the full measured/signed/issued roles.",
                 groups=groups)
     save_json(d/"physical_summary.json",result)
