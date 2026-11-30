@@ -113,6 +113,58 @@ class InvariantTest(unittest.TestCase):
         ]
         self.assertFalse(score_records(records, t, t + 200_000_000, c)["q2_pass"])
 
+    def test_uncertain_submillisecond_edge_at_100ms(self):
+        c1 = {"q2_ready_without_request_s": 0, "q1_pass": True}
+
+        def gate(i, ns, processing):
+            return dict(
+                ros_ns=str(ns),
+                seq=str(i),
+                eligible="True",
+                processing=processing,
+                event="gate",
+                violations="0",
+                unconfirmed_deadlines="0",
+            )
+
+        for end_gap, expected, seconds in (
+            (100_600_000, True, 0.0994),
+            (101_600_000, None, 0.1004),
+        ):
+            records = [
+                gate(1, 0, "True"),
+                gate(2, 1_200_000, "None"),
+                gate(3, end_gap, "True"),
+                gate(4, 180_000_000, "True"),
+            ]
+            observed = score_records(records, 0, 180_000_000, c1)
+            self.assertIs(observed["q2_pass"], expected)
+            self.assertAlmostEqual(
+                observed["longest_uncertain_condition_sim_s"], seconds
+            )
+
+    def test_verified_processing_fulfills_deadline_despite_unknown_actuator_eligibility(
+        self,
+    ):
+        records = [
+            dict(
+                ros_ns=str(i * 50_000_000),
+                seq=str(i + 1),
+                eligible="True" if i == 0 else "None",
+                processing="True",
+                event="gate",
+                violations="0",
+                unconfirmed_deadlines="0",
+            )
+            for i in range(6)
+        ]
+        result = score_records(
+            records, 0, 250_000_000, {"q2_ready_without_request_s": 0, "q1_pass": True}
+        )
+        self.assertEqual(result["uncertain_condition_sim_s"], 0.20)
+        self.assertEqual(result["uncertain_condition_permitting_idle_sim_s"], 0)
+        self.assertIs(result["q2_pass"], True)
+
     def test_raw_audit_identity_and_real_actuator_readiness(self):
         b = Successors()
         old = dict(session="s", sequence="7", raw_candidate_stamp_ns="101")

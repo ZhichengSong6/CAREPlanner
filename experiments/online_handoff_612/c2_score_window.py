@@ -37,19 +37,26 @@ def score_records(records, start, end, c1):
     seq_gaps = sum(int(b["seq"]) != int(a["seq"]) + 1 for a, b in zip(block, block[1:]))
     uncovered = 0
     eligibility_unknown = 0
+    unverified_deadline_state_ns = 0
     longest_unknown = unknown_run = eligible = 0
     possible_idle_run = 0
     contains_gap = False
     longest_ambiguous_deadline = 0
-    for n in range(start, end, TICK_NS):
-        width = min(TICK_NS, end - n)
-        t = n + width // 2
+    # The deadline is 100 ms on the native clock. A midpoint grid can round a
+    # 99.4 ms gap up to 100 ms or hide a 100.4 ms gap. Integrate the actual
+    # state transitions and the time at which each recorded gate becomes stale.
+    max_age = HEARTBEAT_NS + 2 * TICK_NS
+    cuts = {start, end}
+    for row in block:
+        stamp = int(row["ros_ns"])
+        for t in (stamp, stamp + max_age):
+            if start < t < end:
+                cuts.add(t)
+    edges = sorted(cuts)
+    for t, right in zip(edges, edges[1:]):
+        width = right - t
         ix = bisect_right(times, t) - 1
-        record = (
-            records[ix]
-            if ix >= 0 and t - times[ix] <= HEARTBEAT_NS + 2 * TICK_NS
-            else None
-        )
+        record = records[ix] if ix >= 0 and t - times[ix] < max_age else None
         if record is None:
             uncovered += width
         if record and record["eligible"] == "True":
@@ -59,12 +66,17 @@ def score_records(records, start, end, c1):
             or record["eligible"] == "None"
             or (record["eligible"] == "True" and record["processing"] == "None")
         )
-        could_be_idle = unknown or (
-            record["eligible"] == "True" and record["processing"] == "False"
+        # A real pending or running request fulfills the deadline even while
+        # actuator eligibility is unresolved. Only a gap permitting both demand
+        # and absence of processing can obscure an invariant violation.
+        could_be_idle = record is None or (
+            record["eligible"] != "False" and record["processing"] != "True"
         )
         if could_be_idle:
             possible_idle_run += width
-            contains_gap |= unknown
+            if unknown:
+                unverified_deadline_state_ns += width
+                contains_gap = True
             if contains_gap:
                 longest_ambiguous_deadline = max(
                     longest_ambiguous_deadline, possible_idle_run
@@ -103,10 +115,12 @@ def score_records(records, start, end, c1):
     return dict(
         topic=TOPIC,
         window_ros_ns=[start, end],
+        interval_clock="Exact native gate transitions and heartbeat expiry, clipped to the armed ROS interval.",
         events_in_window=len(inside),
         eligible_sim_s=eligible / 1e9,
         no_fresh_record_sim_s=uncovered / 1e9,
         uncertain_condition_sim_s=eligibility_unknown / 1e9,
+        uncertain_condition_permitting_idle_sim_s=unverified_deadline_state_ns / 1e9,
         longest_uncertain_condition_sim_s=longest_unknown / 1e9,
         longest_potential_idle_run_touching_uncertainty_sim_s=longest_ambiguous_deadline
         / 1e9,
