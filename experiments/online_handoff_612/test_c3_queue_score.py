@@ -35,6 +35,7 @@ class QueueTest(unittest.TestCase):
             return dict(
                 exclusive_sim_s={"gcdf_review": t},
                 hold_sim_s=10.0,
+                final_gcdf_bracketed_stages=3,
                 assigned_known_sim_s=10.0 - invalid,
                 missing_motion_or_tracker_possible_hold_s=0.02,
             )

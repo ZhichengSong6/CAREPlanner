@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from audit_mount_envelope import open_bag
-from c1_hold_timeline import fields, read
+from c1_hold_timeline import armed_bounds, fields, read
 
 TOPIC = "/care_planner/local_planner/request_invariant"
 HEARTBEAT_NS = 100_000_000
@@ -38,6 +38,9 @@ def score_records(records, start, end, c1):
     uncovered = 0
     eligibility_unknown = 0
     longest_unknown = unknown_run = eligible = 0
+    possible_idle_run = 0
+    contains_gap = False
+    longest_ambiguous_deadline = 0
     for n in range(start, end, TICK_NS):
         width = min(TICK_NS, end - n)
         t = n + width // 2
@@ -56,6 +59,19 @@ def score_records(records, start, end, c1):
             or record["eligible"] == "None"
             or (record["eligible"] == "True" and record["processing"] == "None")
         )
+        could_be_idle = unknown or (
+            record["eligible"] == "True" and record["processing"] == "False"
+        )
+        if could_be_idle:
+            possible_idle_run += width
+            contains_gap |= unknown
+            if contains_gap:
+                longest_ambiguous_deadline = max(
+                    longest_ambiguous_deadline, possible_idle_run
+                )
+        else:
+            possible_idle_run = 0
+            contains_gap = False
         if unknown:
             eligibility_unknown += width
             unknown_run += width
@@ -78,7 +94,7 @@ def score_records(records, start, end, c1):
         not inside
         or seq_gaps
         or counter_mismatch
-        or longest_unknown >= HEARTBEAT_NS
+        or longest_ambiguous_deadline >= HEARTBEAT_NS
         or counts["unconfirmed_deadline_and_requested"]
         or idle is None
         or not c1.get("q1_pass")
@@ -92,6 +108,8 @@ def score_records(records, start, end, c1):
         no_fresh_record_sim_s=uncovered / 1e9,
         uncertain_condition_sim_s=eligibility_unknown / 1e9,
         longest_uncertain_condition_sim_s=longest_unknown / 1e9,
+        longest_potential_idle_run_touching_uncertainty_sim_s=longest_ambiguous_deadline
+        / 1e9,
         sequence_gaps=seq_gaps,
         counter_mismatch=counter_mismatch,
         event_counts=counts,
@@ -106,7 +124,7 @@ def score(root, stage, out, c1out, tag):
         case = root / ".runtime_tmp" / tag
     rt = case / "baseline/fixed/runtime"
     rec = read(case / "baseline/runs" / (tag + ".json"))
-    window = rec["result"]["benchmark_window"]
+    window = armed_bounds(stage, tag, rec)
     saved = c1out / tag / "summary.json"
     bags = list(rt.glob("outputs/*/*live_" + tag + "/run/geometry_observations.bag"))
     if bags:

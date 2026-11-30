@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from zipfile import ZipFile
 
-from c1_hold_timeline import read, load_messages
+from c1_hold_timeline import armed_bounds, read, load_messages
 
 
 def scalar(row, field):
@@ -204,9 +204,7 @@ def score(root, stage, tag, output, scorepath=None):
         case = root / ".runtime_tmp" / tag
     rt = case / "baseline/fixed/runtime"
     archive = next(rt.glob("*live_" + tag + ".zip"))
-    window = read(case / "baseline/runs" / (tag + ".json"))["result"][
-        "benchmark_window"
-    ]
+    window = armed_bounds(stage, tag, read(case / "baseline/runs" / (tag + ".json")))
     lo, hi = int(window["start_ros_ns"]), int(window["end_ros_ns"])
     paths = [
         scorepath,

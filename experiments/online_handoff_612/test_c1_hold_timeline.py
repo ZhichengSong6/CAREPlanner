@@ -1,13 +1,14 @@
 """Check actual probe transport purity, historical source continuity and overlapping hold causes."""
 
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from zipfile import ZipFile
-from c1_hold_timeline import process, resolve
+from c1_hold_timeline import armed_bounds, process, resolve
 from c1_install_probe import CPP, HDR, instrument, original
 
 HERE = Path(__file__).resolve().parent
@@ -16,6 +17,29 @@ R = W.parents[1] if W.parent.name == ".worktrees" else W
 
 
 class HoldTest(unittest.TestCase):
+    def test_exact_registered_interval_excludes_post_arm_overshoot(self):
+        receipt = {
+            "result": {"benchmark_window": {"start_ros_ns": 91, "end_ros_ns": 99}}
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            tag = "seed2"
+            self.assertEqual(armed_bounds(stage, tag, receipt)["end_ros_ns"], 99)
+            p = stage / "timing" / tag / "task_clock.json"
+            p.parent.mkdir(parents=True)
+            p.write_text(
+                json.dumps(
+                    {
+                        "clock_domain": "sim",
+                        "target_sim_duration_s": 60,
+                        "arm_clock_ns": 100,
+                    }
+                )
+            )
+            self.assertEqual(
+                armed_bounds(stage, tag, receipt)["end_ros_ns"], 60_000_000_100
+            )
+
     def test_real_frozen_source_roundtrip_is_exact(self):
         # Old versions have fewer diagnostics. Do not substitute a contemporary
         # planner in their place.

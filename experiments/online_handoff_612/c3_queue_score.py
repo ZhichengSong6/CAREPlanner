@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 import numpy as np
 from audit_mount_envelope import open_bag
-from c1_hold_timeline import fields, read
+from c1_hold_timeline import armed_bounds, fields, read
 
 TOPIC = "/care_planner/final_gcdf/priority_timing"
 
@@ -152,7 +152,17 @@ def paired_hold(new, control):
         b4_gcdf_hold_sim_s=b,
         delta_sim_s=a - b,
         possible_delta_sim_s=[lo, hi],
-        pass_q3=True if hi <= 1.0 else False if lo > 1.0 else None,
+        matched_final_review_exposure=[
+            new.get("final_gcdf_bracketed_stages"),
+            control.get("final_gcdf_bracketed_stages"),
+        ],
+        pass_q3=False
+        if lo > 1.0
+        else True
+        if hi <= 1.0
+        and new.get("final_gcdf_bracketed_stages")
+        and control.get("final_gcdf_bracketed_stages")
+        else None,
     )
 
 
@@ -161,9 +171,7 @@ def score(root, stage, tag, c1out, paired, output):
     if not case.exists():
         case = root / ".runtime_tmp" / tag
     rt = case / "baseline/fixed/runtime"
-    window = read(case / "baseline/runs" / (tag + ".json"))["result"][
-        "benchmark_window"
-    ]
+    window = armed_bounds(stage, tag, read(case / "baseline/runs" / (tag + ".json")))
     bags = list(rt.glob("outputs/*/*live_" + tag + "/run/geometry_observations.bag"))
     if bags:
         import rosbag

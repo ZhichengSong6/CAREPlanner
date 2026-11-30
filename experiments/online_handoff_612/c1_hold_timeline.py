@@ -38,6 +38,19 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def armed_bounds(stage, tag, receipt):
+    """Prefer the registered simulation clock window, including a partially observed diagnostic attempt."""
+    measured = receipt["result"]["benchmark_window"]
+    timing = stage / "timing" / tag / "task_clock.json"
+    if not timing.is_file():
+        return measured
+    record = read(timing)
+    if record.get("clock_domain") != "sim" or record.get("target_sim_duration_s") != 60:
+        raise ValueError("window does not have its registered 60 s simulation clock")
+    start = int(record["arm_clock_ns"])
+    return dict(measured, start_ros_ns=start, end_ros_ns=start + 60_000_000_000)
+
+
 def load_messages(z, topic):
     return list(messages(z, topic)) if "run/" + topic + ".csv" in z.namelist() else []
 
@@ -80,8 +93,16 @@ def native_evidence(z, runtime, tag, historical):
         return [], "no_probe_historical"
     from audit_mount_envelope import open_bag
 
+    matches = list(
+        runtime.glob("outputs/*/*live_" + tag + "/run/geometry_observations.bag")
+    )
     path = (
-        runtime / "outputs/cdf_model_ab" / (tag + "_live") / "geometry_observations.bag"
+        matches[0]
+        if matches
+        else runtime
+        / "outputs/cdf_model_ab"
+        / (tag + "_live")
+        / "geometry_observations.bag"
     )
     member = "run/geometry_observations.bag"
     if path.is_file():
@@ -371,6 +392,9 @@ def process(z, window, probe_rows, source):
         window_end_ros_ns=end,
         step_ros_ns=STEP,
         source=source,
+        final_gcdf_bracketed_stages=sum(
+            s == "gcdf" and a < end and b > begin for a, b, s, _ in review
+        ),
         planner_samples=len(native.times),
         tracker_samples=len(tracker.times),
         hold_sim_s=held / 1e9,
@@ -411,7 +435,7 @@ def score(root, stage, output, tag, historical=False):
     receipt = read(case / "baseline/runs" / (tag + ".json"))
     with zipfile.ZipFile(arc) as z:
         probe, source = native_evidence(z, rt, tag, historical)
-        result, ticks = process(z, receipt["result"]["benchmark_window"], probe, source)
+        result, ticks = process(z, armed_bounds(stage, tag, receipt), probe, source)
     result.update(tag=tag, stage=stage.name, scene=receipt["configuration"])
     dest = output / tag
     dest.mkdir(exist_ok=True, parents=True)
