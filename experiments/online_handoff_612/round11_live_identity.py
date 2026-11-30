@@ -82,6 +82,53 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def review_processes(ids, runtime, desired, build):
+    sources = {
+        "/local_sparse_scp_planner_node": "devel/lib/egocentric_arm_planner/local_sparse_scp_planner_node",
+        "/c5_4_local_scp_cdf_selector": "devel/lib/care_collision_cdf/cpp_forbidden_voxel_gpu_shadow_node",
+        "/care_request_invariant": "src/egocentric_arm_planner/scripts/request_invariant_node.py",
+    }
+    findings, errors = {}, []
+    for node, name in sources.items():
+        observed = ids.get("nodes", {}).get(node, {})
+        environment = {k: observed.get("environment", {}).get(k) for k in desired}
+        source = str(runtime / name)
+        if name in build["binaries"]:
+            expected = build["binaries"][name]["sha256"]
+            actual = observed.get("executable_sha256")
+        else:
+            expected = build["changed_sources"][name]
+            actual = observed.get("scripts", {}).get(source)
+        if actual != expected or environment != desired:
+            errors.append("c5_active_contract_" + node.lstrip("/"))
+        findings[node] = dict(environment=environment, expected_sha256=expected,
+                              actual_sha256=actual, pid=observed.get("pid"))
+    publishers = ids.get("c5_topic_publishers", {})
+    for topic, node in C5_PUBLISHERS.items():
+        if node not in publishers.get(topic, []):
+            errors.append("c5_missing_active_publisher_" + topic.rsplit("/", 1)[-1])
+    return dict(expected_controls=desired, nodes=findings, topic_publishers=publishers, errors=errors)
+
+
+def await_c5r_processes(runtime, directory, native_file, timeout_s):
+    """Complete the active three-node identity check before publishing the real arm token."""
+    folder = Path(directory)
+    evidence = folder / "active_nodes.json"
+    deadline = time.monotonic() + timeout_s
+    while not evidence.is_file() and time.monotonic() < deadline:
+        time.sleep(.05)
+    if not evidence.is_file():
+        raise ValueError("The three active C5r process identities were not recorded before arming")
+    desired = {k:"true" for k in ("CARE_REQUEST_INVARIANT", "CARE_GCDF_REVIEW_PRIORITY",
+                                   "CARE_SOLVER_MARGIN_CONSISTENT")}
+    receipt = review_processes(json.loads(evidence.read_text()), Path(runtime), desired,
+                               json.loads(Path(native_file).read_text()))
+    receipt.update(measured_monotonic_ns=time.monotonic_ns(), source_sha256=digest(evidence))
+    (folder / "c5r_prearm.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    if receipt["errors"]:
+        raise ValueError("Active C5r process identity mismatch before arming: " + ",".join(receipt["errors"]))
+
+
 def capture(directory):
     target = Path(directory) / "active_nodes.json"
     target.parent.mkdir(parents=True, exist_ok=True)

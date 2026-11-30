@@ -101,6 +101,17 @@ def keep_recording_after_directed_session(body):
     return body.replace(before, after)
 
 
+def require_revised_processes_before_arm(body):
+    anchor = "            arm_pub = prepare_arm(args.required_recorder,"
+    if body.count(anchor) != 1:
+        raise ValueError("Cannot bind the repaired process identities to the real task arm")
+    return body.replace(anchor,
+        "            from round11_live_identity import await_c5r_processes\n"
+        "            await_c5r_processes(repo, os.environ['CARE_WINDOW_CLOCK_DIRECTORY'],\n"
+        "                                os.environ['CARE_ROUND11_NATIVE_BUILD'],\n"
+        "                                float(os.environ['CARE_ROUND11_PREARM_WALL_S']))\n" + anchor)
+
+
 def modern_ground_certificate(workspace, runtime, row):
     if row["group"] not in ("B3", "B6"):
         return None
@@ -427,6 +438,11 @@ def install_science(workspace, runtime, tree, row, native):
     if row["stage"] == "d":
         end = Path("scripts/wait_for_phase_d_goal.py")
         body = keep_recording_after_directed_session((runtime / end).read_text())
+        put(runtime, end, body.encode(), 0o755)
+        changes.append(end)
+    if row.get("series") == "c5r":
+        end = Path("scripts/wait_for_phase_d_goal.py")
+        body = require_revised_processes_before_arm((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
         changes.append(end)
     importer = Path(__file__).with_name("round11_preflight_import.py")

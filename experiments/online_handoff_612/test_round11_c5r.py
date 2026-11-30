@@ -93,6 +93,34 @@ class RevisedTrialTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_release(root)
 
+    def test_arming_requires_three_matching_observed_owners(self):
+        from round11_live_identity import await_c5r_processes, C5_PUBLISHERS
+        from round11_runtime import require_revised_processes_before_arm
+
+        marker = "            arm_pub = prepare_arm(args.required_recorder, timeout_s=20)"
+        injected = require_revised_processes_before_arm(marker)
+        self.assertLess(injected.index("await_c5r_processes(repo"), injected.index(marker))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            client = "devel/lib/care_collision_cdf/cpp_forbidden_voxel_gpu_shadow_node"
+            script = "src/egocentric_arm_planner/scripts/request_invariant_node.py"
+            spec = root / "native.json"
+            save(spec, dict(binaries={PLANNER_ENTRY:dict(sha256="new"), client:dict(sha256="frozen")},
+                            changed_sources={script:"monitor"}))
+            flags = {k:"true" for k in ("CARE_REQUEST_INVARIANT", "CARE_GCDF_REVIEW_PRIORITY",
+                                        "CARE_SOLVER_MARGIN_CONSISTENT")}
+            owners = {"/local_sparse_scp_planner_node": dict(environment=flags,executable_sha256="old"),
+                      "/c5_4_local_scp_cdf_selector": dict(environment=flags,executable_sha256="frozen"),
+                      "/care_request_invariant": dict(environment=flags,scripts={str(root/script):"monitor"})}
+            data = dict(nodes=owners, c5_topic_publishers={t:[n] for t,n in C5_PUBLISHERS.items()})
+            save(root / "active_nodes.json", data)
+            with self.assertRaises(ValueError):
+                await_c5r_processes(root, root, spec, 0)
+            owners["/local_sparse_scp_planner_node"]["executable_sha256"] = "new"
+            save(root / "active_nodes.json", data)
+            await_c5r_processes(root, root, spec, 0)
+            self.assertEqual(load(root / "c5r_prearm.json")["errors"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
