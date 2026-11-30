@@ -2,11 +2,29 @@ import unittest
 import csv
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
-from round11_outcomes import blocker_heights, configuration_summary, decision, ground_pairs
+from round11_outcomes import blocker_heights, configuration_summary, decision, ground_pairs, revised_comparison
 
 
 class GroundOutcomes(unittest.TestCase):
+    def test_revised_window_is_paired_and_preserves_original_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "c5r").mkdir()
+            a = dict(kind="main", case="014", scene="baseline", known_ground=False, repeat=1, seed=2,
+                     status="retained", group="C5", tag="original", strict=False, final_position_m=.36)
+            b = dict(a, group="C5r", tag="revised", final_position_m=.23)
+            with patch("round11_outcomes.retained", side_effect=[[a], [b]]):
+                revised_comparison(folder)
+            self.assertFalse((folder / "registered_windows.csv").exists())
+            with (folder / "c5r/paired_with_original.csv").open() as stream:
+                row, = csv.DictReader(stream)
+            self.assertAlmostEqual(float(row["final_position_m_difference"]), -.13)
+            with patch("round11_outcomes.retained", side_effect=[[a], [dict(b, seed=3)]]):
+                with self.assertRaises(ValueError):
+                    revised_comparison(folder)
+
     def test_height_distribution_counts_repeated_reviews_but_not_unresolved_map_states(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

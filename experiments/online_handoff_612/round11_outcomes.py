@@ -176,7 +176,7 @@ def retained(folder):
     return rows
 
 
-def supplement(workspace, folder):
+def supplement(workspace, folder, stages=("b", "c5")):
     from audit_final_failure_recovery import save
     from audit_round7_contacts import ground_clearance
     from round11_flange_audit import audit_enrolled
@@ -186,7 +186,7 @@ def supplement(workspace, folder):
     from round11_dual_clock import ClockPairs
     from round11_recovery_clock import project
 
-    for stage in ("b", "c5"):
+    for stage in stages:
         audit_enrolled(workspace, folder / stage)
         for row in retained(folder / stage):
             if row["status"] != "scored":
@@ -409,6 +409,42 @@ def blocker_heights(rows, folder):
             w.writerow([*key, bucket["count"], len(bucket["cells"]), len(bucket["windows"])])
 
 
+def write_rows(path, rows):
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def revised_comparison(folder):
+    """Keep the six corrected-program runs outside the original registration."""
+    original = retained(folder / "c5")
+    revised = retained(folder / "c5r")
+    def key(r):
+        return (r["case"],r["scene"],r["kind"],r["seed"],r["repeat"])
+    control = {key(r): r for r in original}
+    if set(control) != {key(r) for r in revised} or len(control) != len(revised):
+        raise ValueError("Revised and original registrations are not matched")
+    pairs = []
+    for current in revised:
+        before = control[key(current)]
+        pair = {f: current[f] for f in ("case","scene","kind","repeat","seed")}
+        pair.update(original_tag=before.get("tag"), revised_tag=current.get("tag"))
+        for metric in ("M2_near_static_sim_s","M2_hold_sim_s","M1_prebrake","final_position_m",
+                       "d_min_mm","S3_audit_violations"):
+            a, b = before.get(metric), current.get(metric)
+            pair[metric + "_original"] = a
+            pair[metric + "_revised"] = b
+            pair[metric + "_difference"] = b - a if a is not None and b is not None else None
+        pairs.append(pair)
+    out = folder / "c5r"
+    write_rows(out / "registered_windows.csv", revised)
+    write_rows(out / "paired_with_original.csv", pairs)
+    write_rows(out / "configuration_summary.csv", configuration_summary(revised))
+    blocker_heights(revised, out)
+    return sum(r["status"] == "scored" for r in revised)
+
+
 def summarize(folder):
     rows = retained(folder / "b") + retained(folder / "c5")
     groups = {
@@ -456,18 +492,8 @@ def summarize(folder):
                 else "worse_beyond_baseline_range"
             )
         matched[key] = dict(values=stats, C5_vs_B4=outcome)
-    dest = folder / "registered_windows.csv"
-    with dest.open("w", newline="") as stream:
-        writer = csv.DictWriter(
-            stream, fieldnames=list(dict.fromkeys(k for r in rows for k in r))
-        )
-        writer.writeheader()
-        writer.writerows(rows)
-    configurations = configuration_summary(rows)
-    with (folder / "configuration_summary.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=configurations[0].keys())
-        writer.writeheader()
-        writer.writerows(configurations)
+    write_rows(folder / "registered_windows.csv", rows)
+    write_rows(folder / "configuration_summary.csv", configuration_summary(rows))
     blocker_heights(rows, folder)
     data = dict(
         enrolled=len(rows),
@@ -487,9 +513,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("round", type=Path)
     parser.add_argument("--evidence-workspace", type=Path)
+    parser.add_argument("--revision", action="store_true", help="Score only the separately registered interval-speed repair")
     args = parser.parse_args()
     if args.evidence_workspace:
-        supplement(args.evidence_workspace, args.round)
+        supplement(args.evidence_workspace, args.round, ("c5r",) if args.revision else ("b", "c5"))
+    if args.revision:
+        print(revised_comparison(args.round), "/ 6 revised windows")
+        raise SystemExit(0)
     result = summarize(args.round)
     print(
         result["scored"],
