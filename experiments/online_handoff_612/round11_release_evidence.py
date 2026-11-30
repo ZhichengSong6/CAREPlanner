@@ -48,6 +48,24 @@ def build(folder):
     fix = [r for r in rows if r["group"] == "C5"]
     empty_fix = [r for r in fix if r["scene"] == "baseline"]
     results = []
+    host = json.loads((folder / "a/gate.json").read_bytes())
+    results.append(summarize("R2", "six RGB cameras", "six unused 800x600 inputs disabled",
+                             "a/rgb_subscribers.csv", [("native_subscription_graph", host["rgb_zero_subscribers"])]))
+    results.append(summarize("R3", "eight ToF heads", "depth agreement >= 99.9% and grid difference <= 0.1%",
+                             "a/gate.json", [("matched_pose_replays", host["depth_equivalence_passed"]
+                                             and host["map_equivalence_passed"])]))
+    with (folder / "a/clock_decision_sites.csv").open() as stream:
+        timers = list(csv.DictReader(stream))
+    allowed = {"sim", "sim_controller", "host_compute", "host_supervisor", "setup"}
+    results.append(summarize("T2", "inventoried deployed clock sites",
+                             "robot deadlines use simulation time with host computation and external supervision identified",
+                             "a/clock_decision_sites.csv",
+                             [(f'{r["file"]}:{r["line"]}', r["domain_with_switch"] in allowed) for r in timers]))
+    switches = (folder / "d/unit_tests.log").read_text()
+    comparison = "test_record_flag_and_same_raw_cannot_resubmit_or_skip_recovery"
+    replayed = any(comparison in s and s.endswith("ok") for s in switches.splitlines())
+    results.append(summarize("T3", "new certified handoff trace flag", "same ordered execution and re-certification decisions",
+                             "d/unit_tests.log", [("trace_on_off_fixed_inputs", replayed if switches.strip() else None)]))
 
     def add(name, label, population, predicate, text, source="registered_windows.csv"):
         rows_to_score = []
