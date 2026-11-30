@@ -14,12 +14,15 @@ from oracle_source_clock import ExposureClock
 from slow_motion_attribution import archive_case
 
 
-def extract(root, item, out):
+def extract(root, item, out, *, recording_end_ros_ns=None):
     tag = item["tag"]
     case, arc, _ = archive_case(root, tag)
     report = read(case / "baseline/runs" / (tag + ".json"))
     anchor = int(item["grid_header_ns"])
-    end = int(report["result"]["benchmark_window"]["end_ros_ns"])
+    task_end = int(report["result"]["benchmark_window"]["end_ros_ns"])
+    end = task_end if recording_end_ros_ns is None else int(recording_end_ros_ns)
+    if end < task_end:
+        raise ValueError("Extended recording ends before the task clock")
     acq = next(
         (case / "baseline/fixed/runtime/logs").glob("*/*/run/valid_interval_rays.jsonl")
     )
@@ -102,6 +105,9 @@ def extract(root, item, out):
         head_source_identities=rows,
         source="Only matching native fusion, provenance, input cloud and filtered cloud identities qualify. Actual head times are relative to the exact source grid. Repetition is explicit beyond the captured interval.",
     )
+    if recording_end_ros_ns is not None:
+        doc["task_window_end_ros_ns"] = task_end
+        doc["post_task_clock_s"] = (end - task_end) * 1.0e-9
     save_json(out / (tag + ".json"), doc)
     print(tag, doc["head_counts"], len(no_match), flush=True)
 
