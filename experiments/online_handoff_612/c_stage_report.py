@@ -78,6 +78,7 @@ def ensure_scores(root, directory, originals, tags):
     from c3_queue_score import score as queue
     from c4_rejection_causes import score as refusals
     from c_audit_admission_expiry import score as expiry
+    from c_intervention_provenance import record as intervention
 
     out = directory / "c"
     b4 = {
@@ -133,6 +134,33 @@ def ensure_scores(root, directory, originals, tags):
             paired and not load_if(f)["hold"].get("matched_final_review_exposure")
         ):
             queue(root, stage, tag, out / "c1", paired, out / "c3")
+        baseline = [
+            load_if(out / "c4" / (a["accepted"]["tag"] + ".json"))
+            for a in originals
+            if a["spec"]["group"] == "B5"
+            and a["spec"]["kind"] == "main"
+            and a["accepted"]
+        ]
+        expected_margin = margin_dominates([b for b in baseline if b])[
+            "margin_is_principal"
+        ]
+        receipt = out / "processes" / (tag + ".json")
+        saved = load_if(receipt)
+        if not saved or saved["processes"]["solver"]["expected"] != expected_margin:
+            timeline = read(out / "c1" / tag / "summary.json")
+            bounds = (timeline["window_start_ros_ns"], timeline["window_end_ros_ns"])
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            save(
+                receipt,
+                intervention(
+                    root,
+                    stage,
+                    tag,
+                    bounds,
+                    expected_margin,
+                    e.get("actual_process_evidence_sha256"),
+                ),
+            )
 
 
 def distribution(values):
@@ -264,6 +292,17 @@ def assemble(directory, originals):
             q4_solved_pass=c4.get("certified_q4_solved"),
             q4_final_pass=c4.get("certified_q4_final_reviews"),
         )
+        if r["stage"] == "c5":
+            receipt = load_if(out / "processes" / (tag + ".json"))
+            for role in ("request", "priority", "solver"):
+                row["actual_" + role + "_flag_matches"] = (
+                    receipt.get("processes", {}).get(role, {}).get("matches_expected")
+                )
+            row["native_scp_margin_iterations"] = (
+                receipt.get("margin_events", {}).get("physical_constraint_events")
+                if receipt.get("native_solver_log_sha256")
+                else None
+            )
         for cause, value in c1.get("exclusive_sim_s", {}).items():
             row["hold_" + cause + "_sim_s"] = value
         rows.append(row)
@@ -422,7 +461,7 @@ def markdown(directory, report):
             gate["unresolved"],
         ),
         "",
-        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv) 和 [第十轮同流程回放](round10_replay_summary.json)。",
+        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
     ]
     (out / "report.md").write_text("\n".join(lines) + "\n")
 
