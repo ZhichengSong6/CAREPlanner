@@ -1,6 +1,9 @@
 #include <care_collision_cdf/QueryCollisionCDFPairs.h>
-#include <mutex>
+#include "gcdf_review_priority.hpp"
+#include "gcdf_review_callback_queue.hpp"
+#include <ros/callback_queue.h>
 #include <ros/ros.h>
+#include <ros/spinner.h>
 
 #include <care_collision_cdf/CollisionCDFConstraintBatch.h>
 #include <care_collision_cdf/CollisionCDFWitnessRequest.h>
@@ -326,8 +329,25 @@ class CppForbiddenVoxelGpuShadow {
         ros::Duration(1.0 / rate_hz_),
         &CppForbiddenVoxelGpuShadow::timerCallback, this);
 
-    if(std::getenv("CARE_NATIVE_VIEW_SELECTION") && std::string(std::getenv("CARE_NATIVE_VIEW_SELECTION"))=="true")
-      preview_service_=nh_.advertiseService("/care_planner/collision_cdf/query_pairs",&CppForbiddenVoxelGpuShadow::previewPairs,this);
+    const char* priority = std::getenv("CARE_GCDF_REVIEW_PRIORITY");
+    priority_enabled_ = priority && std::string(priority) == "true";
+    if (priority_enabled_) {
+      timing_pub_ = nh_.advertise<std_msgs::String>("/care_planner/final_gcdf/priority_timing", 256);
+    }
+    if (std::getenv("CARE_NATIVE_VIEW_SELECTION") && std::string(std::getenv("CARE_NATIVE_VIEW_SELECTION"))=="true") {
+      if (priority_enabled_) {
+        // Only bulk previews leave the original single callback thread. Map,
+        // witness and final/execution channels retain their serialization.
+        preview_node_.reset(new ros::NodeHandle(nh_));
+        preview_node_->setCallbackQueue(&preview_queue_);
+        preview_service_ = preview_node_->advertiseService("/care_planner/collision_cdf/query_pairs",
+            &CppForbiddenVoxelGpuShadow::previewPairs, this);
+        preview_spinner_.reset(new ros::AsyncSpinner(1, &preview_queue_));
+        preview_spinner_->start();
+      } else {
+        preview_service_=nh_.advertiseService("/care_planner/collision_cdf/query_pairs",&CppForbiddenVoxelGpuShadow::previewPairs,this);
+      }
+    }
 
     ROS_WARN_STREAM(
         "[C5.2h C++] READY rate=" << rate_hz_
@@ -349,6 +369,10 @@ class CppForbiddenVoxelGpuShadow {
   }
 
   ~CppForbiddenVoxelGpuShadow() {
+    if (preview_spinner_) {
+      preview_service_.shutdown();
+      preview_spinner_->stop();
+    }
     closeGpuSocket();
   }
 
@@ -399,6 +423,7 @@ class CppForbiddenVoxelGpuShadow {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_anchor_cloud_ = msg;
       latest_anchor_received_ = ros::Time::now();
+      if (priority_enabled_) latest_anchor_received_wall_ = Clock::now();
     }
     processPendingNow();
   }
@@ -419,6 +444,7 @@ class CppForbiddenVoxelGpuShadow {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_final_anchor_cloud_ = msg;
       latest_final_anchor_received_ = ros::Time::now();
+      if (priority_enabled_) latest_final_anchor_received_wall_ = Clock::now();
     }
     processPendingNow();
   }
@@ -428,6 +454,7 @@ class CppForbiddenVoxelGpuShadow {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_execution_anchor_cloud_ = msg;
       latest_execution_anchor_received_ = ros::Time::now();
+      if (priority_enabled_) latest_execution_anchor_received_wall_ = Clock::now();
     }
     processPendingNow();
   }
@@ -1010,10 +1037,73 @@ class CppForbiddenVoxelGpuShadow {
     }
   }
 
+  struct ReviewJob {
+    ReviewJob(GcdfReviewPriority& lane, GcdfReviewPriority::Rank rank, std::string kind, uint64_t owner)
+        : ticket(lane, rank), channel(std::move(kind)), owner_ns(owner),
+          reserve_wall(Clock::now()), reserve_ros(ros::Time::now()) {}
+    GcdfReviewPriority::Ticket ticket;
+    std::string channel;
+    uint64_t owner_ns;
+    Clock::time_point reserve_wall;
+    ros::Time reserve_ros;
+    Clock::time_point arrival_wall;
+    ros::Time arrival_ros;
+  };
+
+  std::unique_ptr<ReviewJob> reserveReview(GcdfReviewPriority::Rank rank, const char* channel, uint64_t owner) {
+    return priority_enabled_ ? std::unique_ptr<ReviewJob>(new ReviewJob(priority_lane_, rank, channel, owner)) : nullptr;
+  }
+
+  bool scheduledQuery(ReviewJob* job, const std::vector<float>& rows, std::size_t pairs,
+                      std::vector<float>* distances, std::vector<float>* gradients,
+                      double* ipc_ms, ResponseHeader* header) {
+    if (!job) return queryGpu(rows, pairs, distances, gradients, ipc_ms, header);
+    auto ready_wall = Clock::now();
+    auto ready_ros = ros::Time::now();
+    job->ticket.acquire();
+    auto start_wall = Clock::now();
+    auto start_ros = ros::Time::now();
+    bool ok = queryGpu(rows, pairs, distances, gradients, ipc_ms, header);
+    auto end_wall = Clock::now();
+    auto end_ros = ros::Time::now();
+    job->ticket.finish();
+    std::ostringstream line;
+    line << std::setprecision(15) << "seq=" << job->ticket.id() << " channel=" << job->channel
+         << " anchor_stamp_ns=" << job->owner_ns << " pairs=" << pairs << " success=" << ok
+         << " enqueued_ros_ns=" << job->reserve_ros.toNSec() << " ready_ros_ns=" << ready_ros.toNSec()
+         << " start_ros_ns=" << start_ros.toNSec() << " end_ros_ns=" << end_ros.toNSec()
+         << " prepare_wall_ms=" << msBetween(job->reserve_wall, ready_wall)
+         << " wait_wall_ms=" << msBetween(ready_wall, start_wall)
+         << " gpu_wall_ms=" << msBetween(start_wall, end_wall)
+         << " queued_before=" << job->ticket.waiting_ahead << " active_before=" << job->ticket.gpu_active
+         << " queued_at_start=" << job->ticket.waiting_at_start;
+    if (!job->arrival_ros.isZero()) {
+      line << " anchor_received_ros_ns=" << job->arrival_ros.toNSec()
+           << " anchor_dispatch_wall_ms=" << msBetween(job->arrival_wall, job->reserve_wall);
+    }
+    if (const auto* arrival = GcdfBulkCallbackQueue::current()) {
+      line << " transport_enqueued_ros_ns=" << arrival->ros.toNSec()
+           << " transport_wait_wall_ms=" << msBetween(arrival->wall, job->reserve_wall)
+           << " transport_queued_before=" << arrival->queued_before;
+    }
+    std_msgs::String msg;
+    msg.data = line.str();
+    timing_pub_.publish(msg);
+    return ok;
+  }
+
+  bool priority_enabled_ = false;
+  GcdfReviewPriority priority_lane_;
+  GcdfBulkCallbackQueue preview_queue_;
+  std::unique_ptr<ros::NodeHandle> preview_node_;
+  std::unique_ptr<ros::AsyncSpinner> preview_spinner_;
+  ros::Publisher timing_pub_;
+  mutable std::mutex trace_mutex_;
   ros::ServiceServer preview_service_;
   std::mutex preview_gpu_mutex_;
   bool previewPairs(care_collision_cdf::QueryCollisionCDFPairs::Request& request,
       care_collision_cdf::QueryCollisionCDFPairs::Response& response) {
+    auto job = reserveReview(GcdfReviewPriority::BULK, "view_preview", 0);
     const int n=request.num_pairs;
     if(n<=0 || n>32000 || request.points.size()!=static_cast<std::size_t>(n) ||
         request.q_flat.size()!=static_cast<std::size_t>(7*n)) {response.success=false;response.message="dimensions";return true;}
@@ -1025,11 +1115,12 @@ class CppForbiddenVoxelGpuShadow {
       for(int j=0;j<7;++j){double value=request.q_flat[i*7+j];if(!std::isfinite(value))return true;rows.push_back(value);}
     }
     std::vector<float> distance,gradient;double roundtrip;ResponseHeader header;
-    response.success=queryGpu(rows,n,&distance,&gradient,&roundtrip,&header);
+    response.success=scheduledQuery(job.get(),rows,n,&distance,&gradient,&roundtrip,&header);
     if(response.success){response.distance.assign(distance.begin(),distance.end());response.gradient_flat.assign(gradient.begin(),gradient.end());response.inference_ms=header.inference_ms;}
     if(response.success) {
+      std::lock_guard<std::mutex> serialize(trace_mutex_);
       std::ofstream trace(output_jsonl_,std::ios::out|std::ios::app);
-      trace<<std::setprecision(17)<<"{\"record_index\":"<<++record_index_<<",\"channel\":\"view_preview\",\"wall_time\":"<<ros::WallTime::now().toSec()
+      trace<<std::setprecision(17)<<"{\"record_index\":"<<(priority_enabled_ ? record_index_++ : ++record_index_)<<",\"channel\":\"view_preview\",\"wall_time\":"<<ros::WallTime::now().toSec()
         <<",\"retained_pair_count\":"<<n<<",\"timing_ms\":{\"ipc_roundtrip_ms\":"<<roundtrip<<",\"worker_total_ms\":"<<header.worker_total_ms
         <<",\"worker_inference_ms\":"<<header.inference_ms<<",\"online_pipeline_ms\":"<<roundtrip<<"}}\n";
     }
@@ -1222,10 +1313,11 @@ class CppForbiddenVoxelGpuShadow {
 
     const PairMeta& min_pair = pairs[min_index];
 
+    std::lock_guard<std::mutex> serialize(trace_mutex_);
     std::ofstream out(output_jsonl_, std::ios::out | std::ios::app);
     out << std::setprecision(17);
     out << "{";
-    out << "\"record_index\":" << record_index_ << ",";
+    out << "\"record_index\":" << (priority_enabled_ ? record_index_++ : record_index_) << ",";
     out << "\"channel\":\""
         << channelName(channel) << "\",";
     out << "\"wall_time\":" << ros::WallTime::now().toSec() << ",";
@@ -1433,6 +1525,7 @@ class CppForbiddenVoxelGpuShadow {
 
     sensor_msgs::PointCloud2ConstPtr anchor_cloud;
     ros::Time anchor_received;
+    Clock::time_point anchor_wall;
     std::shared_ptr<MapIndex> map;
     Channel channel = Channel::LOCAL;
 
@@ -1452,6 +1545,7 @@ class CppForbiddenVoxelGpuShadow {
         channel = Channel::FINAL;
         anchor_cloud = latest_final_anchor_cloud_;
         anchor_received = latest_final_anchor_received_;
+        if (priority_enabled_) anchor_wall = latest_final_anchor_received_wall_;
         last_processed_final_anchor_stamp_ = anchor_cloud->header.stamp;
       } else if (
           latest_execution_anchor_cloud_ &&
@@ -1461,6 +1555,7 @@ class CppForbiddenVoxelGpuShadow {
         channel = Channel::EXECUTION;
         anchor_cloud = latest_execution_anchor_cloud_;
         anchor_received = latest_execution_anchor_received_;
+        if (priority_enabled_) anchor_wall = latest_execution_anchor_received_wall_;
         last_processed_execution_anchor_stamp_ = anchor_cloud->header.stamp;
       } else if (
           latest_anchor_cloud_ &&
@@ -1471,6 +1566,7 @@ class CppForbiddenVoxelGpuShadow {
         channel = Channel::LOCAL;
         anchor_cloud = latest_anchor_cloud_;
         anchor_received = latest_anchor_received_;
+        if (priority_enabled_) anchor_wall = latest_anchor_received_wall_;
         last_processed_anchor_stamp_ = anchor_cloud->header.stamp;
         if (latest_witness_request_ && latest_witness_request_->header.stamp == anchor_cloud->header.stamp) {
           active_witness_response_.reset(new CollisionCDFWitnessResponse);
@@ -1486,6 +1582,13 @@ class CppForbiddenVoxelGpuShadow {
 
     if (!anchor_cloud || !map) {
       return;
+    }
+    const auto rank = channel == Channel::FINAL ? GcdfReviewPriority::FINAL
+                    : channel == Channel::EXECUTION ? GcdfReviewPriority::EXECUTION : GcdfReviewPriority::LOCAL;
+    auto job = reserveReview(rank, channelName(channel), anchor_cloud->header.stamp.toNSec());
+    if (job) {
+      job->arrival_wall = anchor_wall;
+      job->arrival_ros = anchor_received;
     }
     if (geometry_backend_=="primitive" && (anchor_cloud->header.frame_id.empty() ||
         anchor_cloud->header.frame_id!=map->frame_id)) {
@@ -1526,12 +1629,16 @@ class CppForbiddenVoxelGpuShadow {
     // miss. This is especially important for the final executable gate.
     if (pairs.empty()) {
       // Empty batches still need the exact map/query identity for replay.
-      std::ofstream evidence(output_jsonl_,std::ios::out|std::ios::app);
-      evidence << std::setprecision(17) << "{\"record_index\":" << record_index_++
+      job.reset();  // No GPU transaction; release the reservation before publication.
+      {
+        std::lock_guard<std::mutex> serialize(trace_mutex_);
+        std::ofstream evidence(output_jsonl_,std::ios::out|std::ios::app);
+        evidence << std::setprecision(17) << "{\"record_index\":" << record_index_++
           << ",\"channel\":\"" << channelName(channel) << "\",\"status\":\"empty_batch\""
           << ",\"anchor_cloud_stamp\":" << anchor_cloud->header.stamp.toSec()
           << ",\"map_cloud_stamp\":" << map->stamp.toSec()
           << ",\"retained_pair_count\":0,\"anchor_count\":" << anchors.size() << "}\n";
+      }
       ResponseHeader empty_gpu{};
       const double pipeline_ms =
           msBetween(pipeline_t0, Clock::now());
@@ -1577,7 +1684,7 @@ class CppForbiddenVoxelGpuShadow {
     std::vector<float> gradient;
     double ipc_ms = 0.0;
     ResponseHeader gpu{};
-    if (!queryGpu(
+    if (!scheduledQuery(job.get(),
             rows,
             pairs.size(),
             &distance,
@@ -1672,7 +1779,7 @@ class CppForbiddenVoxelGpuShadow {
         << " gpu=" << gpu.inference_ms << " ms"
         << " dmin=" << d_stats.min);
 
-    ++record_index_;
+    if (!priority_enabled_) ++record_index_;
   }
 
  private:
@@ -1738,10 +1845,13 @@ class CppForbiddenVoxelGpuShadow {
   mutable std::mutex mutex_;
   sensor_msgs::PointCloud2ConstPtr latest_anchor_cloud_;
   ros::Time latest_anchor_received_;
+  Clock::time_point latest_anchor_received_wall_;
   sensor_msgs::PointCloud2ConstPtr latest_final_anchor_cloud_;
   ros::Time latest_final_anchor_received_;
+  Clock::time_point latest_final_anchor_received_wall_;
   sensor_msgs::PointCloud2ConstPtr latest_execution_anchor_cloud_;
   ros::Time latest_execution_anchor_received_;
+  Clock::time_point latest_execution_anchor_received_wall_;
   std::shared_ptr<MapIndex> latest_map_;
   ros::Time last_processed_anchor_stamp_;
   ros::Time last_processed_final_anchor_stamp_;
