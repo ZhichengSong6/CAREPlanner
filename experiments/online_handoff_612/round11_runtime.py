@@ -59,7 +59,27 @@ def put(runtime, rel, data, mode):
     os.replace(temp, target)
 
 
-def effective_controls(row, runtime):
+def modern_ground_certificate(workspace, runtime, row):
+    if row["group"] not in ("B3", "B6"):
+        return None
+    directory = workspace / STUDY / "612_round11/b/modern_ground"
+    source = directory / "known_ground_geometry.json"
+    urdf = runtime / "src/arm_description/urdf/Arm.urdf"
+    witness = load(directory / "native_python_probe.json")
+    receipt = load(directory / "geometry_receipt.json")
+    if (
+        digest(source) != receipt["sha256"]
+        or receipt["urdf_sha256"] != digest(urdf)
+        or witness["sha256"] != receipt["sha256"]
+        or witness["both_pass_count"] != witness["poses"]
+        or witness["maximum_native_python_difference_m"] > 1e-9
+        or len(receipt["bodies"]) != 26
+    ):
+        raise ValueError("Ground certificate does not match the selected physical collision model")
+    return source
+
+
+def effective_controls(row, runtime, certificate=None):
     enabled = row["known_ground"]
     values = dict(
         CARE_HOLD_TIMELINE="true",
@@ -67,7 +87,7 @@ def effective_controls(row, runtime):
         CARE_GROUND_BACKEND="native",
         CARE_RESEARCH_PROFILE="nominal_plane_point_v1",
         CARE_ROUND11_GROUND_COMPARISON="true",
-        CARE_ROUND11_GROUND_SHA256=digest(runtime / GROUND_FILE),
+        CARE_ROUND11_GROUND_SHA256=digest(certificate or runtime / GROUND_FILE),
     )
     values.update({k: str(enabled).lower() for k in GROUND_FLAGS})
     if enabled:
@@ -133,7 +153,8 @@ def install_registration(workspace, folder, window, row):
         if source.count(anchor) != 1:
             raise ValueError("Unrecognized configuration registry")
         source = source.replace(anchor, anchor + "'detour_box',", 1)
-    controls = effective_controls(row, runtime)
+    certificate = modern_ground_certificate(workspace, runtime, row)
+    controls = effective_controls(row, runtime, certificate)
     mode = source_mode(workspace, row)
     controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
     if mode == "released_1227":
@@ -338,12 +359,18 @@ def install_science(workspace, runtime, tree, row, native):
     )
     put(runtime, RECORDER, recorder.encode(), 0o755)
     changes.append(RECORDER)
+    certificate = modern_ground_certificate(workspace, runtime, row)
+    if certificate:
+        put(runtime, GROUND_FILE, certificate.read_bytes(), 0o644)
+        changes.append(Path(GROUND_FILE))
     importer = Path(__file__).with_name("round11_preflight_import.py")
+    environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
+    environment.update(effective_controls(row, runtime, certificate)["environment"])
     proc = subprocess.run(
         ["bash", "-c", 'source "$1/devel/setup.bash" && exec /usr/bin/python3 -B "$2" "$1"',
          "private-scientific-import", str(runtime), str(importer)],
         check=True, capture_output=True, text=True,
-        env={**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"},
+        env=environment,
     )
     import json
     save(runtime.parents[2] / "scientific_import.json", json.loads(proc.stdout.splitlines()[-1]))

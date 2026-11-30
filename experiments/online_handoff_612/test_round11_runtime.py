@@ -75,6 +75,19 @@ class StagingTests(unittest.TestCase):
             runtime = folder / "baseline/fixed/runtime"
             (runtime / GROUND_FILE).parent.mkdir(parents=True)
             (runtime / GROUND_FILE).write_text("survey geometry")
+            from run_round8_regression import STUDY
+            cert = folder / STUDY / "612_round11/b/modern_ground"
+            cert.mkdir(parents=True)
+            physical = runtime / "src/arm_description/urdf/Arm.urdf"
+            physical.parent.mkdir(parents=True)
+            physical.write_text("registered 26 primitives")
+            model = cert / "known_ground_geometry.json"
+            model.write_bytes((runtime / GROUND_FILE).read_bytes())
+            record = dict(sha256=digest(model), urdf_sha256=digest(physical), bodies=[{} for _ in range(26)])
+            (cert / "geometry_receipt.json").write_text(json.dumps(record))
+            (cert / "native_python_probe.json").write_text(json.dumps(dict(
+                sha256=digest(model), both_pass_count=2, poses=2, maximum_native_python_difference_m=0,
+            )))
             (runtime.parent / "scenes.json").write_text(
                 '{"configurations":{"baseline":{}}}'
             )
