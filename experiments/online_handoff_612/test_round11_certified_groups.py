@@ -1,4 +1,5 @@
 import copy
+from contextlib import ExitStack
 import json
 import os
 import threading
@@ -92,15 +93,14 @@ class CertifiedHandoffTest(unittest.TestCase):
             x.invalidated = Mock(
                 side_effect=lambda s, r: s.update(phase="wait_certified_hold")
             )
-            with (
-                patch.dict(
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(
                     os.environ,
                     CARE_CERTIFIED_HANDOFF_TRACE=str(record).lower(),
                     CARE_CERTIFIED_HANDOFF_PIPELINE=str(pipeline).lower(),
-                ),
-                patch("rospy.Time.now", return_value=rospy.Time(10)),
-                patch("rospy.loginfo"),
-            ):
+                ))
+                stack.enter_context(patch("rospy.Time.now", return_value=rospy.Time(10)))
+                stack.enter_context(patch("rospy.loginfo"))
                 m = String(
                     data="raw_candidate_stamp_ns=123 committed=%d execution_stamp_ns=55"
                     % committed
