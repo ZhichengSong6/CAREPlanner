@@ -41,6 +41,7 @@
 #include <utility>
 #include <care_velocity_controller/CommandStatus.h>
 #include "egocentric_arm_planner/replan_input_digest.hpp"
+#include "egocentric_arm_planner/qp_primal_feasibility.hpp"
 
 namespace egocentric_arm_planner {
 
@@ -9580,10 +9581,22 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     }
   }
 
-  if (status != piqp::PIQP_SOLVED ||
+  const char* fallback = std::getenv("CARE_QP_ITER_FALLBACK");
+  const bool feasible_capped_iterate =
+      fallback && std::string(fallback) == "true" &&
+      status == piqp::PIQP_MAX_ITER_REACHED && !force_diagnostic_slack && !preview &&
+      !probe_mode && result.x.size() == n &&
+      qpPrimalFeasible(A, b, G, h_l, h_u, x_l, x_u, result.x, piqp_eps_abs_);
+  if ((status != piqp::PIQP_SOLVED && !feasible_capped_iterate) ||
       result.x.size() != n ||
       !finiteVector(result.x)) {
     return out;
+  }
+
+  if (feasible_capped_iterate) {
+    ROS_INFO_STREAM("[QP_ITER_FALLBACK] disposition=candidate_requires_normal_audits query_stamp_ns="
+        << batch.header.stamp.toNSec() << " iterations=" << out.iterations
+        << " primal_residual=" << out.primal_residual << " dual_residual=" << out.dual_residual);
   }
 
   out.q = Eigen::MatrixXd::Zero(
