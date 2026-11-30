@@ -151,8 +151,12 @@ class TaskRouteComparison(MeasuredTaskRoute):
             rays = array(packet)
             if getattr(self, 'all_free_hints', False):
                 from ray_evidence import free_sample_points
-                points = free_sample_points(rays, all_free=True)
-                self.sensor_free[self._grid_indices(points)] = packet.header.stamp.to_sec()
+                points = free_sample_points(rays, all_free=True, near_guard=os.getenv('CARE_TOF_NEAR_GUARD') == 'true')
+                free_ids = self._grid_indices(points)
+                hit = rays['hit'] != 0
+                occupied = self._grid_indices(np.column_stack([rays[axis][hit] for axis in 'xyz']))
+                self.sensor_free[np.setdiff1d(free_ids, occupied)] = packet.header.stamp.to_sec()
+                self.sensor_free[occupied] = -np.inf
                 continue
             origin = np.column_stack([rays['origin_' + axis] for axis in 'xyz'])
             end = np.column_stack([rays[axis] for axis in 'xyz'])

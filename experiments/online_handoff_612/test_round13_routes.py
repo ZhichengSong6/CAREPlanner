@@ -25,6 +25,9 @@ class Routes(unittest.TestCase):
         self.assertTrue(np.all(before[:,2]<.275))
         self.assertTrue((after[:,0]>.1).any())
         self.assertFalse(np.any(np.all(after==[0,0,.6],axis=1)))
+        guarded=free_sample_points(values,all_free=True,near_guard=True)
+        self.assertTrue(np.any(np.all(after==np.array([.2,0,.6],dtype=np.float32).astype(float),axis=1)))
+        self.assertFalse(np.any(np.all(guarded==np.array([.2,0,.6],dtype=np.float32).astype(float),axis=1)))
         values['evidence_kind']=[99,99,0]
         np.testing.assert_array_equal(before,free_sample_points(values,all_free=True))
 

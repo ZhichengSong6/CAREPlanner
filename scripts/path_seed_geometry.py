@@ -49,5 +49,11 @@ def integrate(a):
  for d in np.arange(0.,1.50001,.025):
   active=d<free_end
   if active.any():mask[indices(origin[active]+unit[active]*d)]=True
+ # Match the native mapper's self-return endpoint exception. Corrected
+ # synthetic no-return endpoints and guarded G intervals remain half-open.
+ import os
+ if os.getenv('CARE_TOF_NEAR_GUARD') != 'true':
+  kind=a['evidence_kind'][valid] if 'evidence_kind' in a.dtype.names else np.zeros(len(hit),dtype=int)
+  mask[indices(end[(~hit)&(kind!=2)])]=True
  occupied=indices(end[hit]);mask[occupied]=False
  return mask,occupied

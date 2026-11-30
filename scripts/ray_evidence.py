@@ -37,7 +37,7 @@ def validate():
     return True
 
 
-def free_sample_points(rays, *, all_free=False):
+def free_sample_points(rays, *, all_free=False, near_guard=False):
     """Sample the mapper's half-open 25 mm lattice on adapter output."""
     origin = np.column_stack([rays['origin_' + axis] for axis in 'xyz']).astype(float)
     end = np.column_stack([rays[axis] for axis in 'xyz']).astype(float)
@@ -60,4 +60,10 @@ def free_sample_points(rays, *, all_free=False):
         active = distance < end_distance
         points.append(origin[active] + unit[active] * distance)
         distance += .025
+    # The existing native mapper also includes the measured self-return
+    # endpoint. Synthetic no-return endpoints are excluded. G uses a uniformly
+    # half-open free segment for both kinds.
+    if not near_guard and 'evidence_kind' in rays.dtype.names and all_free:
+        self_returns = rays[selected]['evidence_kind'] == 1
+        if self_returns.any(): points.append(end[selected][self_returns])
     return np.concatenate(points, axis=0) if points else np.empty((0, 3))
