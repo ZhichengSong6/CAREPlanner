@@ -20,12 +20,24 @@ from check_visibility_self_occlusion import load_collision_primitives
 WRIST_LINKS = {'wrist_link1', 'wrist_link2', 'wrist_link3', 'EE_link'}
 
 
+def diagnostic_prearm_enabled(environment):
+    enabled=environment.get('CARE_DIAGNOSTIC_PREARM_RAYS') == 'true'
+    if enabled and environment.get('CARE_DIAGNOSTIC_RUN') != 'true':
+        raise RuntimeError('Pre-arm ray accumulation is restricted to diagnostic runs')
+    return enabled
+
+
+def may_forward_packet(armed,prearm_accumulation,stamp_ns,arm_ns):
+    return (not armed and prearm_accumulation) or (armed and stamp_ns>=arm_ns)
+
+
 def main():
     rospy.init_node('sensor_only_map_gate', disable_signals=True)
     token = os.environ['CARE_BENCHMARK_ARM_TOKEN']
     assert token and os.environ['CARE_SENSOR_ONLY'] == 'true'
     assert os.environ['CARE_KNOWN_GROUND_ENABLED'] == 'false'
     assert os.environ['CARE_ANALYTIC_GROUND_APPLY'] == 'false'
+    prearm_accumulation = diagnostic_prearm_enabled(os.environ)
     self_volume = os.environ.get('CARE_SELF_VOLUME_ONLY') == 'true'
     wrist_clearance = float(os.environ.get('CARE_INITIAL_WRIST_CLEARANCE_M', '0'))
     link_clearances = json.loads(os.environ.get('CARE_INITIAL_LINK_CLEARANCE_M', '{}'))
@@ -102,17 +114,17 @@ def main():
             if msg.data != token or state['armed']:
                 return
             external = state['prearm_environment_free_cells']
-            if (not state['prearm_map_samples'] or state['prearm_out_of_envelope_cells'] != 0
+            if not prearm_accumulation and (not state['prearm_map_samples'] or state['prearm_out_of_envelope_cells'] != 0
                     or state['prearm_occupied_cells'] != 0 or bounded != (external > 0)):
                 emit('invalid_initial_map', state=dict(state))
                 return
             state.update(armed=True, arm_ros_ns=rospy.Time.now().to_nsec())
-            event = 'armed_bounded_initial_prior' if bounded else 'armed_empty_environment'
+            event = 'armed_prearm_accumulation_diagnostic' if prearm_accumulation else 'armed_bounded_initial_prior' if bounded else 'armed_empty_environment'
             emit(event, state=dict(state))
 
     def rays_cb(msg):
         with lock:
-            if not state['armed'] or msg.header.stamp.to_nsec() < state['arm_ros_ns']:
+            if not may_forward_packet(state['armed'],prearm_accumulation,msg.header.stamp.to_nsec(),state['arm_ros_ns']):
                 state['discarded'] += 1
                 return
             pub.publish(msg)

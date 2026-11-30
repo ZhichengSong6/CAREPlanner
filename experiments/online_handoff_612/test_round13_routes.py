@@ -61,6 +61,27 @@ class Routes(unittest.TestCase):
         output=convert(cloud([[0,0,.03],[0,0,.1]],[1,2]),np.array([[0,0,1],[0,0,1]]),no_return_free=True)
         self.assertEqual(output.width,0)
 
+    def test_prearm_control_is_diagnostic_only_and_default_off(self):
+        from sensor_only_map_gate import diagnostic_prearm_enabled,may_forward_packet
+        self.assertFalse(diagnostic_prearm_enabled({}))
+        with self.assertRaises(RuntimeError):diagnostic_prearm_enabled({'CARE_DIAGNOSTIC_PREARM_RAYS':'true'})
+        self.assertTrue(diagnostic_prearm_enabled({'CARE_DIAGNOSTIC_PREARM_RAYS':'true','CARE_DIAGNOSTIC_RUN':'true'}))
+        self.assertFalse(may_forward_packet(False,False,100,None))
+        self.assertTrue(may_forward_packet(False,True,100,None))
+        for prearm in (False,True):
+            self.assertFalse(may_forward_packet(True,prearm,99,100))
+            self.assertTrue(may_forward_packet(True,prearm,100,100))
+
+    def test_cross_prearm_requires_the_actual_map_gate_edges(self):
+        from round13_cross_ready import wiring_ready
+        topic='/care_planner/perception/'
+        pubs={topic+'task_tof_ray_observations':['/sensor_only_map_gate'],topic+'valid_interval_tof_rays':['/valid_interval_ray_adapter']}
+        subs={topic+'tof_ray_observations':['/sensor_only_map_gate'],topic+'task_tof_ray_observations':['/valid_interval_ray_adapter'],topic+'valid_interval_tof_rays':['/confidence_map_node']}
+        self.assertTrue(wiring_ready(pubs,subs,topic+'valid_interval_tof_rays'))
+        self.assertFalse(wiring_ready(pubs,subs,topic+'tof_ray_observations'))
+        subs[topic+'tof_ray_observations']=[]
+        self.assertFalse(wiring_ready(pubs,subs,topic+'valid_interval_tof_rays'))
+
     def test_minimal_conflict_is_replayable(self):
         problem=dict(G=dict(shape=[1,1],coo=[[0,0,1]]),A=dict(shape=[0,1],coo=[]),
                      h_l=[2.],h_u=[1e30],x_l=[-1e30],x_u=[1.],cdf_rows=[],b=[],query_stamp_ns=1)

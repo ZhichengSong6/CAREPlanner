@@ -161,6 +161,8 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
+    if row.get('round') == 13 and row.get('diagnostic_prior'):
+        return 'round12_1227_postarm'
     if row.get('cross_current_map'):
         return 'common_291'
     if row.get("round",11) >= 12 and row.get("diagnostic_prior"):
@@ -245,7 +247,8 @@ def install_registration(workspace, folder, window, row):
         if row.get("round") == 13:
             controls["environment"].update(CARE_DIAGNOSTIC_RUN="true", CARE_ROUTE_DIAGNOSTICS="true",
                 CARE_ROUTE_HINTS_ALL_FREE=str(row.get('all_free_hints',False)).lower(),
-                CARE_REQUEST_INVARIANT_RECOVERY=str(row.get('request_recovery',False)).lower(), CARE_QP_ITER_FALLBACK="false")
+                CARE_REQUEST_INVARIANT_RECOVERY=str(row.get('request_recovery',False)).lower(), CARE_QP_ITER_FALLBACK="false",
+                CARE_DIAGNOSTIC_PREARM_RAYS=str(row.get('prearm_accumulation',False)).lower())
         if mode == "round12_1227_postarm":
             from round12_runtime import install_diagnostic_prior
 
@@ -457,7 +460,7 @@ def install_science(workspace, runtime, tree, row, native):
         put(runtime,trace_file,updated.encode(),(runtime/trace_file).stat().st_mode)
         changes.append(trace_file)
     stock = workspace / UNKNOWN / "baseline/fixed/runtime"
-    if phase and mode == "common_291":
+    if phase and mode in ("common_291","round12_1227_postarm"):
         # The original launch always overwrote the source path with its much
         # larger prior. This experiment explicitly registers the common 291-cell
         # cold start; retain the phase-E default when the variable is absent.
@@ -468,7 +471,8 @@ def install_science(workspace, runtime, tree, row, native):
             raise ValueError("Released phase-E prior selection changed")
         put(runtime, ENTRY, src.replace(a, b).encode(), 0o755)
         changes.append(ENTRY)
-    gate = patch_gate((stock / GATE).read_text())
+    gate_source = Path(__file__).resolve().parents[2] / GATE if row.get('prearm_accumulation') else stock / GATE
+    gate = patch_gate(gate_source.read_text())
     put(runtime, GATE, gate.encode(), 0o755)
     helper = GATE.with_name("round11_known_ground.py")
     put(runtime, helper, Path(__file__).with_name(helper.name).read_bytes(), 0o644)
@@ -477,7 +481,7 @@ def install_science(workspace, runtime, tree, row, native):
     changes.extend([GATE, helper, identity])
     recorder = geometry_recording(
         (runtime / RECORDER).read_text(),
-        phase and mode == "common_291",
+        phase and mode in ("common_291","round12_1227_postarm"),
         (stock / RECORDER).read_text(),
         row["stage"],
         legacy_maps=old,
@@ -514,6 +518,16 @@ def install_science(workspace, runtime, tree, row, native):
         body = require_revised_processes_before_arm((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
         changes.append(end)
+    if row.get('cross_current_map'):
+        end=Path('scripts/wait_for_phase_d_goal.py')
+        body=(runtime/end).read_text()
+        anchor='            arm_pub = prepare_arm(args.required_recorder'
+        if body.count(anchor)!=1:raise ValueError('Ambiguous diagnostic arm hook')
+        body=body.replace(anchor,"            from round13_cross_ready import await_cross_perception\n            await_cross_perception()\n"+anchor)
+        put(runtime,end,body.encode(),0o755);changes.append(end)
+        helper=Path('scripts/round13_cross_ready.py')
+        put(runtime,helper,(Path(__file__).resolve().parents[2]/helper).read_bytes(),0o755)
+        changes.append(helper)
     importer = Path(__file__).with_name("round11_preflight_import.py")
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
