@@ -264,6 +264,12 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
     )
     config = W / "src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml"
     lib = root / "devel/lib/libcare_velocity_controller.so"
+    hard_plant = None
+    if design_data.get("schema") == "care_j5_gazebo_hard_brake_v1":
+        from j5_gazebo_calibration import check_collect
+        hard_plant = check_collect(root, out, cohort)
+        tracker = hard_plant / "lib/trajectory_execution_manager_node"
+        lib = hard_plant / "lib/libcare_velocity_controller.so"
     if not all(p.is_file() for p in (world, tracker, limiter, config, lib)):
         raise RuntimeError(
             "Missing actual task controller, native tracker, Gazebo or calibration configuration"
@@ -289,6 +295,13 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
         + ":"
         + os.getenv("ROS_PACKAGE_PATH", "/opt/ros/noetic/share"),
     )
+    if hard_plant:
+        env.update(CARE_HARD_BRAKE="true", CARE_HARD_BRAKE_FRACTION="0.5",
+                   CMAKE_PREFIX_PATH=str(hard_plant)+":"+env.get("CMAKE_PREFIX_PATH",""),
+                   LD_LIBRARY_PATH=str(hard_plant/"lib")+":"+env.get("LD_LIBRARY_PATH",""),
+                   ROS_PACKAGE_PATH=str(hard_plant/"share")+":"+env["ROS_PACKAGE_PATH"])
+    else:
+        env.pop("CARE_HARD_BRAKE",None)
     env.pop("ROS_HOSTNAME", None)
     # This plant removes all rendering observers. Gazebo can run ODE headless
     # even if a shared desktop GLX drawable expires before the trial starts.
@@ -357,6 +370,10 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
         disabled_map_planner=True,
         between_trial_only_position_setup="gazebo/set_model_configuration",
     )
+    if hard_plant:
+        stamp.update(sim_hard_brake=True, hard_brake_fraction=.5, ramp_s=.05,
+                     build_sha256=sha(hard_plant/"build.json"),
+                     simulator_profile_topic=PREFIX+"hard_brake_reference")
     save_json(session / "provenance.json", stamp)
     with ExitStack() as stack:
         lock = stack.enter_context(open(root / ".runtime_tmp/g1_gazebo.lock", "a+"))
@@ -547,6 +564,22 @@ class Live:
                 return None
             return (m.header.stamp.to_nsec(), m.msg)
 
+        self.hard_curves = {}
+        self.current_hard_owner = 0
+        def hard_curve(msg):
+            if getattr(msg,"_connection_header",{}).get("callerid")!="/gazebo": return
+            fields=msg.header.frame_id.split("/")
+            if (msg.joint_names!=self.joints or len(fields)!=3 or fields[0]!="care_sim_hard_curve_v1" or
+                    not fields[1].isdigit() or not fields[2].isdigit()): return
+            owner,applied_ns=int(fields[1]),int(fields[2])
+            with self.condition:
+                if not self.current or owner!=self.current_hard_owner or owner in self.hard_curves: return
+                self.hard_curves[owner]=dict(owner=owner, start_ns=msg.header.stamp.to_nsec(),applied_ns=applied_ns,
+                    source="/gazebo", knots=[dict(offset_ns=p.time_from_start.to_nsec(),q=list(p.positions),
+                        dq=list(p.velocities),ddq=list(p.accelerations)) for p in msg.points])
+        self.hard_sub = (rospy.Subscriber(PREFIX+"hard_brake_reference",JointTrajectory,
+                         hard_curve,queue_size=4,tcp_nodelay=True)
+                         if identity.get("sim_hard_brake") else None)
         self.status_type = None
 
         def status(raw):
@@ -734,6 +767,7 @@ class Live:
         m.joint_names = self.joints
         m.header.stamp = rospy.Time.now()
         tok = m.header.stamp.to_nsec()
+        self.current_hard_owner = tok
         qlive = np.array(self.latest["joint"][1:8])
         path_knots = profile(row, qlive)
         if "endpoint_hold_s" in row:
@@ -818,6 +852,9 @@ class Live:
                 for k in m.points
             ],
         )
+        if self.hard_sub is not None:
+            with self.condition:
+                record["actuator_hard_brake_curve"]=self.hard_curves.pop(tok,None)
         save_json(path, record)
         return record
 
