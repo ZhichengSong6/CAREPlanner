@@ -68,9 +68,38 @@ int main(int argc,char** argv) {
       if((checked.segment(21*k+14,7)-margin).cwiseAbs().maxCoeff()>1e-12)return 6;
     }
   }
+  // Signed intervals take a componentwise maximum before the material sum.
+  // The two endpoints are each valid by themselves but their shared interval
+  // reaches the next bin. Exercise the measured initial velocity and an
+  // interior pair, including opposite signs at the two knots.
+  Eigen::MatrixXd mixed_lever=Eigen::MatrixXd::Zero(7,7);
+  mixed_lever(0,0)=mixed_lever(0,1)=1.;
+  Eigen::MatrixXd mixed_caps=Eigen::MatrixXd::Constant(7,2,.08);
+  Eigen::VectorXd initial=Eigen::VectorXd::Zero(7); initial[0]=.06;
+  constexpr int variables=28;
+  const int num_rows=solverMarginRowCount(2,true);
+  Eigen::VectorXd mixed_upper=Eigen::VectorXd::Constant(num_rows,1e9);
+  Eigen::VectorXd mixed_lower=Eigen::VectorXd::Constant(variables,-1e9);
+  std::vector<Eigen::Triplet<double>> mixed_entries;
+  appendSolverMarginBounds(mixed_lever,mixed_caps,0,14,0,mixed_entries,mixed_upper,mixed_lower,&initial);
+  Eigen::SparseMatrix<double> interval(num_rows,variables);
+  interval.setFromTriplets(mixed_entries.begin(),mixed_entries.end());
+  Eigen::VectorXd x=Eigen::VectorXd::Zero(variables);
+  x[1]=-.07;x[7]=-.06;
+  x.segment(14,7)=initial.cwiseAbs().cwiseMax(x.head(7).cwiseAbs());
+  x.tail(7)=x.head(7).cwiseAbs().cwiseMax(x.segment(7,7).cwiseAbs());
+  const Eigen::VectorXd bad=interval*x-mixed_upper;
+  if(std::abs(bad[14]-.05)>1e-12 || std::abs(bad[35]-.05)>1e-12)return 7;
+  x[14]=0.;x[22]=0.;
+  if(mixed_lower[14]<=x[14] || (interval*x-mixed_upper).maxCoeff()<.068)return 8;
+  x.setZero();x[1]=-.01;x[7]=.04;
+  x.segment(14,7)=initial.cwiseAbs().cwiseMax(x.head(7).cwiseAbs());
+  x.tail(7)=x.head(7).cwiseAbs().cwiseMax(x.segment(7,7).cwiseAbs());
+  if((interval*x-mixed_upper).maxCoeff()>1e-12 || (mixed_lower-x).maxCoeff()>1e-12)return 9;
   std::ofstream result(argv[4]);
   result<<std::setprecision(17)<<"{\"max_production_distance_error_m\":"<<error<<",\"measured_poses\":"<<n
         <<",\"link_poses\":"<<7*n<<",\"statically_blocked_link_poses\":"<<statically_blocked
-        <<",\"velocity_fractions_checked_per_static_feasible_link_pose\":101,\"mixed_sign_QP_vectors\":20}\n";
+        <<",\"velocity_fractions_checked_per_static_feasible_link_pose\":101,\"mixed_sign_QP_vectors\":20"
+        <<",\"signed_interval_initial_and_interior_crossing\":true}\n";
   return 0;
 }

@@ -8373,6 +8373,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
   }
   Eigen::MatrixXd material_levers, material_speed_caps;
   const bool constrain_margin=solver_margin_consistent_ && !probe_mode;
+  const int material_rows=constrain_margin ? solverMarginRowCount(num_intervals_,nodal_motion) : 0;
   if(constrain_margin) {
     sensor_msgs::PointCloud2ConstPtr map;
     {
@@ -8396,10 +8397,9 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       const auto& lever=plan_speed_caps_.levers(links[l]);
       for(int j=0;j<dof_;++j)material_levers(l,j)=lever[j];
       for(int k=0;k<num_intervals_;++k) {
-        // u_k is the end velocity of interval k in NORMAL and a segment
-        // velocity in REPAIR. Check both neighboring intervals that use it.
-        const int stop=std::min(num_intervals_, k+(nodal_motion?2:1));
-        const double nearest=distances.row(l).segment(k,stop-k+1).minCoeff();
+        // Both endpoint velocities share this interval's cap. The adjacent
+        // interval also constrains the common endpoint, using its own geometry.
+        const double nearest=distances.row(l).segment(k,2).minCoeff();
         const double physical=plan_speed_caps_.solverSpeedLimit(links[l],nearest,.5*dt_);
         material_speed_caps(l,k)=std::max(0.,physical-2.*piqp_eps_abs_*material_levers.row(l).sum());
       }
@@ -8407,7 +8407,8 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     Eigen::Index limiting_link=0,knot=0;
     const double limit=material_speed_caps.minCoeff(&limiting_link,&knot);
     ROS_INFO_STREAM("[SOLVER_MARGIN] map_ns="<<map->header.stamp.toNSec()<<" query_ns="<<batch.header.stamp.toNSec()
-       <<" mode="<<(repair_mode?"REPAIR":"NORMAL")<<" rows="<<21*num_intervals_<<" link="<<links[limiting_link]
+       <<" mode="<<(repair_mode?"REPAIR":"NORMAL")<<" rows="<<material_rows
+       <<" speed_support="<<(nodal_motion?"interval_joint_max":"segment_constant")<<" link="<<links[limiting_link]
        <<" knot="<<knot<<" cap_mps="<<limit<<" envelope_sha="<<plan_speed_caps_.sha());
   }
   const int magnitude_offset=n_q+n_u+n_s+shell_penalty_rows.size();
@@ -8420,7 +8421,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
   // NORMAL joint-limit envelopes need no brake-derivative velocity trust box.
   const int normal_limit_row_offset=n_acc+n_cdf_rows+out.primitive_observation_rows+shell_penalty_rows.size();
   const int material_row_offset=normal_limit_row_offset+normal_limit_samples.size()*dof_;
-  const int n_ineq=material_row_offset+(constrain_margin?21*num_intervals_:0);
+  const int n_ineq=material_row_offset+material_rows;
 
   using Triplet = Eigen::Triplet<double>;
   std::vector<Triplet> p_triplets;
@@ -9253,7 +9254,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     }
   }
   if(constrain_margin)appendSolverMarginBounds(material_levers,material_speed_caps,n_q,magnitude_offset,
-      material_row_offset,g_triplets,h_u,x_l);
+      material_row_offset,g_triplets,h_u,x_l,nodal_motion?&previous_command:nullptr);
   Eigen::SparseMatrix<double> P(n, n);
   Eigen::SparseMatrix<double> A(n_eq, n);
   Eigen::SparseMatrix<double> G(n_ineq, n);
