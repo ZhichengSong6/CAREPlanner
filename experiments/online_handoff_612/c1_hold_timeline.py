@@ -165,6 +165,15 @@ def resolve(probe, tracker, actuator, review, signed, sched, fallback=None):
         return "named_state", reason, True
     if h.get("terminal") not in (None, "", "none"):
         return "named_state", "terminal/" + h["terminal"], True
+    if h.get("running") == "1":
+        # A latched no-progress condition affects future starts. A plan already
+        # running can still produce this handoff in the absence of a recorded block.
+        return (
+            "solving",
+            ("local_cdf/" if h.get("await_local_cdf") == "1" else "local_plan/")
+            + h.get("plan", "?"),
+            True,
+        )
     for flag in (
         "fixed_state_hold",
         "ground_wait",
@@ -179,15 +188,15 @@ def resolve(probe, tracker, actuator, review, signed, sched, fallback=None):
         "vbc_hold",
         "gcdf_hold",
     ):
+        if (
+            flag in ("vbc_no_progress", "repair_no_progress", "frontier")
+            and h.get("repair") != "1"
+        ):
+            continue
+        if flag == "frontier" and h.get("probe") == "1":
+            continue
         if h.get(flag) == "1":
             return "named_state", flag, True
-    if h.get("running") == "1":
-        return (
-            "solving",
-            ("local_cdf/" if h.get("await_local_cdf") == "1" else "local_plan/")
-            + h.get("plan", "?"),
-            True,
-        )
     if review:
         return (
             "other",
@@ -397,6 +406,7 @@ def process(z, window, probe_rows, source):
         window_start_ros_ns=begin,
         window_end_ros_ns=end,
         step_ros_ns=STEP,
+        mode_qualified_latch_attribution=True,
         source=source,
         final_gcdf_bracketed_stages=sum(
             s == "gcdf" and a < end and b > begin for a, b, s, _ in review
@@ -421,8 +431,9 @@ def process(z, window, probe_rows, source):
             "active_preflight",
             "owner_matched_final_gcdf_or_vbc",
             "active_native_block",
-            "named_terminal_or_wait",
+            "named_terminal",
             "native_solve",
+            "mode_qualified_native_wait",
             "admission_or_queued",
             "explicit_ready_idle",
             "historic_anchored_solve",

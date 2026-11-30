@@ -4,9 +4,76 @@ import unittest
 from pathlib import Path
 
 from c_stage_report import controls, margin_dominates, registered, save
+from c_group_diagnostics import diagnostics
 
 
 class CStageTests(unittest.TestCase):
+    def test_group_wait_and_queue_preserve_their_distinct_denominators(self):
+        import csv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "c3").mkdir()
+            (out / "c4").mkdir()
+            one = dict(
+                group="C5",
+                kind="main",
+                case="014",
+                scene="baseline",
+                received=True,
+                tag="run1",
+                repeat=1,
+                seed=7,
+                hold_gcdf_review_sim_s=0.4,
+            )
+            two = dict(one, received=False, tag=None, repeat=2)
+            two.pop("hold_gcdf_review_sim_s")
+            save(
+                out / "c3/run1.json",
+                {
+                    "queue": {
+                        "final": {
+                            "distribution": {
+                                "wait_sim_ms": {
+                                    "n": 0,
+                                    "p50": None,
+                                    "p90": None,
+                                    "p99": None,
+                                    "max": None,
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            save(
+                out / "c4/run1.json",
+                dict(
+                    terminal_reviews=3,
+                    solved_plan_ids=2,
+                    by_terminal_review={"signed": 2, "unresolved/missing": 1},
+                    by_solved_plan_last_terminal={"signed": 2},
+                ),
+            )
+            diagnostics(out, [one, two])
+            with (out / "hold_by_group.csv").open() as f:
+                wait = next(
+                    r
+                    for r in csv.DictReader(f)
+                    if r["measure"] == "hold_gcdf_review_sim_s"
+                )
+            self.assertEqual(
+                (wait["registered"], wait["n"], wait["median"]), ("2", "1", "0.4")
+            )
+            with (out / "gcdf_queue_dual_clock.csv").open() as f:
+                q = next(csv.DictReader(f))
+                self.assertEqual((q["n"], q["p50"]), ("0", ""))
+            with (out / "postsolve_outcomes.csv").open() as f:
+                outcomes = {r["unit"]: r["denominator"] for r in csv.DictReader(f)}
+            self.assertEqual(
+                outcomes, {"native_terminal": "3", "last_terminal_per_solved": "2"}
+            )
+
     def test_decide_margin_only_from_registered_complete_exposure(self):
         counted = dict(
             g2_speed_envelope_applied=True,

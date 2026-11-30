@@ -113,7 +113,9 @@ def ensure_scores(root, directory, originals, tags):
             save(source, fp)
         if not (stage / "timing" / tag / "task_clock.json").is_file():
             raise ValueError("Armed clock evidence missing for " + tag)
-        if not (out / "c1" / tag / "summary.json").is_file():
+        if not load_if(out / "c1" / tag / "summary.json").get(
+            "mode_qualified_latch_attribution"
+        ):
             hold(root, stage, out / "c1", tag)
         if not (out / "lease_audit" / (tag + ".json")).is_file():
             expiry(root, stage, tag, out / "lease_audit")
@@ -420,7 +422,7 @@ def markdown(directory, report):
             gate["unresolved"],
         ),
         "",
-        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 与 [完整数据](stage_comparison.json)。每个已计分窗口的 10 ms 原因、审核队列和拒签证据分别保存在 `c1`、`c3`、`c4` 目录。",
+        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv) 和 [第十轮同流程回放](round10_replay_summary.json)。",
     ]
     (out / "report.md").write_text("\n".join(lines) + "\n")
 
@@ -453,6 +455,9 @@ def main():
     )
     out.mkdir(exist_ok=True, parents=True)
     save(out / "stage_comparison.json", report)
+    from c_group_diagnostics import diagnostics
+
+    diagnostics(out, rows)
     markdown(directory, report)
     columns = list(dict.fromkeys(k for row in rows for k in row))
     with (out / "stage_comparison.csv").open("w", newline="") as f:

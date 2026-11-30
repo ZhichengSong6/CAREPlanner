@@ -17,6 +17,28 @@ R = W.parents[1] if W.parent.name == ".worktrees" else W
 
 
 class HoldTest(unittest.TestCase):
+    def test_repair_latch_cannot_explain_normal_mode_or_an_active_solve(self):
+        h = dict(
+            running="0",
+            requested="0",
+            repair="0",
+            repair_no_progress="1",
+            frontier="1",
+            reference_ready="1",
+            joint_ready="1",
+            native_block="none",
+        )
+        self.assertEqual(
+            resolve(h, {}, None, [], None, None)[0], "ready_without_request"
+        )
+        h["repair"] = "1"
+        self.assertEqual(
+            resolve(h, {}, None, [], None, None)[:2],
+            ("named_state", "repair_no_progress"),
+        )
+        h["running"] = "1"
+        self.assertEqual(resolve(h, {}, None, [], None, None)[0], "solving")
+
     def test_exact_registered_interval_excludes_post_arm_overshoot(self):
         receipt = {
             "result": {"benchmark_window": {"start_ros_ns": 91, "end_ros_ns": 99}}
