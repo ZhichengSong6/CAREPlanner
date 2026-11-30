@@ -25,20 +25,28 @@ def wait_for(condition, timeout, message):
     raise RuntimeError(message)
 
 
-def run(root, output, native, port):
+def run(root, output, native, port, render_near=.15):
     from round11_depth_equivalence import image_depth
 
     previous = root / STUDY / "task_sweep_handoff/612_round11"
     rt = default_runtime(root)
     env = setup_env(rt, output, "hardware", port)
     env["CARE_NO_RETURN_FREE"] = "true"
+    if render_near == .02:
+        env['CARE_TOF_NEAR_GUARD'] = 'true'
     os.environ.update(env)
     host = snapshot(output / "before.json", env, "hardware")
     if host["competing_simulators"]:
         raise RuntimeError("Gazebo host is occupied")
     original = rt / "src/arm_description/urdf/Arm.urdf"
     robot = output / "spawn.urdf"
-    robot.write_bytes(render(original.read_bytes(), enable_rgb=False, enable_depth=True))
+    if render_near == .02:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('r13_render', W/'src/arm_description/scripts/render_sensor_urdf.py')
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        robot.write_bytes(module.render(original.read_bytes(), enable_rgb=False, tof_render_near=.02))
+    else:
+        robot.write_bytes(render(original.read_bytes(), enable_rgb=False, enable_depth=True))
     world = root / STUDY / "baseline/fixed/scenes/height_clutter.world"
     ogre = Path.home() / ".gazebo/ogre.log"
     old_ogre = ogre.stat().st_mtime_ns if ogre.exists() else 0
@@ -130,15 +138,40 @@ def run(root, output, native, port):
         before, after = image_depth(baseline), image_depth(measurement)
         np.savez_compressed(output / "near_plane_depth.npz", before=before, after=after)
         core = after[after.shape[0]//2-5:after.shape[0]//2+6, after.shape[1]//2-5:after.shape[1]//2+6]
-        box_surface = np.isfinite(core) & (core >= .15) & (core <= .192)
+        box_surface = np.isfinite(core) & (core >= (render_near if render_near==.02 else .15)) & (core <= .192)
         save(output / "near_plane.json", dict(sensor=optical, front_axial_m=.11, rear_axial_m=.19,
               core_pixels=core.size, box_visible_pixels=int(box_surface.sum()),
               potential_see_through_pixels=int(core.size-box_surface.sum()),
               finite_range_m=([float(core[np.isfinite(core)].min()),float(core[np.isfinite(core)].max())]
                              if np.isfinite(core).any() else None)))
+        if render_near == .02:
+            from gazebo_msgs.srv import DeleteModel
+            remove = rospy.ServiceProxy('/gazebo/delete_model', DeleteModel)
+            cases = []
+            for label, axial in (('cross_015',.15),('cross_002',.02),('inside_015',.08)):
+                response=remove('near_plane_box')
+                if not response.success:raise ValueError(response.status_message)
+                center=np.array([transform.translation.x,transform.translation.y,transform.translation.z])+axial*axis
+                pose.position.x,pose.position.y,pose.position.z=center
+                response=spawn('near_plane_box',box,'',pose,'care_arm::base_link')
+                if not response.success:raise ValueError(response.status_message)
+                time.sleep(.6)
+                frame=rospy.wait_for_message(camera,Image,timeout=8)
+                depth=image_depth(frame)
+                core=depth[depth.shape[0]//2-5:depth.shape[0]//2+6,depth.shape[1]//2-5:depth.shape[1]//2+6]
+                np.savez_compressed(output/(label+'_depth.npz'),depth=depth)
+                cases.append(dict(placement=label,center_axial_m=axial,pixels=core.size,
+                    finite_pixels=int(np.isfinite(core).sum()),
+                    too_close_pixels=int((np.isfinite(core)&(core<.15)).sum()),
+                    minimum_m=float(np.nanmin(core)) if np.isfinite(core).any() else None,
+                    map_free_write_test='pending_native_map_join'))
+            save(output/'three_placements.json',cases)
         evidence = ogre_receipt(output / "ogre.json", old_ogre, "hardware", True)
         if not evidence["mode_matches"]:
             raise ValueError("Missing real NVIDIA Gazebo renderer")
+        # ROS console output can remain in libc's redirected stdout buffer.
+        # Stop the measured processes before inspecting complete optical logs.
+        mgr.close()
         rows = re.findall(r"\[NO_RETURN_INTRINSICS\] sensor=(\S+) finite=(\d+) max_error_deg=(\S+) status=pass",
                           (output / "fusion.log").read_text())
         heads = {name: dict(finite=int(count), max_error_deg=float(error)) for name,count,error in rows}
@@ -157,9 +190,11 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path)
     cli.add_argument("native_fusion", type=Path)
     cli.add_argument("--port", type=int, default=13261)
+    cli.add_argument("--render-near", type=float, choices=(.15,.02), default=.15)
+    cli.add_argument("--wait-for-host", action="store_true")
     args = cli.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     lock = args.workspace / STUDY / "task_sweep_handoff/612_round11/gazebo_series.lock"
     with lock.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args.workspace, args.output, args.native_fusion, args.port)
+        fcntl.flock(handle, fcntl.LOCK_EX if args.wait_for_host else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(args.workspace, args.output, args.native_fusion, args.port,args.render_near)

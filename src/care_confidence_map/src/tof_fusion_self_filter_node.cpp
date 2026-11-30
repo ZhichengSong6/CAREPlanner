@@ -83,6 +83,8 @@ struct RaySample
 {
   pcl::PointXYZ endpoint_base;
   uint8_t hit = 0;
+  pcl::PointXYZ near_point;
+  uint8_t near_self = 0;
 };
 
 struct SensorState
@@ -240,6 +242,8 @@ public:
     pnh_.param("ray_horizontal_fov_deg", ray_horizontal_fov_deg_, 55.0);
     pnh_.param("ray_vertical_fov_deg", ray_vertical_fov_deg_, 72.0);
     pnh_.param("ray_max_forward_depth", ray_max_forward_depth_, 0.75);
+    const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
+    near_guard_ = near_guard && std::string(near_guard) == "true";
     pnh_.param<std::string>("ray_no_return_intrinsics", no_return_intrinsics_, "legacy");
     pnh_.param("no_return_free_max_depth", no_return_depth_, .75);
     pnh_.param<std::string>("no_return_calibration_file", no_return_calibration_file_, "");
@@ -324,7 +328,7 @@ public:
     }
 
     if ((no_return_intrinsics_ != "legacy" && no_return_intrinsics_ != "gazebo_square") ||
-        (no_return_intrinsics_ == "gazebo_square" && !configureGazeboIntrinsics()))
+        ((no_return_intrinsics_ == "gazebo_square" || near_guard_) && !configureGazeboIntrinsics()))
     {
       ROS_ERROR_STREAM("[NO_RETURN_FREE] invalid configuration model=" << no_return_intrinsics_);
       return false;
@@ -431,7 +435,7 @@ private:
             const auto width = cam.get<std::size_t>("image.width"), height = cam.get<std::size_t>("image.height");
             if (intrinsics.width || plugin.get<std::string>("<xmlattr>.filename") != "libgazebo_ros_openni_kinect.so" ||
                 plugin.get<std::string>("pointCloudTopicName") != input_topics_[i] ||
-                near != .15 || minimum != .15 || far != .75 || maximum != .75 ||
+                near != (near_guard_ ? .02 : .15) || minimum != near || far != .75 || maximum != .75 ||
                 !width || height < 2 || !(fov > 0. && fov < kPi)) {
               ROS_ERROR_STREAM("[NO_RETURN_CLIP] sensor=" << frame << " near=" << near
                   << " cutoff=" << minimum << " far=" << far << " cutoff_max=" << maximum);
@@ -791,7 +795,7 @@ private:
   bool classifySelfPoint(
       const tf2::Vector3& point_base,
       const std::vector<TimedLinkGeometry>& timed,
-      NearestPrimitive* nearest = nullptr) const
+      NearestPrimitive* nearest = nullptr, double clearance = .001) const
   {
     bool is_self = false;
     NearestPrimitive best;
@@ -822,7 +826,7 @@ private:
         // Finite returns within1mm of the rendered body surface are
         // numerically ambiguous. Keep only the original25mm-truncated
         // measured free prefix (hit2), never mark their endpoint FREE.
-        if (d <= .001)
+        if (d <= clearance)
         {
           if (!nearest)
           {
@@ -991,7 +995,7 @@ private:
     std::size_t self_removed = 0;
     for (const auto& p_sensor : voxel->points)
     {
-      if (!finitePoint(p_sensor))
+      if (!finitePoint(p_sensor) || (near_guard_ && p_sensor.z < .15))
       {
         continue;
       }
@@ -1190,6 +1194,16 @@ private:
         sample.endpoint_base = p;
         sample.hit = true;
         ray_samples.push_back(sample);
+      }
+    }
+
+    if (near_guard_) {
+      for (auto& ray : ray_samples) {
+        const tf2::Vector3 end(ray.endpoint_base.x, ray.endpoint_base.y, ray.endpoint_base.z);
+        const auto delta = end - T_base_sensor.getOrigin();
+        const auto near = T_base_sensor.getOrigin() + delta.normalized() * .02;
+        ray.near_point.x = near.x(); ray.near_point.y = near.y(); ray.near_point.z = near.z();
+        ray.near_self = classifySelfPoint(near, timed_geometry, nullptr, 0.);
       }
     }
 
@@ -1468,6 +1482,33 @@ private:
       }
     }
 
+    if (near_guard_) {
+      const auto old_step = ray_msg.point_step;
+      const auto new_step = old_step + 13;
+      const char* names[] = {"near_x", "near_y", "near_z", "near_self"};
+      for (int i=0; i<4; ++i) {
+        sensor_msgs::PointField field;
+        field.name=names[i];field.offset=old_step+4*i;field.count=1;
+        field.datatype=i==3?sensor_msgs::PointField::UINT8:sensor_msgs::PointField::FLOAT32;
+        ray_msg.fields.push_back(field);
+      }
+      std::vector<uint8_t> bytes(ray_observation_count*new_step);
+      std::size_t index=0;
+      for (const auto& state : states) {
+        if (!state.valid || !std::isfinite((now-state.received).toSec()) ||
+            (now-state.received).toSec()>sensor_timeout_) continue;
+        for (const auto& ray : state.ray_samples) {
+          auto* row=bytes.data()+index*new_step;
+          std::memcpy(row,ray_msg.data.data()+index*old_step,old_step);
+          const float near[] = {ray.near_point.x,ray.near_point.y,ray.near_point.z};
+          std::memcpy(row+old_step,near,12);row[old_step+12]=ray.near_self;
+          ++index;
+        }
+      }
+      ray_msg.data.swap(bytes);ray_msg.point_step=new_step;
+      ray_msg.row_step=ray_msg.width*new_step;
+    }
+
     // Provenance has no mapping/authorization role. The payload digest binds
     // exact ray coordinates, flags, sensors and per-ray integer source times.
     // ROS may rewrite Header.seq; the digest deliberately excludes that field.
@@ -1609,6 +1650,7 @@ private:
   std::string no_return_calibration_file_;
   double no_return_depth_ = .75;
   bool no_return_ready_ = false;
+  bool near_guard_ = false;
   std::vector<care_confidence_map::GazeboRayIntrinsics> gazebo_intrinsics_;
   std::vector<care_confidence_map::IntrinsicsCheck> intrinsics_checks_;
 

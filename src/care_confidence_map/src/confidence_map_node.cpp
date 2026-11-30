@@ -131,6 +131,8 @@ public:
 
   bool initialize()
   {
+    const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
+    near_guard_ = near_guard && std::string(near_guard) == "true";
     const char* no_return = std::getenv("CARE_NO_RETURN_FREE");
     no_return_free_ = no_return && std::string(no_return) == "true";
     if (no_return_free_) {
@@ -1510,6 +1512,7 @@ private:
     const bool view_unknown=view_index_>=0 && effectiveConfidence(grid_points_[view_index_])<=.5f &&
         effectiveOccupancy(grid_points_[view_index_])<=.5f;
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
+    std::vector<uint8_t> strict_free_mask(near_guard_ ? grid_points_.size() : 0, 0);
     std::array<double,8> unseen;unseen.fill(-1.);
     std::vector<std::array<double,8>> residual_free_source(grid_points_.size(),unseen);
     const auto mark_residual_free=[&](int index,const tf2::Vector3& position,double source) {
@@ -1608,6 +1611,19 @@ private:
         ROS_ERROR_THROTTLE(1., "[NO_RETURN_FREE] reject unconfigured or malformed evidence_kind");
         return;
       }
+      const sensor_msgs::PointField* near_fields[4] = {nullptr,nullptr,nullptr,nullptr};
+      if (near_guard_) {
+        const char* names[] = {"near_x","near_y","near_z","near_self"};
+        for (const auto& field : msg->fields) for (int j=0;j<4;++j) if(field.name==names[j]) {
+          if(near_fields[j]) return;
+          near_fields[j]=&field;
+        }
+        for(int j=0;j<4;++j) if(!near_fields[j] || near_fields[j]->count!=1 ||
+            near_fields[j]->datatype!=(j==3?sensor_msgs::PointField::UINT8:sensor_msgs::PointField::FLOAT32) ||
+            near_fields[j]->offset+(j==3?1:4)>msg->point_step) {
+          ROS_ERROR_THROTTLE(1.,"[TOF_NEAR_GUARD] missing measured near-point evidence");return;
+        }
+      }
       const bool source_layout=sec_fields==1 && nsec_fields==1 && !msg->is_bigendian &&
           sec_field->datatype==sensor_msgs::PointField::UINT32 && nsec_field->datatype==sensor_msgs::PointField::UINT32 &&
           sec_field->count==1 && nsec_field->count==1 && static_cast<std::size_t>(sec_field->offset)+4<=msg->point_step && static_cast<std::size_t>(nsec_field->offset)+4<=msg->point_step;
@@ -1678,6 +1694,22 @@ private:
           if (kind > 2 || (kind != 0 && hit) || (kind == 0 && !hit) ||
               (kind == 2 && !plane_source_valid)) continue;
         }
+        bool near_allowed=true, strict_near_allowed=true;
+        if (near_guard_) {
+          float point[3];
+          for(int j=0;j<3;++j)std::memcpy(&point[j],msg->data.data()+source_offset+near_fields[j]->offset,4);
+          const auto self=msg->data[source_offset+near_fields[3]->offset];
+          if(self>1 || !std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) continue;
+          near_allowed=strict_near_allowed=self==1;
+          int near_index=-1;
+          if(!near_allowed && positionToGridIndex(tf2::Vector3(point[0],point[1],point[2]),near_index)) {
+            const auto& cell=grid_points_[near_index];
+            near_allowed=effectiveOccupancy(cell)<=.5f && effectiveConfidence(cell)>.5f;
+            const bool prior=(current_body_prior_active_ && cell.bootstrap_confidence>.5f) || cell.test_known_free_confidence>.5f;
+            strict_near_allowed=near_allowed && (prior ||
+                !cell.free_provenance.dependsOnNoReturn(msg->header.stamp.toSec(),temporal_decay_time_*std::log(2.)));
+          }
+        }
         using Evidence = care_confidence_map::RayFreeProvenance;
         const auto evidence_bit = kind == 2 ? Evidence::no_return : Evidence::finite;
         const Eigen::Vector3d endpoint_eigen(endpoint.x(),endpoint.y(),endpoint.z());
@@ -1698,7 +1730,7 @@ private:
             free_end=std::min(range,std::max(free_end,support_entry-1e-6));
           }
         }
-        if (free_end >= ray_free_start_range_)
+        if (near_allowed && free_end >= ray_free_start_range_)
         {
           for (double d = ray_free_start_range_;
                d < free_end;
@@ -1709,6 +1741,7 @@ private:
             if (positionToGridIndex(p, index))
             {
               free_mask[static_cast<std::size_t>(index)] |= evidence_bit;
+              if(near_guard_ && strict_near_allowed && kind!=2) strict_free_mask[index]=1;
               if (index==view_index_ && view_unknown && (hit || kind == 2) && plane_source_valid && view_free.row<0)
                 view_free={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
               if(plane_source_valid)mark_residual_free(index,p,double(source_sec_value)+1e-9*double(source_nsec_value));
@@ -1727,7 +1760,7 @@ private:
         // The fixed step lattice can stop just outside the last free cell.
         // Include the conservative, plane-clipped free-segment endpoint itself;
         // it remains above the support envelope and carries the original time.
-        if(hit && plane_compatible && ground_partition_applied_ && free_end>ray_free_start_range_) {
+        if(near_allowed && hit && plane_compatible && ground_partition_applied_ && free_end>ray_free_start_range_) {
           int index=-1;
           if(positionToGridIndex(origin+direction*free_end,index)) {
             free_mask[index] |= Evidence::finite;
@@ -1786,7 +1819,7 @@ private:
               hotspot_last_hit_origin[endpoint_index][sensor_id] = origin;
             }
           }
-          else if (kind != 2)
+          else if (!near_guard_ && kind != 2)
           {
             free_mask[static_cast<std::size_t>(endpoint_index)] |= evidence_bit;
             if(plane_source_valid)mark_residual_free(endpoint_index,endpoint,double(source_sec_value)+1e-9*double(source_nsec_value));
@@ -1941,7 +1974,9 @@ private:
           continue;
         }
         if (no_return_free_)
-          gp.free_provenance.free(free_mask[i], stamp_sec, temporal_decay_time_ * std::log(2.));
+          gp.free_provenance.free(near_guard_ ? (strict_free_mask[i] ?
+              care_confidence_map::RayFreeProvenance::finite : care_confidence_map::RayFreeProvenance::no_return) :
+              free_mask[i], stamp_sec, temporal_decay_time_ * std::log(2.));
         // Static-world safety mode: free-space traversal may refresh
         // visibility/confidence, but it cannot erase a previously observed
         // occupied voxel. This prevents last-observation-wins false frees.
@@ -3371,6 +3406,7 @@ private:
   ros::Publisher tracking_pub_;
   ros::Publisher strict_grid_pub_;
   bool no_return_free_ = false;
+  bool near_guard_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
 
