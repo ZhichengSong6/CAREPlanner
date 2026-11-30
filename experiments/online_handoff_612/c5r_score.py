@@ -76,6 +76,36 @@ def overview(root, tags, collect):
             else {}
         )
         pair = compare_owners(r, old[pair_key(r)], state, binary)
+        for side in ("original", "revised"):
+            observation = pair[side]
+            tag = observation.get("tag")
+            if not tag:
+                continue
+            path = directory / "c/plan_funnel" / (tag + ".json")
+            progression = load_if(path)
+            if (
+                collect
+                and observation.get("solved_plans") is not None
+                and not progression.get("held_sim_s_by_cause")
+            ):
+                from c_plan_funnel import score as score_plan_flow
+
+                progression = score_plan_flow(root, directory / "c", tag)
+            observation["native_progression"] = (
+                {
+                    k: progression[k]
+                    for k in (
+                        "counts",
+                        "no_raw_reason_counts",
+                        "held_sim_s_by_cause",
+                        "named_stage_held_sim_s",
+                        "held_while_solving_sim_s_by_plan_outcome",
+                    )
+                    if k in progression
+                }
+                if progression
+                else None
+            )
         if r.get("tag"):
             c4 = load_if(directory / "c/c4" / (r["tag"] + ".json"))
             pair["terminal_review_classes"] = c4.get("by_terminal_review")
@@ -123,6 +153,53 @@ def overview(root, tags, collect):
         scoring="Only the separately registered native interval-max SCP intervention changes. Scheme, 60 simulation seconds, C1–C4 definitions and protected final reviews are identical. C2 counts are the emitted 100 ms faults; ingress refusal never counts as processing. Q3 has an empty-only B4 control.",
     )
     save(out / "result.json", result)
+    keys = (
+        "actual_first_cdf_query_starts",
+        "any_numerical_qp_solve_plans",
+        "any_accepted_scp_solve_plans",
+        "published_raw_plans",
+        "received_review_plans",
+        "gcdf_or_vbc_stage_plans",
+        "terminal_reviews_in_window",
+        "safe_commits_in_window",
+        "no_raw_plan_count",
+    )
+    with (out / "plan_progression.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "scene",
+                "repeat",
+                "seed",
+                "version",
+                "tag",
+                *keys,
+                "no_raw_reason_counts",
+                "held_while_solving_sim_s_by_plan_outcome",
+            ]
+        )
+        for pair in pairs:
+            for side in ("original", "revised"):
+                obs = pair[side]
+                progress = obs.get("native_progression") or {}
+                counts = progress.get("counts", {})
+                writer.writerow(
+                    [
+                        obs["scene"],
+                        obs["repeat"],
+                        obs["seed"],
+                        side,
+                        obs["tag"],
+                        *(counts.get(k) for k in keys),
+                        json.dumps(
+                            progress.get("no_raw_reason_counts"), sort_keys=True
+                        ),
+                        json.dumps(
+                            progress.get("held_while_solving_sim_s_by_plan_outcome"),
+                            sort_keys=True,
+                        ),
+                    ]
+                )
     with (out / "per_window.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(
@@ -210,6 +287,27 @@ def overview(root, tags, collect):
     lines += [
         "",
         "逐窗两版的 Q1–Q4、实际进程 SHA、686 条区间约束是否真实启用，以及 M1、M2、M11 和源资料均可复核。[逐窗数据](per_window.csv) · [完整结果](result.json) · [修正和重放依据](../../c/c4r/replay_gate.json)",
+        "",
+        "### 规划启动到安全签发",
+        "",
+        "| 场景 | 重复 | 版本 | 真实启动 | 数值 QP 有解 | SCP 认可 | 发布原轨迹 | 进入 GCDF/VBC | 安全签发 | 无原轨迹 |",
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for pair in pairs:
+        for side, title in (("original", "C5"), ("revised", "C5r")):
+            obs = pair[side]
+            counts = (obs.get("native_progression") or {}).get("counts", {})
+            lines.append(
+                "| "
+                + " | ".join(
+                    [obs["scene"], str(obs["repeat"]), title]
+                    + [number(counts.get(keys[k])) for k in (0, 1, 2, 3, 5, 7, 8)]
+                )
+                + " |"
+            )
+    lines += [
+        "",
+        "真实启动以首条 CDF 查询为准。规划次数按不同 plan ID 计，签发按窗口内原生安全提交计。无原始轨迹的原因、其规划期间近静止保持时长及逐计划回执见[逐窗转换表](plan_progression.csv)和[逐计划记录](../../c/plan_funnel/)。",
     ]
     (out / "report.md").write_text("\n".join(lines) + "\n")
     return result
