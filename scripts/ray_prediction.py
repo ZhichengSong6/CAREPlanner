@@ -1,4 +1,5 @@
-"""Finite primitive background prediction; no environment truth or FREE writes."""
+"""Predict which cells can receive sensor evidence without writing the map."""
+import os
 import numpy as np
 from validate_visibility_oracle import fk_transform, DEFAULT_JOINT_NAMES
 
@@ -42,11 +43,32 @@ def voxel_hits(origin,directions,centers):
     low=np.max(np.minimum(a,b),axis=2);high=np.min(np.maximum(a,b),axis=2)
     return np.min(np.where((high>=low)&(low>1e-5),low,np.inf),axis=1)
 
+def cell_chords(origin, direction, centers, start, end):
+    low = np.full(len(centers), start)
+    high = np.full(len(centers), end)
+    for axis, component in enumerate(direction):
+        left = centers[:, axis] - .025 - origin[axis]
+        right = centers[:, axis] + .025 - origin[axis]
+        if abs(component) < 1e-14:
+            high[(left > 0.) | (right <= 0.)] = start
+        else:
+            a, b = left / component, right / component
+            low = np.maximum(low, np.minimum(a, b))
+            high = np.minimum(high, np.maximum(a, b))
+    return np.maximum(0., high - low)
+
 def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
-            measured_surfaces=None,deadline=float('inf'),grid_indices=None):
+            measured_surfaces=None,deadline=float('inf'),grid_indices=None,
+            no_return_free=None, no_return_max_depth=None):
     if grid_indices is None:
         from path_seed_geometry import indices as grid_indices
     from time import monotonic
+    if no_return_free is None:
+        no_return_free = os.getenv("CARE_NO_RETURN_FREE") == "true"
+    if no_return_max_depth is None:
+        no_return_max_depth = float(os.getenv("CARE_NO_RETURN_FREE_MAX_DEPTH", ".75"))
+    if no_return_free and not .15 < no_return_max_depth <= .75:
+        raise ValueError("Invalid Gazebo no-return depth")
     qm=dict(zip(DEFAULT_JOINT_NAMES,q))
     transforms=[fk_transform(c,qm)@p['origin'] for p,c in zip(node.primitives,node.chains)]
     w,h,stride=240,335,8
@@ -57,7 +79,9 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
     u,v=np.meshgrid(np.arange(0,w,stride),np.arange(0,h,stride))
     camera=np.column_stack(((u.ravel()-cx)/focal,(v.ravel()-cy)/focal,np.ones(u.size)))
     camera/=np.linalg.norm(camera,axis=1)[:,None]
-    target_ids=set(grid_indices(np.asarray(points)).tolist());best=None
+    points = np.asarray(points).reshape(-1, 3)
+    point_ids = grid_indices(points)
+    target_ids=set(point_ids.tolist());best=None
     for sid,chain in enumerate(node.sensors):
         if monotonic() >= deadline:break
         if sensor_ids is not None and sid not in sensor_ids:continue
@@ -80,26 +104,38 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
         depths=np.minimum(body_depths,environment_depths)
         depths=np.where(finite_supported,np.minimum(depths,surface_depths),depths)
         opportunity=(~np.isfinite(depths))|(depths*optical[:,2]>.75)
-        if allow_unknown:depths=np.where(opportunity,.75/optical[:,2],depths)
+        if no_return_free:
+            depths = np.where(opportunity, no_return_max_depth / optical[:, 2], depths)
+        elif allow_unknown:
+            depths=np.where(opportunity,.75/optical[:,2],depths)
         axial=depths*optical[:,2]
         valid=np.isfinite(depths)&(axial>=.15)&(axial<=.75)
-        if not allow_unknown:valid&=finite_supported
+        if no_return_free:
+            valid &= finite_supported | opportunity
+        elif not allow_unknown:
+            valid&=finite_supported
         starts=.15/optical[:,2];ends=depths-.025
         valid&=(ends-starts>=.05)
         # Both first known-body and measured-environment surfaces are finite
         # return hypotheses. Only actual measured segments update the map.
         rays=np.flatnonzero(valid)
-        hits=set();finite_hits=set();target_rays=[]
+        hits=set();finite_hits=set();no_return_hits=set();target_rays=[]
         for ray in rays:
             distance=starts[ray]+np.arange(0,max(0,ends[ray]-starts[ray]),.025)
             xyz=origin+distance[:,None]*directions[ray]
             # Match actual sensor-only map: sample d<free_end, no appended endpoint.
             acquired=target_ids.intersection(grid_indices(xyz).tolist())
+            if acquired and no_return_free:
+                chords=cell_chords(origin,directions[ray],points,starts[ray],ends[ray])
+                acquired.intersection_update(point_ids[chords>=.025].tolist())
             if acquired:
                 hits.update(acquired)
                 finite=bool(not opportunity[ray] and finite_supported[ray])
                 if finite:finite_hits.update(acquired)
-                if opportunity[ray]:background='unmodeled_return_opportunity'
+                if opportunity[ray] and no_return_free:
+                    no_return_hits.update(acquired)
+                    background='no_return_expected'
+                elif opportunity[ray]:background='unmodeled_return_opportunity'
                 elif finite and surface_depths[ray]<body_depths[ray]:background='recent_measured_surface'
                 elif finite:background='known_body'
                 else:background='measured_occupied_voxel'
@@ -107,6 +143,10 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
                     target_ids=sorted(acquired),body_return_m=None if opportunity[ray] else float(depths[ray]),
                     background=background,measured_return_expected=finite,
                     valid_start_m=float(starts[ray]),valid_end_m=float(ends[ray])))
-        if hits and (best is None or (len(finite_hits),len(hits))>(len(best['finite_ids']),best['count'])):
+        supported = finite_hits | no_return_hits
+        best_supported = len(best.get('observable_ids',best['finite_ids'])) if best else 0
+        if hits and (best is None or (len(supported),len(hits))>(best_supported,best['count'])):
             best=dict(count=len(hits),sensor=sid,rays=target_rays[:8],target_ids=sorted(hits),finite_ids=sorted(finite_hits))
+            if no_return_free:
+                best.update(no_return_ids=sorted(no_return_hits), observable_ids=sorted(supported))
     return best

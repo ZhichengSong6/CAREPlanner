@@ -4,6 +4,7 @@
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/analytic_ground_support.hpp>
+#include <care_confidence_map/ray_free_provenance.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <openssl/sha.h>
 #include <iomanip>
@@ -75,6 +76,7 @@ struct GridPoint
   // 1 = most recently observed as occupied. Confidence distinguishes
   // UNKNOWN (low confidence) from observed FREE (high confidence).
   float occupancy = 0.0f; // Raw legacy evidence, retained for diagnostics.
+  care_confidence_map::RayFreeProvenance free_provenance;
   uint32_t plane_candidate_hits=0,plane_compatible_hits=0,plane_generic_hits=0;
   float residual_confidence=0.,residual_visibility=0.,residual_occupancy=0.;
   double residual_last_seen=-1.;
@@ -129,6 +131,19 @@ public:
 
   bool initialize()
   {
+    const char* no_return = std::getenv("CARE_NO_RETURN_FREE");
+    no_return_free_ = no_return && std::string(no_return) == "true";
+    if (no_return_free_) {
+      bool sim = false;
+      nh_.getParam("/use_sim_time", sim);
+      if (!sim) {
+        ROS_ERROR("[NO_RETURN_FREE] map requires Gazebo simulation time");
+        return false;
+      }
+      strict_grid_pub_ = nh_.advertise<sensor_msgs::PointCloud2>(
+          "/care_planner/confidence_map/tracking_strict_shadow", 1, false);
+    }
+    ROS_INFO_STREAM("[NO_RETURN_FREE] map=" << no_return_free_);
     if (!loadConfidenceMapParams())
     {
       ROS_ERROR("[confidence_map_node] Failed to load confidence_map params.");
@@ -156,6 +171,10 @@ public:
       if(ground_partition_applied_ && !ground_support_.association_enabled) {
         ROS_ERROR("Analytic ground application requires an established source-bound contract");return false;
       }
+    }
+    if (no_return_free_ && (observation_mode_ != "tof_ray" || ground_partition_applied_)) {
+      ROS_ERROR("[NO_RETURN_FREE] expected ray mapping with analytic ground off");
+      return false;
     }
     generateGlobalGrid();
     if(ground_partition_applied_)for(auto& point:grid_points_) {
@@ -886,6 +905,7 @@ private:
           p.y = static_cast<float>(y);
           p.z = static_cast<float>(z);
           p.confidence = 0.0f;
+          p.free_provenance.occupied();
           p.bootstrap_confidence = 0.0f;
           p.test_known_free_confidence = 0.0f;
           p.current_visibility = 0.0f;
@@ -1574,11 +1594,19 @@ private:
 
       // Optional additive fields. Missing/malformed source time is recorded
       // as invalid; it never changes preexisting occupancy/free semantics.
-      const sensor_msgs::PointField *sec_field=nullptr,*nsec_field=nullptr;
+      const sensor_msgs::PointField *sec_field=nullptr,*nsec_field=nullptr,*evidence_field=nullptr;
       int sec_fields=0,nsec_fields=0;
+      int evidence_fields=0;
       for(const auto& f:msg->fields) {
         if(f.name=="source_stamp_sec"){sec_field=&f;++sec_fields;}
         if(f.name=="source_stamp_nsec"){nsec_field=&f;++nsec_fields;}
+        if(f.name=="evidence_kind"){evidence_field=&f;++evidence_fields;}
+      }
+      if (evidence_fields && (!no_return_free_ || evidence_fields != 1 || !evidence_field ||
+          evidence_field->datatype != sensor_msgs::PointField::UINT8 ||
+          evidence_field->count != 1 || evidence_field->offset >= msg->point_step)) {
+        ROS_ERROR_THROTTLE(1., "[NO_RETURN_FREE] reject unconfigured or malformed evidence_kind");
+        return;
       }
       const bool source_layout=sec_fields==1 && nsec_fields==1 && !msg->is_bigendian &&
           sec_field->datatype==sensor_msgs::PointField::UINT32 && nsec_field->datatype==sensor_msgs::PointField::UINT32 &&
@@ -1643,6 +1671,15 @@ private:
               source<=msg->header.stamp && source<=ros::Time::now() && msg->header.stamp<=ros::Time::now() &&
               (last_ray_observation_stamp_.isZero() || msg->header.stamp>=last_ray_observation_stamp_) && msg->header.frame_id==map_frame_;
         }
+        uint8_t kind = 0;
+        if (evidence_field) {
+          if (source_offset + msg->point_step > msg->data.size()) continue;
+          kind = msg->data[source_offset + evidence_field->offset];
+          if (kind > 2 || (kind != 0 && hit) || (kind == 0 && !hit) ||
+              (kind == 2 && !plane_source_valid)) continue;
+        }
+        using Evidence = care_confidence_map::RayFreeProvenance;
+        const auto evidence_bit = kind == 2 ? Evidence::no_return : Evidence::finite;
         const Eigen::Vector3d endpoint_eigen(endpoint.x(),endpoint.y(),endpoint.z());
         const bool plane_candidate=ground_support_loaded_ && std::abs(ground_support_.height(endpoint_eigen))<=ground_support_.association_band;
         const bool plane_compatible=ground_support_loaded_ && ground_support_.compatibleEndpoint(endpoint_eigen,plane_source_valid);
@@ -1671,8 +1708,8 @@ private:
             int index = -1;
             if (positionToGridIndex(p, index))
             {
-              free_mask[static_cast<std::size_t>(index)] = 1;
-              if (index==view_index_ && view_unknown && hit && plane_source_valid && view_free.row<0)
+              free_mask[static_cast<std::size_t>(index)] |= evidence_bit;
+              if (index==view_index_ && view_unknown && (hit || kind == 2) && plane_source_valid && view_free.row<0)
                 view_free={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
               if(plane_source_valid)mark_residual_free(index,p,double(source_sec_value)+1e-9*double(source_nsec_value));
               if (index == watched_index)
@@ -1693,7 +1730,7 @@ private:
         if(hit && plane_compatible && ground_partition_applied_ && free_end>ray_free_start_range_) {
           int index=-1;
           if(positionToGridIndex(origin+direction*free_end,index)) {
-            free_mask[index]=1;
+            free_mask[index] |= Evidence::finite;
             mark_residual_free(index,origin+direction*free_end,double(source_sec_value)+1e-9*double(source_nsec_value));
           }
         }
@@ -1749,9 +1786,9 @@ private:
               hotspot_last_hit_origin[endpoint_index][sensor_id] = origin;
             }
           }
-          else
+          else if (kind != 2)
           {
-            free_mask[static_cast<std::size_t>(endpoint_index)] = 1;
+            free_mask[static_cast<std::size_t>(endpoint_index)] |= evidence_bit;
             if(plane_source_valid)mark_residual_free(endpoint_index,endpoint,double(source_sec_value)+1e-9*double(source_nsec_value));
             if (endpoint_index == watched_index)
             {
@@ -1890,6 +1927,7 @@ private:
         gp.source_time_valid_count=add(gp.source_time_valid_count,evidence.source_valid);
         gp.source_time_invalid_count=add(gp.source_time_invalid_count,evidence.source_invalid);
         gp.occupancy = 1.0f;
+        gp.free_provenance.occupied();
         gp.current_visibility = 1.0f;
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
@@ -1897,6 +1935,13 @@ private:
       }
       else if (free_mask[i] != 0)
       {
+        const bool no_return_only = free_mask[i] == care_confidence_map::RayFreeProvenance::no_return;
+        if (no_return_only && gp.occupancy > 0.5f) {
+          ++occupied_free_clear_suppressed;
+          continue;
+        }
+        if (no_return_free_)
+          gp.free_provenance.free(free_mask[i], stamp_sec, temporal_decay_time_ * std::log(2.));
         // Static-world safety mode: free-space traversal may refresh
         // visibility/confidence, but it cannot erase a previously observed
         // occupied voxel. This prevents last-observation-wins false frees.
@@ -3138,7 +3183,8 @@ private:
   }
 
   void publishTrackingGrid() {
-    if (!tracking_pub_.getNumSubscribers()) return;
+    const bool publish_strict = no_return_free_ && strict_grid_pub_.getNumSubscribers();
+    if (!tracking_pub_.getNumSubscribers() && !publish_strict) return;
     const bool trace=care_confidence_map::trackingInputTraceEnabled();
     const auto enter=trace?ros::SteadyTime::now():ros::SteadyTime();
     std::lock_guard<std::mutex> lock(map_query_mutex_);
@@ -3165,6 +3211,21 @@ private:
     }
     const auto send=trace?ros::SteadyTime::now():ros::SteadyTime();
     tracking_pub_.publish(tracking_grid_);
+    if (publish_strict) {
+      auto shadow = tracking_grid_;
+      size_t cell_id = 0;
+      for (int x=0; x<nx_; ++x) for (int y=0; y<ny_; ++y) {
+        auto* state = &shadow.data[care_confidence_map::TrackingEvidenceGrid::offset(shadow,x,y,0)];
+        for (int z=0; z<nz_; ++z, ++cell_id) {
+          const auto& cell = grid_points_[cell_id];
+          const bool independent_prior = (current_body_prior_active_ && cell.bootstrap_confidence > .5f) ||
+                                         cell.test_known_free_confidence > .5f;
+          if (state[z] == 1 && !independent_prior &&
+              cell.free_provenance.dependsOnNoReturn(now.toSec(), last_free_age)) state[z] = 0;
+        }
+      }
+      strict_grid_pub_.publish(shadow);
+    }
     if (trace) ROS_INFO_STREAM("[TRACKING_GRID_STAGE] source_ns="<<now.toNSec()<<" revision="<<snapshot_revision_
                                <<" entered_mono_ns="<<enter.toNSec()<<" acquired_mono_ns="<<acquired.toNSec()
                                <<" send_mono_ns="<<send.toNSec());
@@ -3308,6 +3369,8 @@ private:
   ros::WallTimer tracking_timer_;
   ros::Timer tracking_timer_sim;
   ros::Publisher tracking_pub_;
+  ros::Publisher strict_grid_pub_;
+  bool no_return_free_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
 

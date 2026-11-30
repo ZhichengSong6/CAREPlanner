@@ -1,9 +1,4 @@
-"""Sensor-evidence interval derived from a finite ToF return.
-
-No-return rays are ambiguous in the existing fusion product: an invalid raw
-depth is replaced with a maximum-range endpoint. Such endpoints cannot establish
-FREE space in this adapter. Near clipping is axial optical depth, not radius.
-"""
+"""ToF transport decoding and evidence intervals in axial optical depth."""
 import numpy as np
 
 def array(msg):
@@ -24,6 +19,11 @@ def intervals(origin, endpoint, sensor_ids, hit, forward_axes, near=.15, far=.75
     start[valid]=near*length[valid]/depth[valid]
     end=length-guard
     return valid, start, end
+
+def simulated_no_returns(sensor_ids, hit, depth, far):
+    """Select the synthetic far-plane endpoints of an attested Gazebo stream."""
+    return ((hit == 0) & (sensor_ids >= 0) & (sensor_ids < 8)
+            & (np.abs(depth - far) <= 1e-4))
 
 def validate():
     # Axial near plane matters for diagonal rays; finite hits preserve evidence

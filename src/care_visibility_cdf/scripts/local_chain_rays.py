@@ -46,6 +46,8 @@ def raw_cloud(msg):
     }
     types = {2: "u1", 4: "<u2", 5: "<i4", 6: "<u4", 7: "<f4"}
     columns = {c.name: c for c in msg.fields}
+    if "evidence_kind" in columns:
+        fields["evidence_kind"] = 2
     if (
         msg.is_bigendian
         or msg.row_step != msg.width * msg.point_step

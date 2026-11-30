@@ -3,6 +3,9 @@
        default="$(find care_confidence_map)/config/tof_fusion_self_filter.yaml" />
   <arg name="self_filter_urdf_file"
        default="$(find arm_description)/urdf/Arm_with_self_filter_collision.urdf" />
+  <arg name="ray_no_return_intrinsics" default="$(optenv CARE_NO_RETURN_INTRINSICS legacy)" />
+  <arg name="no_return_free_max_depth" default="$(optenv CARE_NO_RETURN_FREE_MAX_DEPTH 0.75)" />
+  <arg name="no_return_calibration_file" default="$(optenv CARE_NO_RETURN_CALIBRATION_FILE '')" />
 
   <node pkg="care_confidence_map"
         type="tof_fusion_self_filter_node"
@@ -10,5 +13,8 @@
         output="screen">
     <rosparam command="load" file="$(arg config_file)" />
     <param name="self_filter_urdf_file" value="$(arg self_filter_urdf_file)" />
+    <param name="ray_no_return_intrinsics" value="$(arg ray_no_return_intrinsics)" />
+    <param name="no_return_free_max_depth" value="$(arg no_return_free_max_depth)" />
+    <param name="no_return_calibration_file" type="str" value="$(arg no_return_calibration_file)" />
   </node>
 </launch>

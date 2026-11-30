@@ -87,7 +87,7 @@ def frontier_cell(history,tried,snapshot,start,goal,ee,requested=None):
 
 
 def match_update(event, raw, filtered, ready_sources, cell):
-    """Match the precise native map-write row to its original finite measured return."""
+    """Join the native map-write row to its original sensor packet."""
     if event["filtered_sha"]!=filtered[0] or raw[0] not in ready_sources:
         return None
     ri=int(event["row"]);sid=int(event["sensor"]);ts=int(event["source_ns"])
@@ -96,7 +96,29 @@ def match_update(event, raw, filtered, ready_sources, cell):
     if int(row["sensor_id"])!=sid or int(row["source_stamp_sec"])*10**9+int(row["source_stamp_nsec"])!=ts:
         return None
     records=raw[1]
-    same=(records["sensor_id"]==sid)&(records["hit"]==1)&(records["source_stamp_sec"]==row["source_stamp_sec"])&(records["source_stamp_nsec"]==row["source_stamp_nsec"])
+    no_return = "evidence_kind" in filtered[1].dtype.names and int(row["evidence_kind"]) == 2
+    if no_return and (event["state"] != "free" or row["hit"] != 0):
+        return None
+    same=(records["sensor_id"]==sid)&(records["hit"]==int(not no_return))&(records["source_stamp_sec"]==row["source_stamp_sec"])&(records["source_stamp_nsec"]==row["source_stamp_nsec"])
+    if no_return:
+        ids = np.flatnonzero(same)
+        start = np.column_stack([records["origin_"+k][ids] for k in "xyz"]).astype(float)
+        tip = np.column_stack([records[k][ids] for k in "xyz"]).astype(float)
+        path = tip - start
+        length = np.linalg.norm(path, axis=1)
+        selected = length > 0.
+        clipped = tip[selected] - path[selected] / length[selected, None] * .025
+        matches = np.all(clipped.astype(np.float32) == [row[k] for k in "xyz"], axis=1)
+        original = ids[selected][matches]
+        if len(original) != 1:
+            return None
+        i = int(original[0])
+        return dict(raw_sha=raw[0], filtered_sha=filtered[0], raw_row=i, filtered_row=ri,
+                    source_ns=ts, fused_ns=int(event["fused_ns"]), sensor=sid,
+                    map_ns=int(event["map_ns"]), map_revision=int(event["revision"]),
+                    map_instance=event["instance"], state="free", ray_kind="no_return_free",
+                    origin=[float(row["origin_"+k]) for k in "xyz"],
+                    endpoint=[float(row[k]) for k in "xyz"])
     for axis in "xyz": same &= records[axis]==row[axis]
     kind="source_hits" if event["state"]=="occupied" else "free_traversals"
     for i in np.flatnonzero(same):

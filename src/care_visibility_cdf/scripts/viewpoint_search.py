@@ -701,20 +701,38 @@ class ViewpointSearch:
             floor[down] = (float(self.ground) - o[2]) / rays[down, 2]
             floor[floor < 0.0] = np.inf
         backing = np.minimum(env, floor)
-        valid = (
-            np.isfinite(backing)
-            & (backing > hi + 1e-8)
-            & (backing * camera[ids, 2] >= near)
-            & (backing * camera[ids, 2] <= far)
-            & (body > backing + 1e-8)
-        )
+        corrected = os.getenv("CARE_NO_RETURN_FREE") == "true"
+        if corrected:
+            known_depth = np.minimum(backing, body)
+            no_return = known_depth * camera[ids, 2] > far
+            no_return_depth = min(far, float(os.getenv("CARE_NO_RETURN_FREE_MAX_DEPTH", ".75")))
+            end = np.where(no_return, no_return_depth / camera[ids, 2], known_depth)
+            usable_chord = np.minimum(hi, end - .025) - np.maximum(lo, near / camera[ids, 2])
+            valid = (usable_chord >= .025) & (end - .025 - near / camera[ids, 2] >= .05)
+        else:
+            end = backing
+            no_return = np.zeros(len(ids), dtype=bool)
+            usable_chord = hi - lo
+            valid = (
+                np.isfinite(backing)
+                & (backing > hi + 1e-8)
+                & (backing * camera[ids, 2] >= near)
+                & (backing * camera[ids, 2] <= far)
+                & (body > backing + 1e-8)
+            )
         candidates = np.flatnonzero(valid)
         if not len(candidates):
             return None
         # Choose the ray with greatest traversal through the closed target.
-        j = int(candidates[np.argmax((hi - lo)[candidates])])
+        j = int(candidates[np.argmax(usable_chord[candidates])])
         pixel = int(ids[j])
-        known = env[j] <= floor[j]
+        known = env[j] <= floor[j] and (not corrected or env[j] <= body[j])
+        if no_return[j]:
+            background_kind = "no_return_expected"
+        elif corrected and body[j] < backing[j]:
+            background_kind = "known_body"
+        else:
+            background_kind = "known_occupied" if known else "ground"
         return dict(
             sensor_id=int(sid),
             pixel_uv=uv[pixel].tolist(),
@@ -722,11 +740,11 @@ class ViewpointSearch:
             direction=rays[j].tolist(),
             target_entry_m=float(lo[j]),
             target_exit_m=float(hi[j]),
-            background_range_m=float(backing[j]),
-            background_optical_z_m=float(backing[j] * camera[pixel, 2]),
-            background_kind="known_occupied" if known else "ground",
+            background_range_m=float(end[j]),
+            background_optical_z_m=float(end[j] * camera[pixel, 2]),
+            background_kind=background_kind,
             background_cell=scene.indices(scene.occupied[nearest[j]]).tolist()
-            if known
+            if known and not no_return[j]
             else None,
             known_occluder_before_target=False,
             primitive_occluder_before_return=False,
