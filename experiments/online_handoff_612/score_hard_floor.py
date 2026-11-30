@@ -18,6 +18,7 @@ HARD_FLOOR_M = 0.005
 
 
 POINT_GRID="/care_planner/confidence_map/points"
+SHADOW_GRID="/care_planner/confidence_map/tracking_strict_shadow"
 
 
 def states_from_point_grid(msg, *, confidence_field="confidence"):
@@ -45,7 +46,7 @@ def states_from_point_grid(msg, *, confidence_field="confidence"):
 
 
 def physical_streams(archive, names, lo, hi, grid_topic=GRID, *, point_confidence_field="confidence"):
-    if grid_topic == GRID and point_confidence_field != "confidence":
+    if grid_topic != POINT_GRID and point_confidence_field != "confidence":
         raise ValueError("Per-source confidence requires the native point cloud")
     states, snapshots = {}, {}
     with open_bag(archive.read("run/geometry_observations.bag")) as bag:
@@ -62,7 +63,7 @@ def physical_streams(archive, names, lo, hi, grid_topic=GRID, *, point_confidenc
                     raise ValueError("Conflicting measured joint states at one physical timestamp")
                 states[stamp] = value
             else:
-                values = states_from_grid(msg) if grid_topic==GRID else states_from_point_grid(
+                values = states_from_grid(msg) if grid_topic != POINT_GRID else states_from_point_grid(
                     msg, confidence_field=point_confidence_field)
                 key = (stamp, int(msg.header.seq))
                 if key in snapshots and not np.array_equal(values, snapshots[key]):

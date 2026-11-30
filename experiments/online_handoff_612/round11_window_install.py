@@ -66,7 +66,7 @@ def install(runtime,source_tree,data_dir,renderer="hardware",enable_rgb=False):
     sensor=Path("src/arm_description/scripts/render_sensor_urdf.py")
     clock=Path("scripts/phase_e_window_clock.py")
     optimized=os.environ.get("CARE_ROUND11_TIMING_OPT","false").lower()=="true"
-    partition=cpu_partition() if optimized else None
+    partition=cpu_partition(dedicated_cores=int(os.getenv("CARE_GAZEBO_PHYSICAL_CORES","3"))) if optimized else None
     isolate=optimized and os.getenv("CARE_ROUND11_FULL_CPU_ISOLATION","false").lower()=="true"
     extra=(Path("scripts/phase_e_grouped_csv.py"),) if optimized else ()
     for f in (sensor,clock,*extra):
@@ -98,7 +98,9 @@ def install(runtime,source_tree,data_dir,renderer="hardware",enable_rgb=False):
         replace_text(tgt,patch_recorder_load(tgt.read_text(),partition,isolate));changed.append(f);records[str(f)]=sha(tgt)
         if isolate and partition:
             f=Path("src/egocentric_arm_planner/launch/phaseC4_4_verified_regime_planner.launch");tgt=runtime/f
-            replace_text(tgt,preserve_model_mask(tgt.read_text(),partition));changed.append(f);records[str(f)]=sha(tgt)
+            source=tgt.read_text()
+            if 'deployment_launch.py --role client --' in source:
+                replace_text(tgt,preserve_model_mask(source,partition));changed.append(f);records[str(f)]=sha(tgt)
     gases={k:env.get(k,"") for k in ("__GLX_VENDOR_LIBRARY_NAME","__NV_PRIME_RENDER_OFFLOAD","LIBGL_ALWAYS_SOFTWARE","GALLIUM_DRIVER")}
     gases.update(CARE_WINDOW_CLOCK="sim",CARE_WINDOW_CLOCK_DIRECTORY=str(dest),CARE_ENABLE_RGB=str(enable_rgb).lower())
     gz=Path.home()/".gazebo/ogre.log";ogg=gz.stat().st_mtime_ns if gz.exists() else 0

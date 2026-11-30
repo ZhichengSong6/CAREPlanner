@@ -71,7 +71,8 @@ def trial(workspace, tag):
         return None
     declared = load(Path(pathname))
     row = declared["row"]
-    pr = workspace / STUDY / "612_round11" / row.get("series", row["stage"]) / "preregistration.json"
+    study = "612_round12" if row.get("round") == 12 else "612_round11"
+    pr = workspace / STUDY / study / row.get("series", row["stage"]) / "preregistration.json"
     if (
         declared["tag"] != tag
         or declared["registration_sha256"] != digest(pr)
@@ -160,6 +161,8 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
+    if row.get("round") == 12 and row.get("diagnostic_prior"):
+        return "round12_1227_postarm"
     if row["pipeline"] != "phase_e":
         return "common_291"
     p = workspace / STUDY / "612_round11/b/phase_e_scope_decision.json"
@@ -225,6 +228,18 @@ def install_registration(workspace, folder, window, row):
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     mode = source_mode(workspace, row)
     controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
+    if row.get("round") == 12:
+        current = workspace / STUDY / "612_round12"
+        controls["environment"].update(
+            CARE_NO_RETURN_FREE=str(row["no_return"]).lower(),
+            CARE_NO_RETURN_INTRINSICS="gazebo_square" if row["no_return"] else "legacy",
+            CARE_NO_RETURN_FREE_MAX_DEPTH="0.75",
+            CARE_NO_RETURN_OPTICS_RECEIPT=str(current/"a/preflight_clutter/optics_receipt.json"),
+        )
+        if mode == "round12_1227_postarm":
+            from round12_runtime import install_diagnostic_prior
+
+            controls["environment"].update(install_diagnostic_prior(workspace, runtime))
     if row["stage"] == "d":
         from round11_directed_build import HANDOFF
 
@@ -320,6 +335,11 @@ def install_science(workspace, runtime, tree, row, native):
         current = digest(tree / p)
         if current != sha and current != instrumentation.get(p):
             raise ValueError("Source lineage changed " + p)
+    if row.get("round") == 12:
+        for rel in native["round12_perception_sources"]:
+            source = tree / rel
+            put(runtime, rel, source.read_bytes(), source.stat().st_mode)
+            changes.append(Path(rel))
     if old:
         for namespace in ("src", "scripts"):
             for src in (tree / namespace).rglob("*"):
@@ -334,6 +354,16 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
+    if phase and mode == "released_1227":
+        # The archive's Bash wrapper is invoked under nounset after the
+        # launcher removes the inherited Conda environment.
+        pack = Path("scripts/run_and_pack_c5_5_vbc_gcdf_regime.sh")
+        text = (runtime / pack).read_text()
+        unsafe = "(( CONDA_SHLVL > 0 ))"
+        if unsafe in text:
+            put(runtime,pack,text.replace(unsafe,"(( ${CONDA_SHLVL:-0} > 0 ))").encode(),
+                (runtime/pack).stat().st_mode)
+            changes.append(pack)
     if row["pipeline"] == "611":
         # P0 added this diagnostics helper before the feature-overlay range.
         # An older, otherwise intact 611 deployment cannot import the 612
@@ -429,6 +459,11 @@ def install_science(workspace, runtime, tree, row, native):
         row["stage"],
         legacy_maps=old,
     )
+    if row.get("round") == 12 and row["no_return"]:
+        marker = " /care_planner/confidence_map/tracking_evidence "
+        if recorder.count(marker) != 1:
+            raise ValueError("Cannot register the strict shadow alongside the native map")
+        recorder = recorder.replace(marker, marker + "/care_planner/confidence_map/tracking_strict_shadow ")
     put(runtime, RECORDER, recorder.encode(), 0o755)
     changes.append(RECORDER)
     certificate = modern_ground_certificate(workspace, runtime, row)
@@ -440,7 +475,7 @@ def install_science(workspace, runtime, tree, row, native):
         body = keep_recording_after_directed_session((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)
         changes.append(end)
-    if row.get("series") == "c5r":
+    if row.get("series") == "c5r" or row.get("round") == 12:
         end = Path("scripts/wait_for_phase_d_goal.py")
         body = require_revised_processes_before_arm((runtime / end).read_text())
         put(runtime, end, body.encode(), 0o755)

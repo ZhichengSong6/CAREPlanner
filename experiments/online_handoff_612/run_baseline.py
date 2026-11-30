@@ -364,6 +364,10 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         tag=tag,
         configuration="baseline" if scene == "empty" else "height_clutter",
     )
+    runtime = folder / "baseline/fixed/runtime"
+    for path, expected in manifest["native_and_online_sources"].items():
+        if digest(runtime / path) != expected:
+            raise ValueError("611 source mismatch: " + path)
     if registered:
         from round11_runtime import install_registration
         changes.update(install_registration(workspace, folder, window, registered))
@@ -373,10 +377,6 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
     deployment = read(folder / "deployment.json")
     deployment["benchmark_protocol_sha256"] = digest(folder / "protocol.json")
     save(folder / "deployment.json", deployment)
-    runtime = folder / "baseline/fixed/runtime"
-    for path, expected in manifest["native_and_online_sources"].items():
-        if digest(runtime / path) != expected:
-            raise ValueError("611 source mismatch: " + path)
     actual_world = Path(
         read(runtime.parent / "scenes.json")["configurations"][window["configuration"]][
             "world"
@@ -416,7 +416,11 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         changed = [*release_sources, *binaries, Path("devel/setup.bash")]
         if tracking:
             from tracking_deployment import install_tracking
-            changed.extend(install_tracking(runtime,checkout,safety_native,tracking_envelope,digest))
+            tracking_checkout = checkout
+            if registered and registered.get("round") == 12:
+                record = read(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"]))
+                tracking_checkout = Path(record["tracking_base_tree"])
+            changed.extend(install_tracking(runtime,tracking_checkout,safety_native,tracking_envelope,digest))
             if unified:
                 rel=Path("brake_start_envelope.json")
                 shutil.copy2(unified_envelope,runtime/rel)

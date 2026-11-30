@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 
-def cpu_partition(sys_cpu=Path('/sys/devices/system/cpu'), allowed=None):
+def cpu_partition(sys_cpu=Path('/sys/devices/system/cpu'), allowed=None, dedicated_cores=3):
     allowed = set(os.sched_getaffinity(0) if allowed is None else allowed)
     siblings = {}
     for cpu in sorted(allowed):
@@ -11,9 +11,11 @@ def cpu_partition(sys_cpu=Path('/sys/devices/system/cpu'), allowed=None):
         identity = tuple((data / key).read_text().strip() for key in ('physical_package_id', 'core_id'))
         siblings.setdefault(identity, []).append(cpu)
     performance = [values for values in siblings.values() if len(values) > 1]
-    if len(performance) < 5:
+    if not 2 <= dedicated_cores <= 5:
+        raise ValueError("Reserve between two and five whole physical cores for Gazebo")
+    if len(performance) < dedicated_cores+2:
         return None
-    dedicated = sorted(cpu for group in performance[-3:] for cpu in group)
+    dedicated = sorted(cpu for group in performance[-dedicated_cores:] for cpu in group)
     return dict(gazebo=dedicated, other=sorted(allowed-set(dedicated)))
 
 
@@ -39,13 +41,17 @@ record_topic() {
   printf '%s\\t%s\\n' "$1" "$2" >> "${round11_csv_manifest}"
 }''')
     marker = 'if [[ "${CARE_MEASURED_PATH_REQUIRED:-}" == "true" ]]; then'
+    legacy = marker not in source and 'rosbag record --lz4 --buffsize=256' in source
+    if legacy:
+        marker = "# Full geometry evidence, including the original pre-retiming query."
     once(marker, '''for shard in 0 1 2 3; do
   setsid /usr/bin/python3 -B "${REPO}/scripts/phase_e_grouped_csv.py" "${round11_csv_manifest}" "${shard}" 4 "${CARE_WINDOW_CLOCK_DIRECTORY}" > "${LOG}/csv_shard_${shard}.log" 2>&1 &
   REC_PIDS+=("$!")
   REC_NAMES+=("/phase_e_record_csv_${shard}")
 done
 ''' + marker)
-    once('rosbag record --bz2 --buffsize=512', 'rosbag record --buffsize=2048')
+    bag = 'rosbag record --lz4 --buffsize=2048' if legacy else 'rosbag record --buffsize=2048'
+    once('rosbag record --lz4 --buffsize=256' if legacy else 'rosbag record --bz2 --buffsize=512', bag)
     if partition:
         def ids(name):
             return ','.join(map(str, partition[name]))
@@ -53,7 +59,7 @@ done
         # pinned GCDF client. Keep every production node on its original policy.
         once('setsid /usr/bin/python3 -B "${REPO}/scripts/phase_e_grouped_csv.py"',
              'setsid taskset -c ' + ids('other') + ' /usr/bin/python3 -B "${REPO}/scripts/phase_e_grouped_csv.py"')
-        once("exec rosbag record --buffsize=2048", "exec taskset -c " + ids('other') + " rosbag record --buffsize=2048")
+        once("exec " + bag, "exec taskset -c " + ids('other') + " " + bag)
         if isolate:
             # These two audited model roles test their original 20-core mask before
             # internally pinning the GCDF client. Restore it at their unchanged entry.
@@ -61,7 +67,8 @@ done
             marker='REC_PIDS=()\nREC_NAMES=()'
             once(marker, 'taskset -pc '+ids('other')+' "$$" > "${LOG}/data_cpu_affinity.log"\n'+marker)
             model='exec /usr/bin/python3 -B scripts/deployment_launch.py --role cpu'
-            once(model,'exec taskset -c '+all_cpus+' '+model[len('exec '):])
+            if not legacy or model in source:
+                once(model,'exec taskset -c '+all_cpus+' '+model[len('exec '):])
         once('setsid roslaunch arm_description gazebo_velocity_control.launch',
              'setsid taskset -c ' + ids('gazebo') + ' roslaunch arm_description gazebo_velocity_control.launch')
     return source

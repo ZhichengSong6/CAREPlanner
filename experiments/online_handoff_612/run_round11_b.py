@@ -17,8 +17,8 @@ from run_round8_regression import STUDY, digest, immutable, load, save
 from score_world_contacts import contacts_reader, score as score_contacts
 
 
-def registration(root, stage, group, case, scene, repeat):
-    directory = root / STUDY / "612_round11" / stage
+def registration(root, stage, group, case, scene, repeat, *, study_number=11):
+    directory = root / STUDY / f"612_round{study_number}" / stage
     path = directory / "preregistration.json"
     cases = [
         r
@@ -33,11 +33,13 @@ def registration(root, stage, group, case, scene, repeat):
 
 def tag_for(row, attempt):
     scene = {"baseline": "e", "height_clutter": "h", "detour_box": "d"}[row["scene"]]
-    stem = "c621" + row["group"].lower() + row["case"] + scene + str(row["repeat"])
+    stem = ("c622" if row.get("round")==12 else "c621") + row["group"].lower() + row["case"] + scene + str(row["repeat"])
     return stem + ("retry" + str(attempt - 1) if attempt > 1 else "")
 
 
 def native_manifest(directory, row):
+    if row.get("round") == 12:
+        return directory / "c/native.json"
     if row.get("series") == "c5r":
         return directory / "c5r/native.json"
     return directory / "b/build" / row["pipeline"] / "native.json"
@@ -77,15 +79,19 @@ def gates(root, row):
     if row.get("series") == "c5r":
         from run_round11_c5r import validate_release
         validate_release(root)
+    if row.get("round") == 12:
+        from round12_runtime import verify_a
+
+        verify_a(root)
     return a
 
 
 def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
-    out = root / STUDY / "612_round11"
+    out = directory.parent
     folder = root / ".runtime_tmp" / tag
     pipeline = row["pipeline"]
     native_file = native_manifest(out, row)
-    runtime = root / ".runtime_tmp/c621_build" / pipeline
+    runtime = root / (".runtime_tmp/c622_build" if row.get("round")==12 else ".runtime_tmp/c621_build") / pipeline
     model = load(root / STUDY / "612_round10/j1/i3a/deployment.json")
     selected = directory / "inputs" / (tag + ".json")
     immutable(selected, dict(tag=tag, row=row, registration_sha256=digest(pr)))
@@ -113,6 +119,8 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
                     "The approved renderer settings alter the registered trial " + name
                 )
             env[name] = str(value)
+    if os.getenv("CARE_GAZEBO_PHYSICAL_CORES"):
+        env["CARE_GAZEBO_PHYSICAL_CORES"] = os.environ["CARE_GAZEBO_PHYSICAL_CORES"]
     for name in (
         "CARE_CERTIFIED_PATH_EXEC",
         "CARE_PHASE_ENVELOPE",
@@ -317,13 +325,13 @@ def trial_score(root, directory, row, tag):
     )
     expected_topic = "/care_planner/perception/" + (
         "valid_interval_tof_rays"
-        if recorded_mode == "common_291"
+        if recorded_mode in ("common_291","round12_1227_postarm")
         else "tof_ray_observations"
     )
     if ray_topic != expected_topic:
         reason.append("different_native_mapper_ray_source")
     cold = []
-    if recorded_mode == "common_291":
+    if recorded_mode in ("common_291","round12_1227_postarm"):
         trace = (
             folder
             / "baseline/fixed/runtime/outputs/cdf_model_ab"
@@ -337,7 +345,7 @@ def trial_score(root, directory, row, tag):
         cold = [x["state"] for x in gate if x["event"] == "armed_bounded_initial_prior"]
         if (
             len(cold) != 1
-            or cold[0]["prearm_free_cells"] != 291
+            or cold[0]["prearm_free_cells"] != n_wanted
             or cold[0]["prearm_out_of_envelope_cells"]
             or cold[0]["prearm_occupied_cells"]
         ):
@@ -386,13 +394,13 @@ def trial_score(root, directory, row, tag):
 
 def c5_receipt(root, folder, ids, row):
     desired = c5_flags(root)
-    build = load(native_manifest(root / STUDY / "612_round11", row))
+    build = load(native_manifest(root / STUDY / ("612_round12" if row.get("round")==12 else "612_round11"), row))
     runtime = folder / "baseline/fixed/runtime"
     return review_processes(ids, runtime, desired, build)
 
 
-def run(root, row_args, prepare=False):
-    directory, pr, row = registration(root, *row_args)
+def run(root, row_args, prepare=False, *, study_number=11):
+    directory, pr, row = registration(root, *row_args, study_number=study_number)
     stem = tag_for(row, 1)
     history = directory / "attempts" / (stem + ".json")
     attempts = load(history) if history.is_file() else []
@@ -430,7 +438,7 @@ def run(root, row_args, prepare=False):
             argv=cmd,
             environment=env,
             source_artifacts=digest(Path(env["CARE_ROUND11_NATIVE_BUILD"])),
-            A_gate_sha256=digest(directory.parent / "a/gate.json"),
+            A_gate_sha256=digest(root / STUDY / "612_round11/a/gate.json"),
         ),
     )
     log = directory / "logs" / (tag + ".log")
