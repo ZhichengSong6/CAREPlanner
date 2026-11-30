@@ -36,7 +36,7 @@ def report(root,d,tags=(),approved=None):
             tag=r["tag"];z=d/"z5/windows"/(tag+".json")
             if not z.exists():score_z5(root,d/r["group"],tag,d/"z5")
     cases={r["tag"]:r for r in signed}
-    report_components(d)
+    report_components(d,controls=root/STUDY/"612_round7")
     flat=[];z5=[];window_dirs=d/"online/windows"
     for p in sorted(window_dirs.glob("*.json")):
         z=d/"z5/windows"/p.name

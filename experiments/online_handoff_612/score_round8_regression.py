@@ -178,7 +178,7 @@ def score_window(workspace,folder,row,*,unified_file=None,evidence_dir=None):
     return result
 
 
-def report(folder):
+def report(folder,controls=None):
     accepted_rows=accepted(folder)
     cases={q["tag"]:q for q in accepted_rows}
     data=[load(p) for p in sorted((folder/"online/windows").glob("*.json")) if p.stem in cases]
@@ -200,7 +200,7 @@ def report(folder):
             differences.append(dict(scene=pair_key[0],repeat=pair_key[1],old=before["tag"],new=after["tag"],**entry))
     if differences:table(folder/"r1_opportunity_pairs.csv",differences)
     if motion:table(folder/"M2_paired_change_s.csv",motion)
-    controls=folder.parent.parent/"612_round7"
+    controls=controls or folder.parent.parent/"612_round7"
     old=load(controls/"online/clean_host/online_results.json")["windows"]
     lookup={(r["stage"],r["scene"],r["repeat"]):r for r in old}
     historical=[];short=[]
