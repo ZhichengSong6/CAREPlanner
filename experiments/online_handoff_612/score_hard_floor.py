@@ -17,10 +17,37 @@ from slow_motion_attribution import STUDY, archive_case, read
 HARD_FLOOR_M = 0.005
 
 
-def physical_streams(archive, names, lo, hi):
+POINT_GRID="/care_planner/confidence_map/points"
+
+
+def states_from_point_grid(msg):
+    """Decode the legacy mapper's complete effective grid with its own published center coordinates."""
+    fields={f.name:f for f in msg.fields}
+    names=("x","y","z","confidence","occupancy")
+    if (msg.header.frame_id.lstrip("/")!="base_link" or msg.is_bigendian or
+        any(n not in fields or fields[n].datatype!=7 or fields[n].count!=1 for n in names) or
+        msg.row_step!=msg.point_step*msg.width or msg.width*msg.height!=int(np.prod(replay.SHAPE))):
+        raise ValueError("Incomplete native legacy point grid or unexpected geometry")
+    dtype=np.dtype(dict(names=names,formats=["<f4"]*len(names),offsets=[fields[n].offset for n in names],itemsize=msg.point_step))
+    a=np.frombuffer(msg.data,dtype=dtype)
+    xyz=np.column_stack([a[n] for n in names[:3]])
+    indices=np.rint((xyz-replay.LO)/replay.RES).astype(np.int32)
+    if not np.allclose(xyz,replay.LO+indices*replay.RES,atol=1e-6,rtol=0):
+        raise ValueError("Legacy point grid is not registered to the mask centers")
+    flat=np.ravel_multi_index(indices.T,replay.SHAPE)
+    if not np.all(np.bincount(flat,minlength=len(a))==1):
+        raise ValueError("Legacy point grid contains duplicate or absent cells")
+    if not np.isfinite(a["confidence"]).all() or not np.isfinite(a["occupancy"]).all():
+        raise ValueError("Nonfinite native point-grid evidence")
+    values=np.zeros(len(a),dtype=np.uint8)
+    values[flat]=np.where(a["occupancy"]>.5,2,a["confidence"]>.5).astype(np.uint8)
+    return values
+
+
+def physical_streams(archive, names, lo, hi, grid_topic=GRID):
     states, snapshots = {}, {}
     with open_bag(archive.read("run/geometry_observations.bag")) as bag:
-        for topic, msg, _ in bag.read_messages(topics=[GRID, JOINT_TOPIC]):
+        for topic, msg, _ in bag.read_messages(topics=[grid_topic, JOINT_TOPIC]):
             stamp = msg.header.stamp.to_nsec()
             if stamp > hi:
                 continue
@@ -33,7 +60,7 @@ def physical_streams(archive, names, lo, hi):
                     raise ValueError("Conflicting measured joint states at one physical timestamp")
                 states[stamp] = value
             else:
-                values = states_from_grid(msg)
+                values = states_from_grid(msg) if grid_topic==GRID else states_from_point_grid(msg)
                 key = (stamp, int(msg.header.seq))
                 if key in snapshots and not np.array_equal(values, snapshots[key]):
                     raise ValueError("Conflicting maps for one native grid identity")
@@ -127,22 +154,25 @@ def reserve_entries(distances, velocities, links, model):
                 frames_without_any_supported_link=int((~known).sum()),by_link=link_rows)
 
 
-def score(root, tag, out, envelope=None):
+def score(root, tag, out, envelope=None, *, grid_topic=GRID, mask_path=None, interval_ns=None):
     case, archive, _ = archive_case(root, tag)
     receipt = read(case / "baseline/runs" / (tag + ".json"))
     window = receipt["result"]["benchmark_window"]
     if not window["valid"] or sha(archive) != receipt["result"]["archive_sha256"]:
         raise ValueError("Archive mismatch or incomplete task window")
     g = RobotGeometry(case / "baseline/fixed/runtime" / MODEL)
-    mask_path = root / STUDY / "612_round2/fixed_mount_voxels.json"
+    mask_path = mask_path or root / STUDY / "612_round2/fixed_mount_voxels.json"
     mask = read(mask_path)
     if (mask["urdf_sha256"] != g.sha or mask["resolution_m"] != replay.RES
             or len(mask["voxels"]) != 22 or not np.allclose(mask["origin_first_voxel_center_m"], replay.LO)):
         raise ValueError("Frozen mount mask identity differs from measured geometry")
     links = sorted(set(g.geometry_by_link) - g.fixed_links)
+    lo, hi = interval_ns if interval_ns is not None else (window["start_ros_ns"], window["end_ros_ns"])
+    if lo >= hi:
+        raise ValueError("Invalid measured hard-floor time interval")
     with ZipFile(archive) as z:
         t, q, dq, grids, ix, stamps, seqs = physical_streams(
-            z, g.joints, window["start_ros_ns"], window["end_ros_ns"])
+            z, g.joints, lo, hi, grid_topic)
     d, cells = nearest_unknown(g, links, q, grids, ix)
     worst_i, li = np.unravel_index(int(d.argmin()), d.shape)
     dmin = float(d[worst_i, li])
@@ -160,10 +190,13 @@ def score(root, tag, out, envelope=None):
         below_h_episodes=episodes(floor_violations), flange_clearance_m=box_distances.tolist(),
         worst=dict(measured_stamp_ns=int(t[worst_i]), link=links[li], cell=cells[worst_i, li].tolist(),
                    map_stamp_ns=int(stamps[worst_i]), map_seq=int(seqs[worst_i])),
+        interval_ros_ns=[int(lo), int(hi)], measured_first_ros_ns=int(t[0]), measured_last_ros_ns=int(t[-1]),
+        gap_from_start_ms=(int(t[0]) - lo) / 1e6, gap_to_end_ms=(hi - int(t[-1])) / 1e6,
         maximum_joint_sample_gap_ms=float(np.diff(t).max() / 1e6),
         maximum_grid_age_ms=float((t - stamps).max() / 1e6),
         frames_with_grid_older_than_100ms=int(((t - stamps) > 100000000).sum()),
         grid_state_count=len(grids), measured_evidence_sha256=sha(evidence_path),
+        physical_grid_topic=grid_topic,
         source="All native joint-state header times in the scored window, joined to the most recent published "
                "native full grid at or before each stamp. Every moving URDF collision solid and the exterior "
                "of the grid are included. Values describe measured samples; the gap between them is reported.")
@@ -184,8 +217,10 @@ if __name__ == "__main__":
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--envelope", type=Path)
+    p.add_argument("--legacy-full-point-grid",action="store_true")
+    p.add_argument("--mask",type=Path)
     p.add_argument("tags", nargs="+")
     args = p.parse_args()
     for name in args.tags:
-        row = score(args.workspace, name, args.output, args.envelope)
+        row = score(args.workspace, name, args.output, args.envelope,grid_topic=POINT_GRID if args.legacy_full_point_grid else GRID,mask_path=args.mask)
         print(name, row["physical_frames"], row["d_min_m"], row["below_h_episodes"], flush=True)

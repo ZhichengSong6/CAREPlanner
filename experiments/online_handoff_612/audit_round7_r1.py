@@ -174,7 +174,7 @@ def source_frontiers(archive, trace, win):
     return list(result.values())
 
 
-def samples(stage, tag, source=None):
+def samples(stage, tag, source=None, *, registered_repeat=None, registered_scene=None):
     source = source or stage / "window_inputs" / tag
     rec = json.loads((source / "baseline/runs" / (tag + ".json")).read_text())
     result = rec["result"]
@@ -276,8 +276,8 @@ def samples(stage, tag, source=None):
     )
     return dict(
         tag=tag,
-        repeat=case_repeat(tag),
-        scene=("empty" if "empty" in tag else "height_clutter"),
+        repeat=case_repeat(tag) if registered_repeat is None else registered_repeat,
+        scene=("empty" if "empty" in tag else "height_clutter") if registered_scene is None else registered_scene,
         win=win,
         scheduled=len(actions),
         computations=generation["local_r1_observation_direction"],
