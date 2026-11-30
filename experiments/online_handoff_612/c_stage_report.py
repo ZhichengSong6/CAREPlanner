@@ -78,6 +78,7 @@ def ensure_scores(root, directory, originals, tags):
     from c3_queue_score import score as queue
     from c3_admission_latency import score as review_latency
     from c4_rejection_causes import score as refusals
+    from c4_native_plan_ids import prepare as plan_ids
     from c_audit_admission_expiry import score as expiry
     from c_intervention_provenance import record as intervention
 
@@ -137,8 +138,17 @@ def ensure_scores(root, directory, originals, tags):
             expiry(root, stage, tag, out / "lease_audit")
         original = stage / "metrics" / tag / "window_scores" / (tag + ".json")
         f = out / "c4" / (tag + ".json")
-        if original.is_file() and not f.is_file():
-            refusals(root, stage, tag, out / "c4", original)
+        if not f.is_file():
+            mapping = original if original.is_file() else None
+            if mapping is None and r["spec"]["group"] in ("B5", "C5"):
+                mapping = plan_ids(
+                    case / "baseline/fixed/runtime",
+                    archive,
+                    tag,
+                    out / "plan_identities",
+                )
+            if mapping is not None:
+                refusals(root, stage, tag, out / "c4", mapping)
         if r["stage"] != "c5":
             continue
         if not (out / "c2" / (tag + ".json")).is_file():
