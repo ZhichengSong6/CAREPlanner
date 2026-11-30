@@ -126,6 +126,13 @@ def retained(folder):
                 L1_confirmed_sim_s=sim["confirmed_sim_s"],
                 L1_possible_sim_s=sim["possible_sim_s"],
             )
+            if "Z3_robot_clock" in sim:
+                z3 = sim["Z3_robot_clock"]
+                row.update(
+                    Z3_confirmed_sim=z3.get("confirmed_episodes"),
+                    Z3_possible_sim=z3.get("possible_intervals"),
+                    Z3_sim_verdict=z3["verdict"],
+                )
         if (base / "moving_solid_to_plane.json").is_file():
             plane = read(base / "moving_solid_to_plane.json")
             row["minimum_moving_solid_to_ground_mm"] = plane["minimum_sample_m"] * 1000
@@ -208,11 +215,12 @@ def supplement(workspace, folder):
                 )
             for name, compute in checks.items():
                 path = base / name
-                if (
-                    path.is_file()
-                    and read(path).get("archive_sha256") == row["archive_sha256"]
-                ):
-                    continue
+                if path.is_file():
+                    cached = read(path)
+                    if cached.get("archive_sha256") == row["archive_sha256"] and (
+                        name != "sim_liveness.json" or "Z3_robot_clock" in cached
+                    ):
+                        continue
                 save(
                     path, dict(compute(), archive_sha256=row["archive_sha256"], tag=tag)
                 )
