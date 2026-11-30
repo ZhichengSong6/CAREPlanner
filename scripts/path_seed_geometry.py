@@ -49,6 +49,5 @@ def integrate(a):
  for d in np.arange(0.,1.50001,.025):
   active=d<free_end
   if active.any():mask[indices(origin[active]+unit[active]*d)]=True
- mask[indices(end[~hit])]=True
  occupied=indices(end[hit]);mask[occupied]=False
  return mask,occupied

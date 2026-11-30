@@ -1,3 +1,4 @@
+from route_diagnostics import route_call, route_empty
 """Choose a reachable R1 view together with the task segment it can open."""
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -20,18 +21,19 @@ class TaskRouteComparison(OpticalView):
         self.pending = False
         self.attempt = 0
 
+    @route_call
     def choose(self, blocked, reference, identity, previous_view=None, excluded=()):
         self.pending = False
         runtime = self.node._per_sensor_runtime
         measured = getattr(self.node, '_activation_measured_state', None)
         if runtime is None or measured is None or measured[1] is None or not reference or not reference.points:
-            return None
+            return route_empty(self, 'paired_view.choose.L28', None)
         start, velocity, stamp = measured
         if not 0. <= rospy.Time.now().to_sec() - stamp <= .15:
-            return None
+            return route_empty(self, 'paired_view.choose.L31', None)
         points = np.asarray(blocked, dtype=float).reshape(-1, 3)
         if not len(points) or not np.all(np.isfinite(points)):
-            return None
+            return route_empty(self, 'paired_view.choose.L34', None)
         mapping = self.node._trajectory_mapping(reference)
         goal = np.array([reference.points[-1].positions[i] for i in mapping])
         request = tuple(sorted(identity.items()))
@@ -41,7 +43,7 @@ class TaskRouteComparison(OpticalView):
                 previous_view is None and key[0][0] != 'observation_token')
             if not future.done():
                 self.pending = same_context
-                return None
+                return route_empty(self, 'paired_view.choose.L44', None)
             self.work = None
             result = future.result()
             if same_context and np.max(abs(old_goal - goal)) < .10 and np.max(abs(start - seed)) < .06:
@@ -49,7 +51,7 @@ class TaskRouteComparison(OpticalView):
         limits = rospy.get_param(self.node.task_rejoin_limits_namespace + '/joint_acceleration_limits')
         accel = np.array([limits[joint] for joint in DEFAULT_JOINT_NAMES])
         if not np.isfinite(np.r_[start, velocity, goal, accel]).all() or np.any(accel <= 0.):
-            return None
+            return route_empty(self, 'paired_view.choose.L52', None)
         stopped = np.clip(start + velocity * abs(velocity) / (2. * accel),
                           runtime.q_min_np, runtime.q_max_np)
         self.attempt += 1
@@ -57,7 +59,7 @@ class TaskRouteComparison(OpticalView):
                                     accel, previous_view, tuple(excluded), self.attempt, dict(identity))
         self.work = request, start.copy(), goal, future
         self.pending = True
-        return None
+        return route_empty(self, 'paired_view.choose.L60', None)
 
     def _edge_geometry(self, runtime, origin, starts, ends, accel, *, samples=9):
         grid, memberships = self._geometry(runtime)
@@ -75,6 +77,7 @@ class TaskRouteComparison(OpticalView):
         routes = [sweeps[i:i+len(fractions)] for i in range(0, len(sweeps), len(fractions))]
         return grid, poses, routes
 
+    @route_call
     def _edges(self, runtime, origin, starts, ends, accel, *, query=None, samples=9):
         grid, poses, routes = self._edge_geometry(runtime, origin, starts, ends, accel, samples=samples)
         ids = np.unique(np.concatenate([cells for route in routes for cells in route]))
@@ -88,7 +91,7 @@ class TaskRouteComparison(OpticalView):
             if (reply is None or not reply.valid or reply.clock_fault or reply.frame != 'base_link'
                     or not reply.instance or not 0. <= (rospy.Time.now() - reply.snapshot_stamp).to_sec() <= .1
                     or any(len(a) != len(ids) for a in (reply.inside_map, reply.confidence_now, reply.occupancy))):
-                return None
+                return route_empty(self, 'paired_view._edges.L91', None)
             inside = np.asarray(list(reply.inside_map), dtype=bool)
             confidence = np.asarray(reply.confidence_now, dtype=float)
             occupancy = np.asarray(reply.occupancy, dtype=float)

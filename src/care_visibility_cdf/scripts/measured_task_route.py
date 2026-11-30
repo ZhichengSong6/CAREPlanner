@@ -1,3 +1,4 @@
+from route_diagnostics import route_call, route_empty
 """Rank short, measured-map-supported task segments and R1 sensing motions."""
 from threading import Lock
 import time
@@ -31,9 +32,10 @@ class TaskRouteComparison(PairedView):
         with self.selection_lock:
             return super().choose(*args, **kwargs)
 
+    @route_call
     def _goal(self, message):
         if message.header.frame_id.lstrip('/') != 'base_link':
-            return
+            return route_empty(self, 'measured_task_route._goal.L36', None)
         p, q = message.pose.position, message.pose.orientation
         position = np.array([p.x, p.y, p.z])
         quaternion = np.array([q.x, q.y, q.z, q.w])
@@ -95,12 +97,13 @@ class TaskRouteComparison(PairedView):
             task_target=route['target'].tolist(), pose_cost=route['cost'],
             direct_pose_cost=route['direct_cost'], vbc_identity=route['identity'])
 
+    @route_call
     def _search(self, runtime, start, stopped, goal, blocked, accel, previous_view, excluded,
                 attempt, identity):
         began = time.monotonic()
         goal_pose = self.goal_pose
         if goal_pose is None:
-            return None
+            return route_empty(self, 'measured_task_route._search.L103', None)
         grid, _ = self._geometry(runtime)
         if self.return_subscriber is None:
             self.return_subscriber = rospy.Subscriber(
@@ -126,7 +129,7 @@ class TaskRouteComparison(PairedView):
         ]))
         first = self._sweeps(start, stopped, ends, accel, runtime)
         if first is None:
-            return None
+            return route_empty(self, 'measured_task_route._search.L129', None)
         _, poses, sweeps, unknown, occupied = first
         available, frontiers = [], []
         for index, (path, sweep) in enumerate(zip(poses, sweeps)):
@@ -195,11 +198,12 @@ class TaskRouteComparison(PairedView):
             wall_ms=1000. * (time.monotonic() - began))
         return selected
 
+    @route_call
     def _rank_for_returns(self, runtime, views, targets, stopped, goal, excluded):
         from ray_prediction import predict
 
         if not views:
-            return []
+            return route_empty(self, 'measured_task_route._rank_for_returns.L202', [])
         choices = []
         for points, target in targets:
             features = np.concatenate([np.c_[points, np.tile(q, (len(points), 1))] for q in views])

@@ -1,6 +1,8 @@
+from route_diagnostics import route_call, route_empty
 """Propose local motion from recent finite ToF free space using the existing SCP."""
 from collections import deque
 import time
+import os
 
 import numpy as np
 import rospy
@@ -16,6 +18,9 @@ from paired_view import TaskRouteComparison as PairedView
 
 class TaskRouteComparison(MeasuredTaskRoute):
     def __init__(self, node):
+        self.all_free_hints = os.getenv('CARE_ROUTE_HINTS_ALL_FREE') == 'true'
+        if self.all_free_hints and os.getenv('CARE_NO_RETURN_FREE') != 'true':
+            raise ValueError('All-free route hints require the corrected no-return map')
         super().__init__(node)
         self.packets = deque(maxlen=4)
         self.sensor_free = None
@@ -36,18 +41,20 @@ class TaskRouteComparison(MeasuredTaskRoute):
             self.packets.append(message)
         super()._returns(message)
 
+    @route_call
     def choose(self, *args, **kwargs):
         with self.selection_lock:
             if self.route_future is not None:
                 self.pending = False
-                return None
+                return route_empty(self, 'live_tof_route.choose.L47', None)
             return PairedView.choose(self, *args, **kwargs)
 
+    @route_call
     def _from_map(self, _timer):
         with self.selection_lock:
             runtime = getattr(self.node, '_per_sensor_runtime', None)
             if runtime is None:
-                return
+                return route_empty(self, 'live_tof_route._from_map.L54', None)
             if self.return_subscriber is None:
                 self._geometry(runtime)
                 self.return_subscriber = rospy.Subscriber(
@@ -55,12 +62,13 @@ class TaskRouteComparison(MeasuredTaskRoute):
                     PointCloud2, self._returns, queue_size=1, buff_size=4 << 20)
             self._update_route(runtime)
 
+    @route_call
     def _update_route(self, runtime):
         state = getattr(self.node, '_activation_measured_state', None)
         now = rospy.Time.now().to_sec()
         if self.route_future is not None:
             if not self.route_future.done():
-                return
+                return route_empty(self, 'live_tof_route._update_route.L67', None)
             future, self.route_future = self.route_future, None
             try:
                 route = future.result()
@@ -71,7 +79,7 @@ class TaskRouteComparison(MeasuredTaskRoute):
                     and 0. <= now - state[2] <= .15
                     and np.max(np.abs(state[0] - route['start'])) < .06):
                 self.publish_ready(route)
-                return
+                return route_empty(self, 'live_tof_route._update_route.L78', None)
             if (route is not None and getattr(self, 'task_sweep_handoff', False)
                     and not route.get('rechecked_start') and self.regime == 'REPAIR' and state is not None
                     and state[1] is not None and self.acceleration is not None
@@ -81,18 +89,18 @@ class TaskRouteComparison(MeasuredTaskRoute):
                     self.route_future = self.worker.submit(self._recheck_route_start, runtime, state, route)
                     self.node._trace_observation('task_route_recheck_start_requested',
                         drift_rad=float(drift), target=route['target'].tolist())
-                    return
+                    return route_empty(self, 'live_tof_route._update_route.L88', None)
 
         reference = self.node._trajectory
         if (self.regime != 'REPAIR' or self.goal_pose is None or state is None
                 or state[1] is None or not 0. <= now - state[2] <= .15
                 or not reference or not reference.points or now - self.last_request < .35
                 or (self.work is not None and not self.work[-1].done())):
-            return
+            return route_empty(self, 'live_tof_route._update_route.L95', None)
         with self.measurements_lock:
             packets = [p for p in self.packets if p.header.stamp.to_sec() > self.last_packet]
         if not packets:
-            return
+            return route_empty(self, 'live_tof_route._update_route.L99', None)
         self.last_packet = packets[-1].header.stamp.to_sec()
         if self.acceleration is None:
             limits = rospy.get_param(self.node.task_rejoin_limits_namespace + '/joint_acceleration_limits')
@@ -100,35 +108,36 @@ class TaskRouteComparison(MeasuredTaskRoute):
         start, velocity, _ = state
         mapping = self.node._trajectory_mapping(reference)
         if mapping is None:
-            return
+            return route_empty(self, 'live_tof_route._update_route.L107', None)
         goal = np.array([reference.points[-1].positions[i] for i in mapping])
         accel = self.acceleration
         if not np.isfinite(np.r_[goal, accel]).all() or np.any(accel <= 0.):
-            return
+            return route_empty(self, 'live_tof_route._update_route.L111', None)
         stopped = np.clip(start + velocity * np.abs(velocity) / (2. * accel),
                           runtime.q_min_np, runtime.q_max_np)
         self.last_request = now
         self.route_future = self.worker.submit(self._entry, runtime, packets, start, stopped, goal, accel)
 
+    @route_call
     def _recheck_route_start(self, runtime, state, route):
         start, velocity, _ = state
         accel = self.acceleration
         stopped = np.clip(start + velocity*abs(velocity)/(2.*accel), runtime.q_min_np, runtime.q_max_np)
         target = route['target']
         if self._conflict(start, target):
-            return None
+            return route_empty(self, 'live_tof_route._recheck_route_start.L123', None)
         steps = max(14, int(np.ceil(np.max(abs(target-stopped))/.035)))
         preview = self._sweeps(start, stopped, target[None], accel, runtime, samples=steps)
         if preview is None:
-            return None
+            return route_empty(self, 'live_tof_route._recheck_route_start.L127', None)
         _, _, sweeps, unknown, occupied = preview
         if any((unknown[ids] | occupied[ids]).any() for ids in sweeps[0]):
-            return None
+            return route_empty(self, 'live_tof_route._recheck_route_start.L130', None)
         identity = route['identity']
         if identity.get('route_goal_view_return'):
             observed = self._grid_indices(np.asarray(identity['points']))
             if not np.intersect1d(observed, np.unique(np.concatenate(sweeps[0]))).size:
-                return None
+                return route_empty(self, 'live_tof_route._recheck_route_start.L135', None)
         self.node._trace_observation('task_route_recheck_start_supported',
             target=target.tolist(), measured_q=start.tolist())
         return dict(route, start=start, rechecked_start=True)
@@ -140,6 +149,11 @@ class TaskRouteComparison(MeasuredTaskRoute):
             self.sensor_free = np.full(size, -np.inf)
         for packet in packets:
             rays = array(packet)
+            if getattr(self, 'all_free_hints', False):
+                from ray_evidence import free_sample_points
+                points = free_sample_points(rays, all_free=True)
+                self.sensor_free[self._grid_indices(points)] = packet.header.stamp.to_sec()
+                continue
             origin = np.column_stack([rays['origin_' + axis] for axis in 'xyz'])
             end = np.column_stack([rays[axis] for axis in 'xyz'])
             direction = end - origin
@@ -172,12 +186,13 @@ class TaskRouteComparison(MeasuredTaskRoute):
         surface[:, 2] = np.clip(points[:, 2], -.5 * geometry.length, .5 * geometry.length)
         return surface
 
+    @route_call
     def _entry(self, runtime, packets, start, stopped, goal, accel):
         began = time.monotonic()
         grid, membership = self.geometry
         ids = np.setdiff1d(self._finite_free_hints(packets, len(grid)), membership([stopped])[0])
         if not len(ids):
-            return None
+            return route_empty(self, 'live_tof_route._entry.L189', None)
         cost = lambda q: self._pose_cost(runtime, q, *self.goal_pose)
         clip = lambda q: np.clip(q, runtime.q_min_np, runtime.q_max_np)
         toward = lambda q: (goal - q) * (.32 / max(.32, np.max(np.abs(goal - q))))
@@ -196,14 +211,14 @@ class TaskRouteComparison(MeasuredTaskRoute):
             local_points.append(surface)
             deltas.append((local - surface) @ frame[:3, :3].T)
         if not frames:
-            return None
+            return route_empty(self, 'live_tof_route._entry.L208', None)
         gaps = np.linalg.norm(np.array(deltas), axis=2)
         nearest = gaps.argmin(axis=0)
         separation = gaps[nearest, np.arange(len(ids))]
         near = np.flatnonzero((.012 < separation) & (separation < .16))
         order = near[np.argsort(separation[near], kind='stable')[:96]]
         if not len(order):
-            return None
+            return route_empty(self, 'live_tof_route._entry.L215', None)
         points = grid[ids[order]]
         threshold = float(self.node.seen_threshold)
         reply = self.query(QueryConfidenceSnapshotRequest(points=[Point(*p) for p in points],
@@ -212,7 +227,7 @@ class TaskRouteComparison(MeasuredTaskRoute):
                 or not 0. <= (rospy.Time.now() - reply.snapshot_stamp).to_sec() <= .1
                 or any(len(a) != len(order) for a in
                        (reply.provenance, reply.inside_map, reply.confidence_now, reply.occupancy))):
-            return None
+            return route_empty(self, 'live_tof_route._entry.L224', None)
         live = (np.asarray(list(reply.provenance), dtype=int) & 7) == 1
         live &= np.asarray(list(reply.inside_map), dtype=bool)
         live &= (np.asarray(reply.confidence_now) >= threshold) & (np.asarray(reply.occupancy) <= .5)
@@ -243,11 +258,11 @@ class TaskRouteComparison(MeasuredTaskRoute):
             if len(selected) == 5:
                 break
         if not cells:
-            return None
+            return route_empty(self, 'live_tof_route._entry.L255', None)
 
         first = self._sweeps(start, stopped, np.asarray(ends), accel, runtime)
         if first is None:
-            return None
+            return route_empty(self, 'live_tof_route._entry.L259', None)
         _, paths, sweeps, unknown, occupied = first
         direct, _, _ = self._blocked_prefix(paths[0], sweeps[0], unknown, occupied)
         direct_cost = cost(direct if direct is not None else stopped)
@@ -263,12 +278,12 @@ class TaskRouteComparison(MeasuredTaskRoute):
                     break
         if not options or (direct is not None and np.allclose(direct, paths[0][-1])
                            and cost(stopped) - direct_cost >= 1.):
-            return None
+            return route_empty(self, 'live_tof_route._entry.L275', None)
 
         via = np.array([q for q, _, _ in options])
         second = self._edges(runtime, start, via, clip(via + [toward(q) for q in via]), accel)
         if second is None:
-            return None
+            return route_empty(self, 'live_tof_route._entry.L280', None)
         paths, sweeps, unknown, occupied = second
         candidates = []
         for (q, cell, link), path, sweep in zip(options, paths, sweeps):
@@ -281,7 +296,7 @@ class TaskRouteComparison(MeasuredTaskRoute):
             candidates=len(candidates), nearby_measured_cells=int(live.sum()),
             wall_ms=1000. * (time.monotonic() - began))
         if not candidates:
-            return None
+            return route_empty(self, 'live_tof_route._entry.L293', None)
         score, target, cell, link = min(candidates, key=lambda route: route[0])
         return dict(ready=True, start=start, target=target, goal=goal, cost=score,
                     direct_cost=direct_cost, identity=dict(measured_free_cell=grid[cell].tolist(),

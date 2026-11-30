@@ -35,3 +35,29 @@ def validate():
     assert np.allclose(start[:2],[.15,.1875]) and np.allclose(end[:2],[.475,.475])
     assert start[1]*.4/.5>=.15-1e-12
     return True
+
+
+def free_sample_points(rays, *, all_free=False):
+    """Sample the mapper's half-open 25 mm lattice on adapter output."""
+    origin = np.column_stack([rays['origin_' + axis] for axis in 'xyz']).astype(float)
+    end = np.column_stack([rays[axis] for axis in 'xyz']).astype(float)
+    delta = end - origin
+    length = np.linalg.norm(delta, axis=1)
+    selected = rays['hit'] != 0
+    if all_free and 'evidence_kind' in rays.dtype.names:
+        selected |= ((rays['hit'] == 0) & np.isin(rays['evidence_kind'], [1, 2]))
+    selected &= ((rays['sensor_id'] >= 0) & (rays['sensor_id'] < 8)
+                 & np.isfinite(origin).all(axis=1) & np.isfinite(end).all(axis=1)
+                 & (length >= .05) & (length <= 1.5))
+    origin, delta, length = origin[selected], delta[selected], length[selected]
+    if not len(length):
+        return np.empty((0, 3))
+    end_distance = length - np.where(rays['hit'][selected] != 0, .025, 0.)
+    unit = delta / length[:, None]
+    points = []
+    distance = 0.
+    while distance < end_distance.max():
+        active = distance < end_distance
+        points.append(origin[active] + unit[active] * distance)
+        distance += .025
+    return np.concatenate(points, axis=0) if points else np.empty((0, 3))
