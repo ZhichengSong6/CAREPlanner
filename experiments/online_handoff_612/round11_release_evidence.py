@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+from statistics import median
 
 from round11_outcomes import retained
 
@@ -38,6 +39,22 @@ def fraction(row, count, successes, uncertain=None):
     return False
 
 
+def paired_group_gate(controls, intervention, metric, compare):
+    def values(group):
+        selected = {
+            (r["case"], r["scene"], r["seed"], r["repeat"]): r.get(metric)
+            for r in group
+        }
+        if len(selected) != len(group):
+            raise ValueError("More than one window with the same registration")
+        return selected
+    before, after = values(controls), values(intervention)
+    if (len(before) != 3 or before.keys() != after.keys()
+            or any(v is None for v in (*before.values(), *after.values()))):
+        return None
+    return compare(median(after.values()), median(before.values()))
+
+
 def build(folder):
     rows = retained(folder / "b") + retained(folder / "c5")
     c = json.loads((folder / "c/stage_comparison.json").read_bytes())
@@ -66,6 +83,12 @@ def build(folder):
     replayed = any(comparison in s and s.endswith("ok") for s in switches.splitlines())
     results.append(summarize("T3", "new certified handoff trace flag", "same ordered execution and re-certification decisions",
                              "d/unit_tests.log", [("trace_on_off_fixed_inputs", replayed if switches.strip() else None)]))
+    journal = folder / "c/round11_intervention_tests.log"
+    hold_test = "test_native_recorder_on_off_preserves_every_decision"
+    log_lines = journal.read_text().splitlines() if journal.is_file() else []
+    results.append(summarize("T3", "native hold attribution recorder", "identical ordered control decisions with recording on and off",
+                             "c/round11_intervention_tests.log", [("hold_recorder", next(
+                                 (line.endswith("ok") for line in log_lines if hold_test in line), None))]))
 
     def add(name, label, population, predicate, text, source="registered_windows.csv"):
         rows_to_score = []
@@ -110,6 +133,40 @@ def build(folder):
         "link1 to four full flange voxels > 0 mm")
     add("S7", "B+C5", rows, lambda r: fraction(r, "S7_rejections", "S7_specific"),
         "100% of native refusals have a specific failure condition")
+    b4 = [r for r in rows if r["group"] == "B4" and r["scene"] == "baseline"]
+    revision_dir = folder / "c5r"
+    comparisons = [("C5", empty_fix, "configuration_summary.csv")]
+    if (revision_dir / "preregistration.json").is_file():
+        comparisons.append(("C5r", [r for r in retained(revision_dir) if r["scene"] == "baseline"],
+                            "c5r/configuration_summary.csv"))
+    for group, candidates, source in comparisons:
+        for name, metric, compare, constraint in (
+            ("M1", "M1_prebrake", lambda new, old: new >= old, "at least the B4 median"),
+            ("M2", "M2_near_static_sim_s", lambda new, old: new <= old, "at most the B4 median"),
+        ):
+            results.append(summarize(name, group + " vs B4 empty", constraint, source,
+                                     [("paired_three_window_median", paired_group_gate(b4, candidates, metric, compare))]))
+    direction = folder / "d"
+    registered = json.loads((direction / "preregistration.json").read_bytes())["rows"]
+    for name, criterion in (("P4", "complete certified execution with all physical owners"),
+                            ("P3", "all eight handoffs before braking"), ("P1", "certified path deviation <= 1e-6 rad"),
+                            ("O4", "native first write matches registered prediction within 0.5 s")):
+        measurements = []
+        for item in registered:
+            repeat = item["repeat"]
+            attempts = direction / "attempts" / (str(repeat) + ".json")
+            chosen = [a for a in json.loads(attempts.read_bytes()) if a["valid"]] if attempts.is_file() else []
+            if len(chosen) > 1:
+                raise ValueError("Multiple eligible directed trials for one repeat")
+            score = direction / (chosen[0]["tag"] + "_round11.json") if chosen else None
+            value = None
+            if score is not None and score.is_file():
+                result = json.loads(score.read_bytes())
+                if result["archive_sha256"] != chosen[0]["archive_sha256"]:
+                    raise ValueError("Directed score does not match the native archive")
+                value = result[name]
+            measurements.append(("16937/" + str(repeat), value))
+        results.append(summarize(name, "D online 16937", criterion, "d/preregistration.json", measurements))
     target = folder / "release_evidence.csv"
     with target.open("w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=results[0].keys())

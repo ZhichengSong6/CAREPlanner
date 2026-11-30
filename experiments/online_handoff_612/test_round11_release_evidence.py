@@ -1,9 +1,19 @@
 import unittest
 
-from round11_release_evidence import fraction, summarize
+from round11_release_evidence import fraction, paired_group_gate, summarize
 
 
 class EvidenceStatus(unittest.TestCase):
+    def test_cohort_medians_require_three_seed_matched_windows(self):
+        control = [dict(case="014", scene="baseline", seed=5, repeat=i, M2=x)
+                   for i, x in enumerate((20., 37., 55.), start=1)]
+        revised = [dict(row, M2=value) for row, value in zip(control, (51., 45., 53.))]
+        lower = lambda new, old: new <= old
+        self.assertFalse(paired_group_gate(control, revised, "M2", lower))
+        self.assertIsNone(paired_group_gate(control, revised[:2], "M2", lower))
+        self.assertIsNone(paired_group_gate(control, [*revised[:2], dict(revised[2], seed=9)], "M2", lower))
+        self.assertIsNone(paired_group_gate(control, [*revised[:2], dict(revised[2], M2=None)], "M2", lower))
+
     def test_confirmed_failure_survives_missing_windows(self):
         line = summarize("S2", "current", "5 mm", "physics", [("failed", False), ("missing", None)])
         self.assertEqual((line["result"], line["with_evidence"], line["incomplete_count"]), ("fail", 1, 1))
