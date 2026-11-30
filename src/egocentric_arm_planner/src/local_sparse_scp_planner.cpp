@@ -9558,16 +9558,21 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     // Preserve one exact NORMAL hard-QP matrix for each obligation state.
     // The diagnostic soft solve is deliberately excluded. This file is only
     // for offline replay; it does not change a candidate or any safety gate.
-    if (!repair_mode && !probe_mode) {
+    const char* conflict_record = std::getenv("CARE_QP_CONFLICT_RECORD");
+    const bool every_failure = conflict_record && std::string(conflict_record) == "true";
+    if ((!repair_mode && !probe_mode) || every_failure) {
       const bool owned = out.selected_obligation_cdf_rows > 0;
       auto& written = owned ? normal_qp_snapshot_owned_written_
                             : normal_qp_snapshot_unowned_written_;
       bool expected = false;
-      if (written.compare_exchange_strong(expected, true)) {
+      if (every_failure || written.compare_exchange_strong(expected, true)) {
         const char* root = std::getenv("ROOT_OUT");
         if (root != nullptr && *root != '\0') {
-          const std::string path = std::string(root) +
-              (owned ? "/qp_normal_owned_first.json" : "/qp_normal_unowned_first.json");
+          static std::atomic<unsigned long long> conflict_sequence{0};
+          const std::string path = std::string(root) + (every_failure ?
+              "/qp_conflict_" + std::to_string(batch.header.stamp.toNSec()) + "_" +
+              std::to_string(++conflict_sequence) + ".json" :
+              (owned ? "/qp_normal_owned_first.json" : "/qp_normal_unowned_first.json"));
           std::ofstream file(path);
           if (file) {
             file << "{\"schema\":1,\"query_stamp_ns\":"
@@ -9587,6 +9592,16 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
             file << ",\"h_u\":"; jsonVector(file,h_u);
             file << ",\"x_l\":"; jsonVector(file,x_l);
             file << ",\"x_u\":"; jsonVector(file,x_u);
+            if (every_failure) {
+              file << ",\"initial_q\":";jsonVector(file,q_bar.col(0));
+              file << ",\"initial_velocity\":";jsonVector(file,previous_command);
+              file << ",\"row_layout\":{\"acceleration_end\":" << n_acc
+                   << ",\"cdf_end\":" << n_acc+n_cdf_rows
+                   << ",\"primitive_end\":" << n_acc+n_cdf_rows+primitive_rows.size()
+                   << ",\"shell_end\":" << normal_limit_row_offset
+                   << ",\"joint_limit_end\":" << material_row_offset
+                   << ",\"material_speed_end\":" << n_ineq << '}';
+            }
             file << ",\"cdf_rows\":[";
             for (int r=0; r<n_cdf_rows; ++r) {
               if (r) file << ',';
