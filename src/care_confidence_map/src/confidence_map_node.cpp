@@ -107,6 +107,27 @@ struct CurrentBodyPriorSphere
   double radius = 0.0;
 };
 
+class MapPipelineTrace {
+ public:
+  MapPipelineTrace(bool enabled, const char* stage, const ros::Time& source)
+      : enabled_(enabled), stage_(stage), source_(source) {
+    if (enabled_) {start_=ros::SteadyTime::now();received_=ros::Time::now();}
+  }
+  void acquired() {if(enabled_)acquired_=ros::SteadyTime::now();}
+  ~MapPipelineTrace() {
+    if (!enabled_) return;
+    ROS_INFO_STREAM("[MAP_PIPELINE] stage=" << stage_ << " source_ns=" << source_.toNSec()
+        << " received_ros_ns=" << received_.toNSec() << " completed_ros_ns=" << ros::Time::now().toNSec()
+        << " begin_mono_ns=" << start_.toNSec() << " lock_mono_ns=" << acquired_.toNSec()
+        << " complete_mono_ns=" << ros::SteadyTime::now().toNSec());
+  }
+ private:
+  bool enabled_;
+  const char* stage_;
+  ros::Time source_,received_;
+  ros::SteadyTime start_,acquired_;
+};
+
 class ConfidenceMapNode
 {
 public:
@@ -131,6 +152,8 @@ public:
 
   bool initialize()
   {
+    const char* pipeline_trace=std::getenv("CARE_MAP_PIPELINE_DIAGNOSTICS");
+    map_pipeline_diagnostics_=pipeline_trace && std::string(pipeline_trace)=="true";
     const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
     near_guard_ = near_guard && std::string(near_guard) == "true";
     const char* no_return = std::getenv("CARE_NO_RETURN_FREE");
@@ -1488,7 +1511,9 @@ private:
   void rayObservationCallback(
       const sensor_msgs::PointCloud2ConstPtr& msg)
   {
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_, "ray_write",msg ? msg->header.stamp : ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    pipeline.acquired();
     markSnapshotWrite(ros::Time::now());
     if (!msg || observation_mode_ != "tof_ray")
     {
@@ -2323,7 +2348,9 @@ private:
       care_confidence_map::QueryConfidenceSnapshot::Request& req,
       care_confidence_map::QueryConfidenceSnapshot::Response& res)
   {
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_, "snapshot_query",ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    pipeline.acquired();
     const ros::Time now = ros::Time::now();
     observeSnapshotClock(now);
     res.instance = snapshot_instance_; res.epoch = snapshot_epoch_;
@@ -3407,6 +3434,7 @@ private:
   ros::Publisher strict_grid_pub_;
   bool no_return_free_ = false;
   bool near_guard_ = false;
+  bool map_pipeline_diagnostics_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
 
