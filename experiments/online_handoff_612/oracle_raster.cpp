@@ -129,25 +129,28 @@ extern "C" void oracle_rays(const double *transforms, const int *kinds, const do
   }
 }
 
-extern "C" void oracle_map(const double *optical, const double *pixels, int nrays,
+void adapt_and_map(const double *optical, const double *pixels, int nrays,
                            const double *depths, const int *surface, const unsigned char *classes,
                            double near, double far, double step, double guard, double min_range,
                            double max_range, const double *grid_origin, const int *dims,
-                           double resolution, unsigned char *state, int *pixel, int *object) {
+                           double resolution, unsigned char *state, int *pixel, int *object,
+                           unsigned char *no_return_state) {
   const Vector camera = translation(optical);
   const Vector measured_origin = wire(camera);
   for (int i=0; i<nrays; ++i) {
     const int hit = classes[i];
-    if (!hit) continue; // The valid-interval adapter drops all no-return rays.
-    const Vector optical_hit = wire({pixels[2*i]*depths[i], pixels[2*i+1]*depths[i], depths[i]});
-    const Vector world_hit = wire(point(camera, rotate(optical, optical_hit), 1.));
+    if (!hit && !no_return_state) continue;
+    const double axial = hit ? depths[i] : far;
+    const Vector p{pixels[2*i]*axial, pixels[2*i+1]*axial, axial};
+    const Vector world_hit = wire(point(camera, rotate(optical, hit ? wire(p) : p), 1.));
     const Vector delta = difference(world_hit, measured_origin);
     const double range = norm(delta);
     const double depth = optical[2]*delta.x + optical[6]*delta.y + optical[10]*delta.z;
-    if (depth < near || depth > far || range <= 0 || range-guard <= near*range/depth) continue;
+    if (depth < near || (hit ? depth > far : std::abs(depth-far) > .0001) ||
+        range <= 0 || range-guard <= near*range/depth) continue;
 
     Vector start = point(measured_origin, delta, near/depth);
-    const Vector end = hit == 2 ? wire(point(world_hit, delta, -guard/range)) : world_hit;
+    const Vector end = hit != 1 ? wire(point(world_hit, delta, -guard/range)) : world_hit;
     if (norm(difference(end, start)) < min_range) continue;
     start = wire(start);
     const Vector segment = difference(end, start);
@@ -156,13 +159,34 @@ extern "C" void oracle_map(const double *optical, const double *pixels, int nray
     const double free_end = hit == 1 ? std::max(0., length-guard) : length;
     auto mark = [&](Vector p, unsigned char value) {
       const int id = cell(p, grid_origin, dims, resolution);
-      if (id >= 0 && value > state[id]) {
+      if (id < 0) return;
+      if (!hit) { no_return_state[id] = 1; return; }
+      if (value > state[id]) {
         state[id] = value;
         pixel[id] = i;
         object[id] = surface[i];
       }
     };
     for (double d=0.; d<free_end; d+=step) mark(point(start, segment, d/length), 1);
-    mark(end, hit == 1 ? 2 : 1);
+    if (hit) mark(end, hit == 1 ? 2 : 1);
   }
+}
+
+extern "C" void oracle_map(const double *optical, const double *pixels, int nrays,
+                           const double *depths, const int *surface, const unsigned char *classes,
+                           double near, double far, double step, double guard, double min_range,
+                           double max_range, const double *grid_origin, const int *dims,
+                           double resolution, unsigned char *state, int *pixel, int *object) {
+  adapt_and_map(optical,pixels,nrays,depths,surface,classes,near,far,step,guard,min_range,
+                max_range,grid_origin,dims,resolution,state,pixel,object,nullptr);
+}
+
+extern "C" void oracle_map_round12(const double *optical, const double *pixels, int nrays,
+                           const double *depths, const int *surface, const unsigned char *classes,
+                           double near, double far, double step, double guard, double min_range,
+                           double max_range, const double *grid_origin, const int *dims,
+                           double resolution, unsigned char *state, int *pixel, int *object,
+                           unsigned char *no_return_state) {
+  adapt_and_map(optical,pixels,nrays,depths,surface,classes,near,far,step,guard,min_range,
+                max_range,grid_origin,dims,resolution,state,pixel,object,no_return_state);
 }

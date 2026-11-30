@@ -168,7 +168,8 @@ def load_native():
         i,
         i,
     ]
-    lib.oracle_rays.restype = lib.oracle_map.restype = None
+    lib.oracle_map_round12.argtypes = lib.oracle_map.argtypes + [b]
+    lib.oracle_rays.restype = lib.oracle_map.restype = lib.oracle_map_round12.restype = None
     return lib
 
 
@@ -268,12 +269,12 @@ class DepthOracle:
         )
         return depth, obj, hit
 
-    def map_rays(self, head, rays):
+    def map_rays(self, head, rays, *, no_return=None):
         depths, obj, cl = rays
         state = np.zeros(replay.N, np.uint8)
         pixel = np.full(replay.N, -1, np.int32)
         surface = np.full(replay.N, -1, np.int32)
-        self.lib.oracle_map(
+        args = (
             np.ascontiguousarray(head[:3], dtype=np.float64),
             self.pixels,
             len(cl),
@@ -293,6 +294,10 @@ class DepthOracle:
             pixel,
             surface,
         )
+        if no_return is None:
+            self.lib.oracle_map(*args)
+        else:
+            self.lib.oracle_map_round12(*args, no_return)
         return state, pixel, surface
 
     def render(self, body, head):

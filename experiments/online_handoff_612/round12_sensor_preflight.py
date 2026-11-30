@@ -1,0 +1,165 @@
+"""Check the production ToF fusion binary and near clipping on isolated Gazebo."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import time
+import xmlrpc.client
+
+import numpy as np
+
+from round11_host import ogre_receipt, save, sha, snapshot
+from round11_layer_probe import JOINTS, NAMES, Processes, STUDY, W, default_runtime, render, setup_env
+
+
+def wait_for(condition, timeout, message):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = condition()
+        if value:
+            return value
+        time.sleep(.05)
+    raise RuntimeError(message)
+
+
+def run(root, output, native, port):
+    from round11_depth_equivalence import image_depth
+
+    previous = root / STUDY / "task_sweep_handoff/612_round11"
+    rt = default_runtime(root)
+    env = setup_env(rt, output, "hardware", port)
+    env["CARE_NO_RETURN_FREE"] = "true"
+    os.environ.update(env)
+    host = snapshot(output / "before.json", env, "hardware")
+    if host["competing_simulators"]:
+        raise RuntimeError("Gazebo host is occupied")
+    original = rt / "src/arm_description/urdf/Arm.urdf"
+    robot = output / "spawn.urdf"
+    robot.write_bytes(render(original.read_bytes(), enable_rgb=False, enable_depth=True))
+    world = root / STUDY / "baseline/fixed/scenes/height_clutter.world"
+    ogre = Path.home() / ".gazebo/ogre.log"
+    old_ogre = ogre.stat().st_mtime_ns if ogre.exists() else 0
+    save(output / "inputs.json", dict(robot_sha256=sha(robot), world_sha256=sha(world),
+                                     fusion_sha256=sha(native)))
+    mgr = Processes(output, env, rt)
+    try:
+        mgr.add("core", ["roscore", "-p", str(port)])
+        def online():
+            try:
+                return xmlrpc.client.ServerProxy(env["ROS_MASTER_URI"]).getPid("/care_round12_probe")[0] == 1
+            except OSError:
+                return False
+        wait_for(online, 15, "Private master unavailable")
+        mgr.add("world", ["roslaunch", "arm_description", "gazebo_velocity_control.launch",
+                          "gazebo_gui:=false", "use_rviz:=false", "use_command_watchdog:=true",
+                          "apply_initial_joint_overrides:=false", "robot_urdf:="+str(robot),
+                          "world_file:="+str(world)])
+        import rospy
+        import tf2_ros
+        from gazebo_msgs.srv import SetModelConfiguration, SpawnModel
+        from geometry_msgs.msg import Pose
+        from sensor_msgs.msg import Image, JointState
+        import yaml
+
+        rospy.init_node("care_round12_probe", disable_signals=True)
+        uri = "/tof_fusion_self_filter"
+        robot_description = wait_for(lambda: rospy.get_param("/robot_description", ""), 40,
+                                     "Gazebo did not load robot_description")
+        (output / "loaded.urdf").write_text(robot_description)
+        if robot_description != robot.read_text():
+            raise ValueError("Gazebo loaded a different robot description")
+        rospy.set_param(uri, yaml.safe_load((W / "src/care_confidence_map/config/tof_fusion_self_filter.yaml").read_text()))
+        rospy.set_param(uri + "/self_filter_urdf_file", str(rt / "src/arm_description/urdf/Arm_with_self_filter_collision.urdf"))
+        rospy.set_param(uri + "/ray_no_return_intrinsics", "gazebo_square")
+        # Calibration always begins from fresh measured finite pixels.
+        env.pop("CARE_NO_RETURN_OPTICS_RECEIPT", None)
+        mgr.add("fusion", [str(native)])
+        rospy.wait_for_service("/gazebo/set_model_configuration", timeout=45)
+        rospy.wait_for_service("/gazebo/spawn_sdf_model", timeout=45)
+        set_model = rospy.ServiceProxy("/gazebo/set_model_configuration", SetModelConfiguration)
+        target = previous / "a/equivalence/wrist_supplement/hardware_depth/pose_00.json"
+        wrist_pose = json.loads(target.read_text())["pose"]["q"]
+        q = rospy.wait_for_message("/care_arm/joint_states", JointState, timeout=12)
+        q0 = [q.position[q.name.index(j)] for j in JOINTS]
+        time.sleep(2.)
+        initial_ready = rospy.get_param(uri + "/no_return_ready", False)
+        if not initial_ready:
+            response = set_model("care_arm", "robot_description", list(JOINTS), wrist_pose)
+            if not response.success:
+                raise ValueError(response.status_message)
+        def certificate():
+            if rospy.get_param(uri + "/no_return_intrinsics_fault", False):
+                raise ValueError("Finite raw Gazebo pixels exceed the 0.01 degree threshold")
+            return rospy.get_param(uri + "/no_return_ready", False)
+        try:
+            wait_for(certificate, 8, "One or more heads supplied no finite calibration points")
+        finally:
+            save(output / "direction_status.json", dict(initial_pose_ready=initial_ready,
+                 any_direction_fault=rospy.get_param(uri + "/no_return_intrinsics_fault", False),
+                 all_directions_pass=rospy.get_param(uri + "/no_return_ready", False),
+                 wrist_pose=wrist_pose, q0=q0))
+        if not initial_ready:
+            response = set_model("care_arm", "robot_description", list(JOINTS), q0)
+            if not response.success:
+                raise ValueError(response.status_message)
+        buf = tf2_ros.Buffer()
+        listener = tf2_ros.TransformListener(buf)
+        camera = "/"+NAMES[0]+"/tof/depth_raw"
+        baseline = rospy.wait_for_message(camera, Image, timeout=8)
+        optical = baseline.header.frame_id
+        transform = buf.lookup_transform("base_link", optical, rospy.Time(0), rospy.Duration(3.)).transform
+        r = transform.rotation
+        axis = np.array([2*(r.x*r.z+r.w*r.y), 2*(r.y*r.z-r.w*r.x), 1-2*(r.x*r.x+r.y*r.y)])
+        center = np.array([transform.translation.x, transform.translation.y, transform.translation.z]) + .15 * axis
+        pose = Pose()
+        pose.position.x, pose.position.y, pose.position.z = center
+        pose.orientation = r
+        geometry = "<geometry><box><size>0.06 0.06 0.08</size></box></geometry>"
+        box = ("<sdf version='1.6'><model name='near_plane_box'><static>true</static><link name='body'>"
+               "<collision name='box'>" + geometry + "</collision><visual name='box'>" + geometry +
+               "</visual></link></model></sdf>")
+        spawn = rospy.ServiceProxy("/gazebo/spawn_sdf_model", SpawnModel)
+        response = spawn("near_plane_box", box, "", pose, "care_arm::base_link")
+        if not response.success:
+            raise ValueError(response.status_message)
+        time.sleep(.6)
+        measurement = rospy.wait_for_message(camera, Image, timeout=8)
+        before, after = image_depth(baseline), image_depth(measurement)
+        np.savez_compressed(output / "near_plane_depth.npz", before=before, after=after)
+        core = after[after.shape[0]//2-5:after.shape[0]//2+6, after.shape[1]//2-5:after.shape[1]//2+6]
+        box_surface = np.isfinite(core) & (core >= .15) & (core <= .192)
+        save(output / "near_plane.json", dict(sensor=optical, front_axial_m=.11, rear_axial_m=.19,
+              core_pixels=core.size, box_visible_pixels=int(box_surface.sum()),
+              potential_see_through_pixels=int(core.size-box_surface.sum()),
+              finite_range_m=([float(core[np.isfinite(core)].min()),float(core[np.isfinite(core)].max())]
+                             if np.isfinite(core).any() else None)))
+        evidence = ogre_receipt(output / "ogre.json", old_ogre, "hardware", True)
+        if not evidence["mode_matches"]:
+            raise ValueError("Missing real NVIDIA Gazebo renderer")
+        rows = re.findall(r"\[NO_RETURN_INTRINSICS\] sensor=(\S+) finite=(\d+) max_error_deg=(\S+) status=pass",
+                          (output / "fusion.log").read_text())
+        heads = {name: dict(finite=int(count), max_error_deg=float(error)) for name,count,error in rows}
+        if len(heads) != 8 or max(row["max_error_deg"] for row in heads.values()) > .01:
+            raise ValueError("Missing native finite-ray evidence for a calibration head")
+        save(output / "optics_receipt.json", dict(robot_sha256=sha(output / "loaded.urdf"),
+             renderer=evidence["renderer"], heads=heads, fusion_sha256=sha(native)))
+    finally:
+        mgr.close()
+        save(output / "cleanup.json", dict(children={name: p.returncode for name,p in mgr.children}))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("workspace", type=Path)
+    cli.add_argument("output", type=Path)
+    cli.add_argument("native_fusion", type=Path)
+    cli.add_argument("--port", type=int, default=13261)
+    args = cli.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    lock = args.workspace / STUDY / "task_sweep_handoff/612_round11/gazebo_series.lock"
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(args.workspace, args.output, args.native_fusion, args.port)
