@@ -42,6 +42,32 @@ def tokens(text):
     return dict(x.split("=", 1) for x in text.split() if "=" in x)
 
 
+def registered_timing_matches(expected, candidate):
+    """Compare full geometry, signed-speed knots and brake/hold timing after a fresh map binding."""
+    try:
+        def equal(a, b, tolerance):
+            a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+            return (a.shape == b.shape and a.size and np.isfinite(a).all()
+                    and np.isfinite(b).all() and np.max(abs(a - b)) <= tolerance)
+
+        def times(segment):
+            return [segment["prefix_s"], segment["brake_end_s"], *(p[0] for p in segment["points"])]
+
+        if (candidate["envelope_sha256"] != expected["envelope_sha256"]
+            or not equal(candidate["vertices"], expected["vertices"], 1e-6)
+            or not expected["segments"] or len(candidate["segments"]) != len(expected["segments"])):
+            return False
+        for actual, old in zip(candidate["segments"], expected["segments"]):
+            if any(actual[k] != old[k] for k in ("index", "edge", "final")):
+                return False
+            if (not equal(times(actual), times(old), 1.01e-9)
+                or not equal([p[1:] for p in actual["points"]], [p[1:] for p in old["points"]], 1e-6)):
+                return False
+        return True
+    except (KeyError, ValueError, TypeError, IndexError):
+        return False
+
+
 def ros_time(ns):
     return rospy.Time(int(ns) // 10**9, int(ns) % 10**9)
 
@@ -92,6 +118,14 @@ class Executor:
         self.joints = None
         self.tracker = {}
         self.pending_wakeup = None
+        self.registered_retry_profile = None
+        if (os.getenv("CARE_J1_FINISH_CERTIFIED_PATH") == "true" and
+                os.getenv("CARE_J1_RECOVER_CERTIFIED_PATH") == "true"):
+            with open(os.environ["CARE_J1_REGISTERED_PROFILE_FILE"], "rb") as handle:
+                raw_profile = handle.read()
+            if hashlib.sha256(raw_profile).hexdigest() != os.environ["CARE_J1_REGISTERED_PROFILE_SHA256"]:
+                raise ValueError("changed_registered_profile_for_recovery")
+            self.registered_retry_profile = json.loads(raw_profile)
         self.search = PathSearch(
             os.environ["CARE_UNIFIED_COLLISION_URDF"],
             os.environ["CARE_BRAKE_START_ENVELOPE_FILE"],
@@ -439,6 +473,7 @@ class Executor:
             step=0,
             retries=0,
             finish_registered=bool(finish_registered),
+            recover_registered=bool(finish_registered and self.registered_retry_profile is not None),
             phase="waiting_for_certification",
             since=time.monotonic(),
             last_raw=0,
@@ -513,7 +548,7 @@ class Executor:
             path_id=s.get("path_id"),
             reason=reason,
         )
-        if s["retries"] or s.get("finish_registered"):
+        if s["retries"] or (s.get("finish_registered") and not s.get("recover_registered")):
             self.finish(s, "certified_path_invalidated")
         else:
             s.update(
@@ -636,6 +671,17 @@ class Executor:
             if not rec:
                 self.finish(s, "certified_path_invalidated")
                 return
+            if s.get("recover_registered") and s["retries"]:
+                matches = registered_timing_matches(self.registered_retry_profile, rec)
+                prior_owner = s.get("owner", 0)
+                self.emit("registered_retry_profile", token=s["token"], path_id=rec["path_id"],
+                          prior_path_id=s.get("path_id"), prior_execution_ns=prior_owner,
+                          matches_registered=matches)
+                if not prior_owner and not matches:
+                    self.emit("registered_retry_refused", token=s["token"], path_id=rec["path_id"],
+                              reason="first_motion_must_follow_registered_profile")
+                    self.finish(s, "certified_path_invalidated")
+                    return
             try:
                 pieces = (
                     rec["segments"]
