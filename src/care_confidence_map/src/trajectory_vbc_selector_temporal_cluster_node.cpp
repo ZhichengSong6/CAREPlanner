@@ -18,6 +18,7 @@
 #include <cstdlib>
 
 #include <ros/ros.h>
+#include "care_confidence_map/behavior_clock.hpp"
 #include <ros/callback_queue.h>
 #include <std_srvs/Trigger.h>
 
@@ -289,8 +290,11 @@ public:
         &TrajectoryVbcTemporalClusterNode::timerCallback, this);
     // A unique audit identity may be a few ns ahead of a repeated /clock tick.
     // Retry only that pending identity when time catches up; keep its deadline.
-    context_clock_timer_ = nh_.createWallTimer(ros::WallDuration(.001),
-        &TrajectoryVbcTemporalClusterNode::contextClockCallback, this);
+    if (care_confidence_map::behavior_clock::simulationEnabled()) {
+      context_clock_timer_sim = nh_.createTimer(ros::Duration(.001), [this](const ros::TimerEvent&) { contextClockCallback(); });
+    } else {
+      context_clock_timer_ = nh_.createWallTimer(ros::WallDuration(.001), [this](const ros::WallTimerEvent&) { contextClockCallback(); });
+    }
 
     printSummary();
     return true;
@@ -2870,7 +2874,7 @@ private:
       ros::Time stamp = msg->header.stamp;
       if (stamp.isZero()) stamp = ros::Time::now();
       last_event_evaluated_predicted_stamp_ns_ = stampToNs(stamp);
-      last_predicted_full_eval_wall_ = ros::WallTime::now();
+      last_predicted_full_eval_clock_ = care_confidence_map::behavior_clock::now();
     }
   }
 
@@ -2936,7 +2940,7 @@ private:
           "force_bootstrap_callback");
   }
 
-  void contextClockCallback(const ros::WallTimerEvent&)
+  void contextClockCallback()
   {
     trajectory_msgs::JointTrajectory pending;
     {
@@ -2959,7 +2963,7 @@ private:
     std::string source = "bootstrap";
     bool count_predicted_refresh = false;
     const ros::Time now = ros::Time::now();
-    const ros::WallTime wall_now = ros::WallTime::now();
+    const ros::Time refresh_now = care_confidence_map::behavior_clock::now();
     {
       std::lock_guard<std::mutex> lock(mutex_);
 
@@ -3013,8 +3017,8 @@ private:
             const double refresh_period_s =
                 1.0 / std::max(0.1, predicted_periodic_refresh_rate_);
             const double since_full_eval_s =
-                last_predicted_full_eval_wall_.toSec() > 0.0
-                    ? (wall_now - last_predicted_full_eval_wall_).toSec()
+                last_predicted_full_eval_clock_.toSec() > 0.0
+                    ? (refresh_now - last_predicted_full_eval_clock_).toSec()
                     : std::numeric_limits<double>::infinity();
 
             if (stamp_ns != 0ULL &&
@@ -3048,7 +3052,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(mutex_);
       ++predicted_periodic_refresh_count_;
-      last_predicted_full_eval_wall_ = ros::WallTime::now();
+      last_predicted_full_eval_clock_ = care_confidence_map::behavior_clock::now();
     }
   }
 
@@ -3115,6 +3119,7 @@ private:
   ros::Publisher active_set_bundle_pub_;
   ros::Timer timer_;
   ros::WallTimer context_clock_timer_;
+  ros::Timer context_clock_timer_sim;
   unsigned long long context_clock_wait_stamp_ns_=0;
 
   care_confidence_map::TrajectoryRiskEvaluator evaluator_;
@@ -3300,7 +3305,7 @@ private:
   ros::WallTime trajectory_received_wall_, predicted_received_wall_, rediscovery_received_wall_;
   double current_input_wait_ms_ = 0.0;
   unsigned long long last_event_evaluated_predicted_stamp_ns_ = 0;
-  ros::WallTime last_predicted_full_eval_wall_;
+  ros::Time last_predicted_full_eval_clock_;
   unsigned long long predicted_periodic_skip_count_ = 0;
   unsigned long long predicted_periodic_refresh_count_ = 0;
   double min_margin_s_ = 0.30;

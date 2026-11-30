@@ -27,7 +27,7 @@ import json
 import os
 import re
 import threading
-import time
+from task_deadlines import task_now
 from collections import deque
 
 import rospy
@@ -825,7 +825,7 @@ class C44VerifiedRegimeManager:
                 self.task_stall_stamp_ns or self.state != self.qp_retry_mode or
                 (self.state == self.PROBE_NORMAL and self._probe_single_flight_busy_locked())):
             return
-        now = time.monotonic()
+        now = task_now()
         if now - self.qp_retry_last_send < .25:
             return
         self.qp_retry_last_send = now
@@ -838,7 +838,7 @@ class C44VerifiedRegimeManager:
             return
         with self._lock:
             self.qp_retry_ready_nonce = msg.data
-            self.qp_retry_ready_time = time.monotonic()
+            self.qp_retry_ready_time = task_now()
             self.qp_retry_pub.publish(String(data="ready_" + msg.data))
 
     def _qp_retry_ack_cb(self, msg):
@@ -849,7 +849,7 @@ class C44VerifiedRegimeManager:
             if f.get("status") == "ready":
                 if (self.qp_retry_ready_nonce and
                         f.get("token") == "ready_" + self.qp_retry_ready_nonce and
-                        time.monotonic() - self.qp_retry_ready_time <= .5):
+                        task_now() - self.qp_retry_ready_time <= .5):
                     self.qp_retry_ready_pub.publish(String(data=self.qp_retry_ready_nonce))
                     self.qp_retry_ready_nonce = ""
                 return
@@ -895,7 +895,7 @@ class C44VerifiedRegimeManager:
             self.task_stall_stamp_ns = stamp
             self._retire_qp_retry_locked()
             self.task_stall_confirmed = False
-            self.task_stall_deadline = time.monotonic() + 5.0
+            self.task_stall_deadline = task_now() + 5.0
             self.task_stall_outcome = "qp_no_progress_wait_exact_blocker"
             self._begin_blocker_rediscovery_locked("task_qp_no_progress")
 
@@ -1066,7 +1066,7 @@ class C44VerifiedRegimeManager:
                 fields.get("active_query_status") != "ok" or
                 fields.get("active_seen") != "0" or not math.isfinite(gap)):
             return
-        wall = time.monotonic()
+        wall = task_now()
         previous = self.view_progress.get(token)
         if previous is None or gap < previous[0] - .02:
             if previous is None and len(self.view_progress) >= 32:
@@ -2389,7 +2389,7 @@ class C44VerifiedRegimeManager:
             self._pump_qp_retry_locked()
             self._maybe_enter_observation_repair_locked(now, "timer")
             if (self.task_stall_deadline is not None and
-                    time.monotonic() >= self.task_stall_deadline):
+                    task_now() >= self.task_stall_deadline):
                 self._finish_task_stall_locked(
                     "QP_NO_PROGRESS_OBLIGATION_TIMEOUT" if self.task_stall_confirmed
                     else "QP_NO_PROGRESS_EXACT_DIAGNOSTIC_TIMEOUT")

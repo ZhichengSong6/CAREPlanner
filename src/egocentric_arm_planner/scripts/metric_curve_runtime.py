@@ -2,6 +2,7 @@
 from pathlib import Path
 import threading,time,json,hashlib
 import numpy as np
+from task_deadlines import simulation_deadlines
 import rospy
 import yaml
 from sensor_msgs.msg import PointCloud2
@@ -23,6 +24,8 @@ class LiveMetricCurve:
     def receive(self,msg):
         with self.lock:self.latest=msg
     def check(self,candidate,deadline=None):
+        if simulation_deadlines():
+            deadline = None  # Continuity rechecks the ROS lease after the bounded CPU query.
         started=time.monotonic()
         with self.lock:msg=self.latest
         if msg is None:return dict(valid=False,reason='metric_map_missing')

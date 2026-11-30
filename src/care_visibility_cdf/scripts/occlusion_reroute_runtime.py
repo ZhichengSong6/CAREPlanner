@@ -7,6 +7,7 @@ import copy,json,math,os,threading,time
 from pathlib import Path
 import numpy as np
 import rospy
+from task_deadlines import task_now
 from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
@@ -148,7 +149,7 @@ class OcclusionReroute:
         # Called in the existing schedule worker, never in a map callback.
         if self.snapshot()[0] is None and not (self.task_first_research and self.task_candidate_cutoff_ns):return
         with self.node._obligation_lock:obs=[dict(o) for o in self.node._obligations]
-        now=time.monotonic();check_relevance=now-self.last_relevance_check>=1.
+        now=task_now();check_relevance=now-self.last_relevance_check>=1.
         if check_relevance:self.last_relevance_check=now
         for ob in obs:
             if ob.get('obligation_bundle_source')!='candidate':continue
@@ -324,7 +325,7 @@ class OcclusionReroute:
             self.trace('runtime_error',error=repr(exc));rospy.logerr_throttle(1.,'[occlusion_reroute] %s',exc)
 
     def _tick(self):
-        now=time.monotonic()
+        now=task_now()
         measured=getattr(self.node,'_trace_measured',(None,math.nan))
         if measured[0] is None or not 0<=rospy.Time.now().to_sec()-measured[1]<=.2:return
         occupied,stamp=self.snapshot()
@@ -432,7 +433,7 @@ class OcclusionReroute:
                     # motion command or a success claim; live audits remain on.
                     if not self.terminal_reference_retained:
                         self.trace('terminal_reference_retained',position_error_m=position,angle_error_rad=angle)
-                    self.terminal_reference_retained=True;self.last_publish=time.monotonic()
+                    self.terminal_reference_retained=True;self.last_publish=task_now()
                     return
             self.terminal_reference_retained=False
             knots=np.vstack([measured,self.route[self.route_index:]])
@@ -444,15 +445,15 @@ class OcclusionReroute:
         for k,q in enumerate(knots):
             if k:elapsed+=max(.15,float(np.max(np.abs(q-knots[k-1])))/.35)
             p=JointTrajectoryPoint();p.positions=q.tolist();p.velocities=[0.]*7;p.time_from_start=rospy.Duration(elapsed);msg.points.append(p)
-        self.reference_pub.publish(msg);self.last_publish=time.monotonic()
+        self.reference_pub.publish(msg);self.last_publish=task_now()
         with self.node._obligation_lock:active=bool(self.node._obligations)
-        if not active and time.monotonic()-self.last_route_event>=.75:
+        if not active and task_now()-self.last_route_event>=.75:
             event=dict(schema=1,action='try_alternative_reference',goal_revision=revision,route_generation=generation,
                 reference_stamp_ns=str(msg.header.stamp.to_nsec()),deferred_tokens=list({t for v in self.deferred.values()
                     for t in (v['token'],v.get('published_token',v['token']))}),
                 actual_observation_completed=False,goal_key=self.goal)
             self.event_pub.publish(String(data=json.dumps(event,separators=(',',':'))))
-            self.last_route_event=time.monotonic()
+            self.last_route_event=task_now()
         self.trace('route_reference',generation=generation,reference_stamp_ns=str(msg.header.stamp.to_nsec()),
             waypoint_index=self.route_index,active_observations=active,knots=knots.tolist())
 

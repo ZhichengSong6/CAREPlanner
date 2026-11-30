@@ -2,6 +2,15 @@
 import math
 import os
 import time
+from task_deadlines import task_now
+
+
+def remaining_wall_budget(completion, ros_per_wall, wall_now=None):
+    """Compare predicted wall computation and travel costs against a live robot deadline."""
+    if 'deadline_ros_s' in completion:
+        return (completion['deadline_ros_s'] - task_now()) / ros_per_wall
+    now = time.monotonic() if wall_now is None else wall_now
+    return completion['deadline_monotonic_s'] - now
 import numpy as np
 
 
@@ -56,6 +65,8 @@ class OptionalSearchBudget:
         self.work = OptionalSearchWork() if work is None else work
         self.started = time.monotonic()
         self.deadline = self.started + limit_s
+        self.robot_deadline = (context.get('completion') or {}).get('deadline_ros_s')
+        self.clock_rate = context.get('ros_per_wall_s', 1.)
         for source in (context, context.get('completion') or {}):
             value = source.get('deadline_monotonic_s')
             if isinstance(value, (int, float)) and math.isfinite(value):
@@ -70,11 +81,15 @@ class OptionalSearchBudget:
         self.estimated_next_unit_s = None
 
     def remaining(self):
-        return max(0., self.deadline-time.monotonic())
+        remaining = self.deadline - time.monotonic()
+        if self.robot_deadline is not None:
+            remaining = min(remaining, (self.robot_deadline - task_now()) / self.clock_rate)
+        return max(0., remaining)
 
     def check(self, stage, now=None):
         self.last_stage = stage
-        if (time.monotonic() if now is None else now) >= self.deadline:
+        if ((time.monotonic() if now is None else now) >= self.deadline or
+                (self.robot_deadline is not None and task_now() >= self.robot_deadline)):
             if self.expired_stage is None:
                 self.expired_stage = stage
             if self.stop_reason is None:
@@ -85,7 +100,7 @@ class OptionalSearchBudget:
         self.check(stage + '_start', now=now)
         required = self.cost_multiplier * measured_cost_s + self.exit_reserve_s
         self.estimated_next_unit_s = required
-        if self.deadline-now <= required:
+        if self.deadline-now <= required or (self.robot_deadline is not None and self.remaining() <= required):
             self.stop_reason, self.stop_stage = 'insufficient_remaining_time', stage
             raise OptionalSearchExpired(stage)
 
@@ -190,7 +205,7 @@ def candidate_cost(q, context, pose, task_pose, budget=None):
                     completion.get('return_overhead_wall_s', 0.) +
                     (completion['tail_ros_s'] + completion['hold_ros_s']) / rate)
         result['completion'] = dict(estimate_wall_s=estimate,
-            deadline_monotonic_s=completion['deadline_monotonic_s'],
+            **{k: completion[k] for k in ('deadline_monotonic_s', 'deadline_ros_s') if k in completion},
             profile_id=completion['profile_id'], arm_token=completion['arm_token'])
     if task_pose_ranking_enabled():
         result['task_departure_penalty_s'] = task_departure_penalty(result)
@@ -236,7 +251,7 @@ def alternative_can_improve(baseline, context, extra_compute_s, now=None):
                  completion.get('return_overhead_wall_s', 0.) +
                  (completion['tail_ros_s'] + completion['hold_ros_s']) / rate)
         total = ranking_total(baseline, completion=True)
-        remaining = completion['deadline_monotonic_s'] - (time.monotonic() if now is None else now)
+        remaining = remaining_wall_budget(completion, rate, now)
         if remaining <= 0.:
             return False
         if lower + elapsed <= remaining < total:
@@ -298,13 +313,13 @@ def improves_candidate(candidate, baseline, extra_compute_s):
     if c is not None or b is not None:
         if c is None or b is None:
             return False
-        if any(c.get(k) != b.get(k) for k in ('deadline_monotonic_s', 'profile_id', 'arm_token')):
+        if any(c.get(k) != b.get(k) for k in ('deadline_monotonic_s', 'deadline_ros_s', 'profile_id', 'arm_token')):
             return False
         cv, bv = c.get('estimate_wall_s'), b.get('estimate_wall_s')
         if any(not isinstance(x, (float, int)) or not math.isfinite(x) or x < 0.
-               for x in (cv, bv, c.get('deadline_monotonic_s'))):
+               for x in (cv, bv, c.get('deadline_ros_s', c.get('deadline_monotonic_s')))):
             return False
-        remaining = c['deadline_monotonic_s'] - time.monotonic()
+        remaining = remaining_wall_budget(c, candidate.get('ros_per_wall_s', 1.))
         if remaining <= 0.:
             return False
         # Candidate computation has already elapsed. Charge it as opportunity

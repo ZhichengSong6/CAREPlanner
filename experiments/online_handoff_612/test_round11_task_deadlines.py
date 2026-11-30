@@ -66,3 +66,37 @@ class TaskClockTest(unittest.TestCase):
                 runtime._validate_clock(grant)
             with self.assertRaises(ValueError):
                 runtime._expired(grant)
+
+    def test_view_refresh_and_task_budget_use_robot_time(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from c4_4_verified_regime_manager_node import C44VerifiedRegimeManager
+        from observation_research_trace import publish_task_window, completion_context
+        from observation_task_rejoin import OptionalSearchBudget, OptionalSearchExpired
+        manager = C44VerifiedRegimeManager.__new__(C44VerifiedRegimeManager)
+        manager.qp_retry_token, manager.execution_ready = "test", True
+        manager.task_stall_stamp_ns, manager.state, manager.qp_retry_mode = 0, manager.NORMAL, manager.NORMAL
+        manager.qp_retry_last_send, manager.qp_retry_send_count, manager.qp_retry_pub = 0., 0, Mock()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CARE_SIM_CLOCK_DEADLINES="true",
+                CARE_TASK_FIRST_RESEARCH="true", CARE_TASK_WINDOW_FILE=str(Path(directory)/"window.json")):
+            publish_task_window(500., 60., 4000000000, "experiment")
+            for rate in (.5, 1.):
+                ros = 4.
+                steps = []
+                manager.qp_retry_last_send = 0.
+                with patch("rospy.Time.now", side_effect=lambda: rospy.Time.from_sec(ros)):
+                    context = completion_context()
+                    self.assertEqual(context["deadline_ros_s"], 64.)
+                    self.assertNotIn("deadline_monotonic_s", context)
+                    budget = OptionalSearchBudget({"completion": context}, limit_s=3600.)
+                    for ros in (4., 4.1, 4.249, 4.25, 4.49, 4.5):
+                        with patch("time.monotonic", return_value=500.+(ros-4.)/rate):
+                            before = manager.qp_retry_send_count
+                            manager._pump_qp_retry_locked()
+                            steps.append(manager.qp_retry_send_count > before)
+                    self.assertEqual(steps, [True, False, False, True, False, True])
+                    ros = 64.
+                    with self.assertRaises(OptionalSearchExpired):
+                        budget.check("window_end")
+                    self.assertIsNone(completion_context())

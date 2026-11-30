@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <care_confidence_map/gcdf_primitive_anchors.hpp>
 #include <ros/ros.h>
+#include "care_confidence_map/behavior_clock.hpp"
 #include <ros/callback_queue.h>
 #include <mutex>
 #include <memory>
@@ -199,7 +200,11 @@ public:
           nx_,ny_,nz_,{{x_min_,y_min_,z_min_}},resolution_);
       tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,1);
       tracking_nh_.setCallbackQueue(&tracking_queue_);
-      tracking_timer_=tracking_nh_.createWallTimer(ros::WallDuration(.015),&ConfidenceMapNode::publishTrackingGrid,this);
+      if (care_confidence_map::behavior_clock::simulationEnabled()) {
+        tracking_timer_sim = tracking_nh_.createTimer(ros::Duration(.015), [this](const ros::TimerEvent&) { publishTrackingGrid(); });
+      } else {
+        tracking_timer_ = tracking_nh_.createWallTimer(ros::WallDuration(.015), [this](const ros::WallTimerEvent&) { publishTrackingGrid(); });
+      }
       tracking_spinner_.reset(new ros::AsyncSpinner(1,&tracking_queue_));
 
     }
@@ -3132,7 +3137,7 @@ private:
     return ready_count > 0;
   }
 
-  void publishTrackingGrid(const ros::WallTimerEvent&) {
+  void publishTrackingGrid() {
     if (!tracking_pub_.getNumSubscribers()) return;
     const bool trace=care_confidence_map::trackingInputTraceEnabled();
     const auto enter=trace?ros::SteadyTime::now():ros::SteadyTime();
@@ -3301,6 +3306,7 @@ private:
   ros::CallbackQueue tracking_queue_;
   std::unique_ptr<ros::AsyncSpinner> tracking_spinner_;
   ros::WallTimer tracking_timer_;
+  ros::Timer tracking_timer_sim;
   ros::Publisher tracking_pub_;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;

@@ -1,0 +1,67 @@
+{
+  "0819a68f91f9e4ef654e51a6dbe7debe0a41dfaa14efaf2fe39c9b1ee5d70e55": [
+    "src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp",
+    "local_sparse_scp_planner_0819a68f91.patch",
+    "6ca78b06448855cccc4336b9c497df5ab185ae51ea810271cdfc6a4ffee2807d"
+  ],
+  "150499c3c9317b96424fac242df06d272412f7ee233dac6c133d38582b1dad06": [
+    "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+    "optimized_trajectory_continuity_node_150499c3c9.patch",
+    "c31f827cfdf90cf30909971f5dad9ed0ebe71e3586be729dd980535fc8c8c2b8"
+  ],
+  "42031d79bcb6ee4fc3ccded4ea4e4cbc7949489beb5e0b26f55088886fd3fefa": [
+    "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+    "optimized_trajectory_continuity_node_42031d79bc.patch",
+    "03a9ab1ae05dd0c8bfebf96b2843820779d6452b7ac3fb0f41ce10e557225268"
+  ],
+  "535ae6e71a76408c2a9baad98c0f193a1f1621c719f45781071704c318e30a05": [
+    "src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp",
+    "local_sparse_scp_planner_535ae6e71a.patch",
+    "7a99228a32c659745fc9f4e00bcf2891ed8703b9b6c29aa08b16ab06d9c59038"
+  ],
+  "5de69ab6f925a9094dce465ffaf0912f4cbd56aee38b5dfe547c77469664b3de": [
+    "src/care_visibility_cdf/scripts/replacement_execution_runtime.py",
+    "replacement_execution_runtime_5de69ab6f9.patch",
+    "20adc1c55078fb9585ae277c7433c67e1c83e201fe2f3c98890c0088d039c8f7"
+  ],
+  "62b34479b1df8a90d04fb9e81e377f3c91bbb777dcfaf5aaf39f542dddb886de": [
+    "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
+    "local_sparse_scp_planner_62b34479b1.patch",
+    "00d473a3a2aaa5033d4a0e47bed01444ed324714a60f9497382d8b5615d925ae"
+  ],
+  "7a78f6c099008da72010a504d6a9dbe6f7a7382feb1f07f5c18b64fc593c11a9": [
+    "src/care_visibility_cdf/scripts/candidate_replacement_runtime.py",
+    "candidate_replacement_runtime_7a78f6c099.patch",
+    "4973b91597c6bfa5615f294ed96e219e6ce6f0a7f9bb0d34dde3b691323531e7"
+  ],
+  "a71752a0bd9fc34e85f2218dd3f44656c0a80d516b3fa6caf4ef055946fa2c0d": [
+    "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+    "optimized_trajectory_continuity_node_a71752a0bd.patch",
+    "b96c9408861276baa9f70089410b2dcfef693d8c1e74f1b596a0d804a96e18cd"
+  ],
+  "af44a7918a58b347fbfef7351f73a19ee8a827c0db3684ffc86f7f916010639a": [
+    "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
+    "local_sparse_scp_planner_af44a7918a.patch",
+    "bdb1a9ff397fb40c491e4e8333e2c1eaf017e550b3fa52ead4177f0b2951a241"
+  ],
+  "be86753d8aeb80512943e1e8fc0f61f6f53747ecf452de464755a02014b57659": [
+    "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
+    "local_sparse_scp_planner_be86753d8a.patch",
+    "720c25ed29c0004e2c347ac408321721225786e0d3276ad52de117a1ed811e9f"
+  ],
+  "cc0dcaf079366f75a73621c389cc5e58a239e1a7d40b6308032a2d98a87b2e3a": [
+    "src/care_visibility_cdf/scripts/viewpoint_goal.py",
+    "viewpoint_goal_cc0dcaf079.patch",
+    "0400df6b3bcac6165859217569d17af27d1f0a69c79d65ff91adba77f8700a47"
+  ],
+  "e8e58a1676fa316af47f31f31ebfc700803b2d41f78c74c48ec5d925ceee94ca": [
+    "src/care_visibility_cdf/scripts/viewpoint_goal.py",
+    "viewpoint_goal_e8e58a1676.patch",
+    "7a449a264eca960093e5c9ac0f57d8c46c9f83d32ef4f17fcc0cd953df79dcbc"
+  ],
+  "f9421c73496752657a4d12d6ae9909b77867f6ddbea9d3aebc1323ca1be3a2d2": [
+    "src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp",
+    "local_sparse_scp_planner_f9421c7349.patch",
+    "841f4096e210e8f93b09db9332f536572033a3ae943b0a868ad98551e61009d0"
+  ]
+}

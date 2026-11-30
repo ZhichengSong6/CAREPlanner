@@ -1,6 +1,7 @@
 """Optional bounded experiment records; never observation or motion authority."""
 import json
 import math
+from task_deadlines import simulation_deadlines, task_now
 import os
 from pathlib import Path
 import queue
@@ -111,10 +112,30 @@ def publish_task_window(start_monotonic_s, timeout_s, ros_ns, arm_token):
                  start_monotonic_s=start_monotonic_s,
                  deadline_monotonic_s=start_monotonic_s + timeout_s,
                  budget_wall_s=timeout_s)
+    if simulation_deadlines():
+        value.update(clock_domain='sim', deadline_ros_ns=ros_ns + round(timeout_s * 1e9),
+                     budget_sim_s=timeout_s)
+        del value['deadline_monotonic_s'], value['budget_wall_s']
     path = Path(filename)
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(value, allow_nan=False) + '\n')
     temporary.replace(path)
+
+
+def completion_clock(window, now):
+    if simulation_deadlines():
+        if window.get('clock_domain') != 'sim':
+            raise ValueError('task window clock mismatch')
+        start, deadline = window['start_ros_ns'] * 1e-9, window['deadline_ros_ns'] * 1e-9
+        now = task_now() if now is None else now
+        fields = dict(start_ros_s=start, deadline_ros_s=deadline, measured_ros_s=now)
+    else:
+        start, deadline = float(window['start_monotonic_s']), float(window['deadline_monotonic_s'])
+        now = time.monotonic() if now is None else now
+        fields = dict(start_monotonic_s=start, deadline_monotonic_s=deadline, measured_monotonic_s=now)
+    if not all(math.isfinite(v) for v in (start, deadline, now)) or not start <= now < deadline:
+        raise ValueError('task window expired')
+    return fields
 
 
 def completion_context(now=None):
@@ -122,17 +143,12 @@ def completion_context(now=None):
     if os.environ.get('CARE_TASK_FIRST_RESEARCH') == 'true':
         try:
             window = json.loads(Path(os.environ['CARE_TASK_WINDOW_FILE']).read_text())
-            now = time.monotonic() if now is None else now
-            deadline = float(window['deadline_monotonic_s'])
-            if not float(window['start_monotonic_s']) <= now < deadline:
-                return None
+            clocks = completion_clock(window, now)
             # Simple research proxy; no training/calibration prerequisite and
             # no authority to block a motion that passes the normal checks.
             return dict(approach_scale=1., rejoin_scale=1., acquisition_wall_s=.15,
                 return_overhead_wall_s=.5, tail_ros_s=.3, hold_ros_s=.1,
-                start_monotonic_s=float(window['start_monotonic_s']),
-                deadline_monotonic_s=deadline, measured_monotonic_s=now,
-                profile_id='task_first_uncalibrated_proxy_v1', arm_token=window['arm_token'])
+                **clocks, profile_id='task_first_uncalibrated_proxy_v1', arm_token=window['arm_token'])
         except (OSError, KeyError, ValueError, TypeError):
             return None
     if os.environ.get('CARE_COMPLETION_RANKING_ENABLED', 'false').lower() != 'true':
@@ -140,11 +156,8 @@ def completion_context(now=None):
     try:
         window = json.loads(Path(os.environ['CARE_TASK_WINDOW_FILE']).read_text())
         profile = json.loads(Path(os.environ['CARE_COMPLETION_PROFILE_FILE']).read_text())
-        now = time.monotonic() if now is None else now
+        clocks = completion_clock(window, now)
         if window['schema'] != 1 or profile['schema'] != 1 or not profile['training_episode_ids']:
-            return None
-        start, deadline = float(window['start_monotonic_s']), float(window['deadline_monotonic_s'])
-        if not all(math.isfinite(v) for v in (start, deadline, now)) or not start <= now < deadline:
             return None
         keys = ('approach_scale', 'rejoin_scale', 'acquisition_wall_s', 'tail_ros_s', 'hold_ros_s')
         values = {k: float(profile[k]) for k in keys}
@@ -152,7 +165,7 @@ def completion_context(now=None):
         if (not all(math.isfinite(v) and v >= 0. for v in values.values()) or
                 min(values['approach_scale'], values['rejoin_scale']) < 1.):
             return None
-        return dict(values, start_monotonic_s=start, deadline_monotonic_s=deadline, measured_monotonic_s=now,
+        return dict(values, **clocks,
                     profile_id=profile['profile_id'], arm_token=window['arm_token'])
     except (OSError, KeyError, ValueError, TypeError):
         return None

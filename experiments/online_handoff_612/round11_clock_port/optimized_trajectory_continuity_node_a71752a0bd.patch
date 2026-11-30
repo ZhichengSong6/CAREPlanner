@@ -1,0 +1,95 @@
+--- a/src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py
++++ b/src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py
+@@ -52,4 +52,5 @@
+ from gcdf_rejection_feedback import rejection_points
+ from occupied_clearance import occupied_violations
++from task_deadlines import simulation_deadlines, task_now
+ from candidate_admission import payload_sha256, WallWorker
+ from initial_shell_recovery import context as shell_context, commit_check as shell_commit_check
+@@ -726,8 +727,8 @@
+         if not self.admission_enabled:
+             return
+-        wall = time.monotonic()
++        clock = task_now()
+         for key, entry in list(self._admission_entries.items()):
+             if (entry["stage"] not in ("terminal", "cancelled", "expired", "rejected") and
+-                    wall >= entry["deadline"]):
++                    clock >= entry["deadline"]):
+                 self._admission_expiry_count += 1
+                 self._admission_cancel_locked(key, "expired")
+@@ -777,5 +778,5 @@
+         if (not self.admission_enabled or entry is None or
+                 entry['stage'] in ('terminal', 'cancelled', 'expired', 'rejected') or
+-                time.monotonic() >= entry['deadline']):
++                task_now() >= entry['deadline']):
+             return False
+         self._pending_raw, self._pending_raw_received = raw, received
+@@ -826,5 +827,5 @@
+                              digest=msg.payload_sha256,
+                              raw_stamp=raw.header.stamp.to_nsec(), stage="new",
+-                             deadline=time.monotonic(),
++                             deadline=task_now(),
+                              view=("probe_prefix_brake_hold" if self._probe_active else
+                                    "repair_prefix_brake_hold" if self._repair_active else "full_horizon"))
+@@ -860,5 +861,5 @@
+                     self._admission_cancel_locked(key, "rejected", invalid_reason)
+                 else:
+-                    entry["deadline"] = time.monotonic() + min(
++                    entry["deadline"] = task_now() + min(
+                         msg.remaining_budget_s,
+                         self.final_gcdf_timeout_s + self.verification_timeout_s)
+@@ -1784,5 +1785,5 @@
+         if fence is not None and ((not fence.get('wall_v2', False) and
+                                    now.to_nsec() >= fence['deadline_ns']) or
+-                                  time.monotonic() >= fence['wall_deadline']):
++                                  task_now() >= fence['wall_deadline']):
+             self._replacement_close_locked(now)
+         return self._replacement_fence is not None
+@@ -1806,5 +1807,13 @@
+             if min(fence.values()) <= 0:
+                 return
+-            wall_v2 = fields.get('lease_timing') == 'wall_v2'
++            timing = fields.get('lease_timing')
++            wall_v2 = timing == 'wall_v2'
++            sim_v1 = timing == 'sim_v1'
++            if timing is not None and timing != ('sim_v1' if simulation_deadlines() else 'wall_v2'):
++                return
++            if sim_v1:
++                remaining = (fence['deadline_ns'] - rospy.Time.now().to_nsec()) / 1e9
++                if not 0 < remaining <= 10.:
++                    return
+             if wall_v2:
+                 remaining = int(fields['deadline_wall_ns'])/1e9-time.time()
+@@ -1832,5 +1841,6 @@
+                     return
+             else:
+-                fence['wall_deadline'] = time.monotonic() + (remaining if wall_v2 else 3.)
++                fence['wall_deadline'] = (fence['deadline_ns'] / 1e9 if sim_v1 else
++                                         task_now() + (remaining if wall_v2 else 3.))
+                 fence['wall_v2'] = wall_v2
+                 self._admission_invalidate_locked()
+@@ -2388,5 +2398,7 @@
+             ground_entry=self._admission_entries.get(transfer_key)
+             ground_deadline=ground_entry.get('deadline') if ground_entry is not None else None
+-            ground=self._known_ground.check(candidate,deadline=ground_deadline)
++            # The FK calculation has its own physical CPU/transport budget.
++            # Re-read the robot-clock admission lease immediately after the calculation.
++            ground=self._known_ground.check(candidate,deadline=None if simulation_deadlines() else ground_deadline)
+             self._timing('ground_end',raw=str(raw.header.stamp.to_nsec()),ros_ns=rospy.Time.now().to_nsec(),result=dict(ground))
+             ground['locked_dispatch_to_check_end_s']=time.monotonic()-dispatch_entered
+@@ -3045,5 +3057,5 @@
+         entry = self._admission_entries.get(key)
+         if (entry is None or entry['stage'] in ('terminal', 'cancelled', 'expired', 'rejected') or
+-                time.monotonic() >= entry['deadline']):
++                task_now() >= entry['deadline']):
+             return False
+         raw = entry.get('continuation_raw')
+@@ -3088,5 +3100,7 @@
+         record = dict(event=reason,ros_ns=rospy.Time.now().to_nsec(),monotonic_s=time.monotonic(),
+             raw_stamp_ns=raw.header.stamp.to_nsec(),rejected_audit_stamp_ns=diag.get('audited_trajectory_stamp_ns'),
+-            original_deadline_wall=entry['deadline'],task_prefix_s=entry.get('continuation_prefix_s'),
++            original_deadline_clock=('ros' if simulation_deadlines() else 'monotonic'),
++            original_deadline_wall=(None if simulation_deadlines() else entry['deadline']),
++            original_deadline=entry['deadline'],task_prefix_s=entry.get('continuation_prefix_s'),
+             task_prefix_retries=entry.get('continuation_attempts',0),
+             handoff_rebuilds=entry.get('continuation_handoff_rebuilds',0),

@@ -1,0 +1,27 @@
+--- a/src/care_visibility_cdf/scripts/viewpoint_goal.py
++++ b/src/care_visibility_cdf/scripts/viewpoint_goal.py
+@@ -7,4 +7,5 @@
+ import threading
+ import time
++from task_deadlines import task_now
+ 
+ import numpy as np
+@@ -183,8 +184,8 @@
+                     # either order. Leave a single ROS delivery interval to join
+                     # their receipts, then retire the reference even if unproven.
+-                    first=self.active.setdefault("known_wall",time.monotonic())
+-                    if time.monotonic()-first>=.10:
++                    first=self.active.setdefault("known_wall",task_now())
++                    if task_now()-first>=.10:
+                         self.end(self.active,"map_known_without_provenance")
+-                if self.active and time.monotonic()-self.active["wall"]>9.:
++                if self.active and task_now()-self.active["wall"]>9.:
+                     self.log("offer_expired",id=self.active["id"],accepted=self.active["accepted"])
+                     self.active=None
+@@ -220,5 +221,5 @@
+                 return
+             s=dict(id=ident,token=token,cell=cells,sensor=int(answer["sensor_id"]),start_ns=ident,
+-                   wall=time.monotonic(),accepted=False,updates=[],ended=False,proven=set(),counts={})
++                   wall=task_now(),accepted=False,updates=[],ended=False,proven=set(),counts={})
+             self.active=s
+             request=dict(action="offer",id=ident,token=token,epoch=epoch,q=answer["q_view"],center=cell_center(cells).tolist(),frontier_stamp_ns=source)

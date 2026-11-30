@@ -1,0 +1,52 @@
+--- a/src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp
++++ b/src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp
+@@ -453,5 +453,5 @@
+     bool repair=false,probe=false;
+     std::string context;
+-    ros::WallTime deadline;
++    ros::Time deadline;
+   };
+   std::map<unsigned long long,GroundAdmission> ground_admission_;
+@@ -516,7 +516,7 @@
+   long long candidate_replacement_trigger_obligation_id_ = -1;
+   ros::Time candidate_replacement_deadline_;
+-  ros::WallTime candidate_replacement_wall_deadline_;
++  ros::Time candidate_replacement_lease_deadline_;
+   ros::Time candidate_replacement_trigger_deadline_;
+-  ros::WallTime candidate_replacement_trigger_wall_deadline_;
++  ros::Time candidate_replacement_trigger_lease_deadline_;
+   std::string candidate_replacement_new_token_;
+   std::string final_vbc_repeat_target_key_ = "none";
+@@ -567,5 +567,5 @@
+     std::string observation_token;
+     ros::Time raw_stamp;
+-    ros::WallTime deadline;
++    ros::Time deadline;
+   };
+   std::map<std::uint64_t, GcdfCandidate> gcdf_feedback_pending_;
+@@ -608,5 +608,5 @@
+   std::map<std::string,bool> state_evidence_retry_used_;
+   std::string state_evidence_retry_pending_;
+-  ros::WallTime state_evidence_retry_deadline_;
++  ros::Time state_evidence_retry_deadline_;
+   StateEvidenceRetryWait state_evidence_retry_wait_;
+   unsigned long long state_residual_retry_raw_=0,state_residual_retry_audit_=0,state_residual_retry_epoch_=0;
+@@ -668,4 +668,5 @@
+   PlannerLivenessDiagnostics liveness_;
+   ros::WallTimer liveness_timer_;
++  ros::Timer liveness_sim_timer_;
+   ros::Subscriber liveness_goal_sub_;
+   Eigen::Isometry3d liveness_goal_ = Eigen::Isometry3d::Identity();
+@@ -674,5 +675,5 @@
+   ExhaustedEvidence latest_state_evidence_failure_;
+   StateEvidenceDiagnostics state_evidence_diagnostics_;
+-  void livenessTimer(const ros::WallTimerEvent&);
++  void livenessTimer();
+   void recordSmoothReceiptLocked(const char* disposition, const std::string& reason);
+   void recordEvidenceExhaustedLocked(const ExhaustedEvidence& evidence,
+@@ -712,4 +713,5 @@
+   unsigned long long query_stamp_adjustments_ = 0;
+   ros::WallTime current_query_wall_;
++  ros::Time current_query_lease_start_;
+   ros::WallTime current_plan_start_wall_;
+   // C5.31 latency accounting for the event-driven trajectory->GCDF roundtrip.

@@ -32,7 +32,9 @@ class CompletionRankingTests(unittest.TestCase):
         c['completion'] = dict(approach_scale=2., rejoin_scale=3., acquisition_wall_s=.4,
             tail_ros_s=1.1, hold_ros_s=.1, deadline_monotonic_s=110., profile_id='p', arm_token='a')
         result = candidate_cost(np.full(7, .25), c, np.eye(4), np.eye(4))
-        expected = 2. * result['approach_s'] + 3. * result['rejoin_s'] + .4 + 1.2/.5
+        self.assertEqual(result['time_basis'], 'physical_seconds')
+        motion_wall_s = (2. * result['approach_s'] + 3. * result['rejoin_s']) / c['ros_per_wall_s']
+        expected = motion_wall_s + .4 + 1.2 / c['ros_per_wall_s']
         self.assertAlmostEqual(result['completion']['estimate_wall_s'], expected)
         self.assertNotIn('execution_authorized', result)
 

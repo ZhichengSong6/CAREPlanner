@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from task_deadlines import task_now, simulation_deadlines
 from pathlib import Path
 
 import rospy
@@ -49,14 +50,14 @@ class DirectedWindow:
             ):
                 self.token = token
                 self.owner_id = f.get("id")
-                self.start = time.monotonic()
+                self.start = task_now()
             elif (
                 token
                 and token == self.token
                 and self.end is None
                 and f.get("event") not in ("started", "request_normal", "at_view")
             ):
-                self.end = time.monotonic()
+                self.end = task_now()
                 self.reason = f.get("event")
 
     def path(self, m):
@@ -68,16 +69,16 @@ class DirectedWindow:
             return
         with self.lock:
             if self.token and self.token == f.get("token") and self.end is None:
-                self.end = time.monotonic()
+                self.end = task_now()
                 self.reason = f.get("reason")
 
     def finished(self, window):
         if not window.get("valid"):
             return False
         with self.lock:
-            now = time.monotonic()
+            now = task_now()
             start = (
-                window["start_monotonic_s"]
+                (window["start_ros_ns"] * 1e-9 if simulation_deadlines() else window["start_monotonic_s"])
                 if self.total_budget or self.start is None
                 else self.start
             )
@@ -99,7 +100,8 @@ class DirectedWindow:
                         )
                     )
             if self.total_budget:
-                window["directed_deadline_monotonic_s"] = start + self.budget
+                key = "directed_deadline_ros_s" if simulation_deadlines() else "directed_deadline_monotonic_s"
+                window[key] = start + self.budget
             # Capture the normal-owner restoration acknowledgement, last map update and physics receipt.
             if self.end is None or now - self.end < 0.3:
                 return False
