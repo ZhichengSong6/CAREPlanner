@@ -71,13 +71,37 @@ def production_result(directory, row):
             first=v["first"],
         )
     ns = directory / "native_signing/result.json"
-    row["selected_final_status"] = "not_evaluated"
+    row["selected_final_status"] = (
+        "not_submitted_no_admissible_goal"
+        if row.get("goal_holds_allowed") == 0
+        else "not_evaluated"
+    )
     row["fully_certified_s"] = None
     row["fully_certified_s_from_original"] = None
     if ns.is_file():
         native = read(ns)
         if native["input_map"] != row["native_grid_state_sha256"]:
             raise ValueError("Selected-point signing map identity differs")
+        ledger = ns.with_name("segments.jsonl")
+        with ledger.open() as stream:
+            records = [json.loads(line) for line in stream if line.strip()]
+        moving = [r for r in records if r["role"] == "moving_path"]
+        if (
+            not records
+            or records[0]["role"] != "start_hold"
+            or records[0]["pass_final"] != native["start_hold"]["pass_final"]
+            or len(moving) != native["path_segments"]
+            or [r["index"] for r in moving] != list(range(len(moving)))
+            or sum(r["pass_final"] for r in moving) != native["path_pass"]
+        ):
+            raise ValueError(
+                "Selected-point signing receipt differs from its native prefix ledger"
+            )
+        first_failure = next((r for r in moving if not r["pass_final"]), None)
+        if first_failure != native["first_failed"]:
+            raise ValueError(
+                "The first native refusal must match its complete prefix record"
+            )
         approved = (
             native["start_hold"]["pass_final"]
             and native["path_pass"] == native["path_segments"]
@@ -90,6 +114,21 @@ def production_result(directory, row):
             full=native["path_segments"],
             pass_final=native["path_pass"],
             first_failed_index=(native["first_failed"] or {}).get("index"),
+            first_failed_prefix_number=(first_failure["index"] + 1)
+            if first_failure
+            else None,
+            first_failed_wrist_cells=first_failure.get("wrist_occupied_cell_ids", [])
+            if first_failure
+            else [],
+            first_failed_gcdf_pass=first_failure.get("gcdf") if first_failure else None,
+            first_failed_vbc_pass=(
+                not first_failure.get("vbc", {}).get("violation", True)
+                and first_failure.get("vbc", {}).get("success", False)
+            )
+            if first_failure
+            else None,
+            ledger_file=str(ledger.relative_to(directory)),
+            ledger_sha256=sha(ledger),
         )
         row["selected_final_status"] = (
             "all_selected_prefixes_pass"

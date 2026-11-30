@@ -70,6 +70,9 @@ class ObjectiveTests(unittest.TestCase):
                     )
                 )
             )
+            (p / "native_signing/segments.jsonl").write_text(
+                '{"role":"start_hold","index":0,"pass_final":true}\n{"role":"moving_path","index":0,"pass_final":true}\n'
+            )
             production_result(p, row)
             self.assertEqual(row["selected_final_status"], "all_selected_prefixes_pass")
             self.assertIsNone(row["fully_certified_s"])
