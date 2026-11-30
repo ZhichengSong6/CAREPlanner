@@ -707,6 +707,12 @@ private:
                                       const FinalFailureRecovery::Fields& fields);
   bool unified_monitor_enabled_ = false;
   care_confidence_map::UnifiedMargin plan_speed_caps_;
+  bool solver_margin_consistent_ = false;
+  care_confidence_map::TrackingMargins solver_occupied_floors_;
+  ros::Subscriber solver_margin_map_sub_;
+  mutable std::mutex solver_margin_map_mutex_;
+  sensor_msgs::PointCloud2ConstPtr solver_margin_map_;
+
   bool monitor_duplicate_replan_=false;
   bool replan_ladder_enabled_=false, liveness_watchdog_enabled_=false;
   ReplanLadder replan_ladder_;

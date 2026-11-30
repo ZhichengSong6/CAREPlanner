@@ -1,5 +1,6 @@
 #include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/request_invariant_state.hpp"
+#include "egocentric_arm_planner/solver_margin_bounds.hpp"
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
 #include <care_confidence_map/envelope_speed_cap.hpp>
@@ -426,6 +427,25 @@ bool LocalSparseSCPPlanner::initialize(
     }
   }
 
+  const char* solver_margin = std::getenv("CARE_SOLVER_MARGIN_CONSISTENT");
+  solver_margin_consistent_=solver_margin && std::string(solver_margin)=="true";
+  if (solver_margin_consistent_) {
+    try {
+      const char* solids=std::getenv("CARE_UNIFIED_COLLISION_URDF");
+      std::string geometry;
+      if (!primitive_observation_guard_enabled_ || !plan_speed_caps_.enabled() || plan_speed_caps_.phased() ||
+          !solids || !pnh_.getParam("local_planner/primitive_observation_guard/primitive_urdf", geometry) ||
+          care_confidence_map::trackingUrdfDigest(solids)!=care_confidence_map::trackingUrdfDigest(geometry))
+        throw std::runtime_error("C4 needs matching physical solids, original G2 table and primitive FK guard");
+      solver_occupied_floors_=care_confidence_map::loadTrackingMargins(solids);
+      solver_margin_map_sub_=nh_.subscribe<sensor_msgs::PointCloud2>(
+          care_confidence_map::tracking_grid_topic,1,[this](const sensor_msgs::PointCloud2ConstPtr& msg) {
+            if (!msg || !care_confidence_map::TrackingEvidenceGrid::valid(*msg) || msg->header.frame_id!="base_link")return;
+            std::lock_guard<std::mutex> lock(solver_margin_map_mutex_);
+            if (!solver_margin_map_ || msg->header.stamp>=solver_margin_map_->header.stamp)solver_margin_map_=msg;
+          });
+    } catch(const std::exception& e) {ROS_ERROR_STREAM("Invalid C4 solver margin settings: "<<e.what());return false;}
+  }
   pnh_.param("local_planner/repair_executable_view/enabled", repair_executable_view_enabled_, false);
   pnh_.param("local_planner/repair_prefix_binding/enabled", repair_prefix_binding_enabled_, false);
   if (repair_prefix_binding_enabled_ && !repair_executable_view_enabled_) {
@@ -8351,7 +8371,47 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       out.status="normal_executable_limit_model_error";return out;
     }
   }
-  const int n=n_q+n_u+n_s+shell_penalty_rows.size();
+  Eigen::MatrixXd material_levers, material_speed_caps;
+  const bool constrain_margin=solver_margin_consistent_ && !probe_mode;
+  if(constrain_margin) {
+    sensor_msgs::PointCloud2ConstPtr map;
+    {
+      std::lock_guard<std::mutex> lock(solver_margin_map_mutex_);
+      map=solver_margin_map_;
+    }
+    const auto now=ros::Time::now();
+    if(!map || map->header.stamp.isZero() || map->header.stamp>now ||
+        (now-map->header.stamp).toSec()>care_confidence_map::tracking_grid_max_age_s) {
+      out.status="solver_margin_map_not_fresh";return out;
+    }
+    Eigen::MatrixXd distances;
+    std::string error;
+    if(!geometry_guard.physicalSpeedClearances(q_bar,*map,solver_occupied_floors_,distances,error)) {
+      ROS_WARN_STREAM("[SOLVER_MARGIN] map_ns="<<map->header.stamp.toNSec()<<" error="<<error);
+      out.status="solver_margin_geometry_error";return out;
+    }
+    material_levers.resize(dof_,dof_);material_speed_caps.resize(dof_,num_intervals_);
+    const auto& links=solverMarginLinks();
+    for(int l=0;l<dof_;++l) {
+      const auto& lever=plan_speed_caps_.levers(links[l]);
+      for(int j=0;j<dof_;++j)material_levers(l,j)=lever[j];
+      for(int k=0;k<num_intervals_;++k) {
+        // u_k is the end velocity of interval k in NORMAL and a segment
+        // velocity in REPAIR. Check both neighboring intervals that use it.
+        const int stop=std::min(num_intervals_, k+(nodal_motion?2:1));
+        const double nearest=distances.row(l).segment(k,stop-k+1).minCoeff();
+        const double physical=plan_speed_caps_.solverSpeedLimit(links[l],nearest,.5*dt_);
+        material_speed_caps(l,k)=std::max(0.,physical-2.*piqp_eps_abs_*material_levers.row(l).sum());
+      }
+    }
+    Eigen::Index limiting_link=0,knot=0;
+    const double limit=material_speed_caps.minCoeff(&limiting_link,&knot);
+    ROS_INFO_STREAM("[SOLVER_MARGIN] map_ns="<<map->header.stamp.toNSec()<<" query_ns="<<batch.header.stamp.toNSec()
+       <<" mode="<<(repair_mode?"REPAIR":"NORMAL")<<" rows="<<21*num_intervals_<<" link="<<links[limiting_link]
+       <<" knot="<<knot<<" cap_mps="<<limit<<" envelope_sha="<<plan_speed_caps_.sha());
+  }
+  const int magnitude_offset=n_q+n_u+n_s+shell_penalty_rows.size();
+  const int n=magnitude_offset+(constrain_margin?n_u:0);
   std::set<int> executable_velocity_knots;
   for (const auto& sample : executable_samples) for (const auto& term : sample.u_weights)
     if (term.second.cwiseAbs().maxCoeff() > 1e-12) executable_velocity_knots.insert(term.first);
@@ -8359,7 +8419,8 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     if (term.second.cwiseAbs().maxCoeff() > 1e-12) executable_velocity_knots.insert(term.first);
   // NORMAL joint-limit envelopes need no brake-derivative velocity trust box.
   const int normal_limit_row_offset=n_acc+n_cdf_rows+out.primitive_observation_rows+shell_penalty_rows.size();
-  const int n_ineq = normal_limit_row_offset+normal_limit_samples.size()*dof_;
+  const int material_row_offset=normal_limit_row_offset+normal_limit_samples.size()*dof_;
+  const int n_ineq=material_row_offset+(constrain_margin?21*num_intervals_:0);
 
   using Triplet = Eigen::Triplet<double>;
   std::vector<Triplet> p_triplets;
@@ -9191,6 +9252,8 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       if(limit.upper)h_u[row]=normal_upper[j]-padding.upper-offset;
     }
   }
+  if(constrain_margin)appendSolverMarginBounds(material_levers,material_speed_caps,n_q,magnitude_offset,
+      material_row_offset,g_triplets,h_u,x_l);
   Eigen::SparseMatrix<double> P(n, n);
   Eigen::SparseMatrix<double> A(n_eq, n);
   Eigen::SparseMatrix<double> G(n_ineq, n);

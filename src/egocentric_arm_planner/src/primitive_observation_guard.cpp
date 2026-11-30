@@ -1,4 +1,7 @@
+#include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/primitive_observation_guard.hpp"
+#include "egocentric_arm_planner/solver_margin_bounds.hpp"
+#include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/vbc_primitive_model.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <pinocchio/algorithm/frames.hpp>
@@ -341,6 +344,61 @@ bool PrimitiveObservationGuard::framePose(const Eigen::VectorXd& q,
     const auto relative=scratch.oMf[p.base_id].inverse()*scratch.oMf[p.model.getFrameId(frame)];
     pose->matrix()=relative.toHomogeneousMatrix();return pose->matrix().allFinite();
   } catch(...) {return false;}
+}
+
+// Same cell-center signed distance as care_reference_distances and the final
+// physical audit. Outside-grid indices remain UNKNOWN. Fixed bodies are the
+// only ignored solids. This proposal query never modifies the source map.
+bool PrimitiveObservationGuard::physicalSpeedClearances(const Eigen::MatrixXd& q,
+    const sensor_msgs::PointCloud2& cloud,const std::map<std::string,double>& occupied_floors,
+    Eigen::MatrixXd& distance,std::string& error) const {
+  const auto& names=solverMarginLinks();
+  try {
+    if (!impl_->ready || q.rows()!=7 || !q.allFinite() || !care_confidence_map::TrackingEvidenceGrid::valid(cloud) ||
+        cloud.header.frame_id!="base_link" || cloud.header.stamp.isZero()) throw std::runtime_error("invalid_speed_geometry_source");
+    std::array<double,4> metadata;
+    std::memcpy(metadata.data(),cloud.data.data(),sizeof(metadata));
+    const Eigen::Vector3d origin(metadata[0],metadata[1],metadata[2]);
+    const double res=metadata[3];
+    if(!origin.allFinite() || !std::isfinite(res) || res<=0.) throw std::runtime_error("invalid_speed_grid_origin_or_resolution");
+    // Separate FK scratch so the worker and optional preview snapshots can read
+    // their own frozen geometry without changing the collision/Jacobian state.
+    const auto& p=*impl_;
+    pinocchio::Data data(p.model);
+    const auto& original=p.voxel_primitives.primitives();
+    distance=Eigen::MatrixXd::Constant(7,q.cols(),std::numeric_limits<double>::infinity());
+    for (int k=0;k<q.cols();++k) {
+      Eigen::VectorXd full=pinocchio::neutral(p.model);
+      for(int j=0;j<7;++j)full[p.q_indices[j]]=q(j,k);
+      pinocchio::forwardKinematics(p.model,data,full);
+      pinocchio::updateFramePlacements(p.model,data);
+      const auto base_inverse=data.oMf[p.base_id].inverse();
+      for(size_t i=0;i<original.size();++i) {
+        const auto& local=original[i];
+        const auto link=std::find(names.begin(),names.end(),local.link_name);
+        if(link==names.end())continue;
+        double& best=distance(std::distance(names.begin(),link),k);
+        const double extra=std::max(0.,occupied_floors.at(*link)-.005);
+        auto body=local;const auto pose=base_inverse*data.oMf[p.voxel_frame_ids[i]];
+        body.center=pose.translation()+pose.rotation()*local.center;
+        body.rotation=pose.rotation()*local.rotation;
+        for(double radius=res;;radius*=2.) {
+          const auto ext=body.aabbHalfExtent(std::max(0.,std::min(radius,best)+extra)+1e-12);
+          const Eigen::Vector3i lo=((body.center-ext-origin)/res).array().ceil().cast<int>();
+          const Eigen::Vector3i hi=((body.center+ext-origin)/res).array().floor().cast<int>();
+          for(int x=lo.x();x<=hi.x();++x)for(int y=lo.y();y<=hi.y();++y)for(int z=lo.z();z<=hi.z();++z) {
+            auto state=care_confidence_map::TrackingEvidenceGrid::state(cloud,x,y,z);
+            if (state==1) continue;
+            const Eigen::Vector3d pt=origin+res*Eigen::Vector3d(x,y,z);
+            best=std::min(best,body.signedDistance(pt)-(state==2?extra:0.));
+          }
+          if(best<=radius)break;
+        }
+      }
+    }
+    if(!distance.allFinite())throw std::runtime_error("missing_moving_link_speed_geometry");
+    return true;
+  } catch(const std::exception& e) {error=e.what();return false;}
 }
 
 bool PrimitiveObservationGuard::knownGroundEnabled() const {return impl_->ground_enabled;}

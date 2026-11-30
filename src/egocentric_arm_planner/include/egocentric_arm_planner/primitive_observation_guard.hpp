@@ -6,6 +6,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <map>
+
+namespace sensor_msgs { template<class Allocator> struct PointCloud2_; }
 
 namespace egocentric_arm_planner {
 
@@ -73,6 +76,8 @@ class PrimitiveObservationGuard {
       Eigen::Isometry3d* pose) const;
   bool linearizeOccupiedVoxels(const Eigen::MatrixXd& q,const std::vector<Eigen::Vector3d>& centers,
       double resolution,double physical,double tracking,std::vector<Row>* rows,std::string* error,double budget_s=.03) const;
+  bool physicalSpeedClearances(const Eigen::MatrixXd& q,const sensor_msgs::PointCloud2_<std::allocator<void>>& cloud,
+      const std::map<std::string,double>& occupied_floors,Eigen::MatrixXd& distances,std::string& error) const;
   bool knownGroundEnabled() const;
   double knownGroundMargin() const;
   bool linearizeKnownGround(const Eigen::MatrixXd& q,std::vector<Row>* rows,

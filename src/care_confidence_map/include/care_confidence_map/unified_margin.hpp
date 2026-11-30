@@ -170,6 +170,27 @@ public:
     return speed;
   }
   double cap(const std::string& name) const {return links_.at(name).maximum;}
+  const std::array<double,7>& levers(const std::string& name) const { return links_.at(name).lever; }
+
+  // Invert the calibrated contiguous prefix of closed-upper-edge bins. Between
+  // knots the nearest endpoint can be half an interval away. Keep that travelled
+  // distance in addition to the original static/stop/tracking envelope.
+  double solverSpeedLimit(const std::string& name,double clearance,double half_interval) const {
+    if (phased() || !std::isfinite(clearance) || !std::isfinite(half_interval) || half_interval<0.)
+      throw std::invalid_argument("invalid one-dimensional solver speed query");
+    const auto& link=links_.at(name);
+    double safe=0.;
+    for (size_t i=0;i<upper_.size();++i) {
+      const auto& row=link.rows[i];
+      if (!row.supported || clearance<row.r) break;
+      const double end=std::min(upper_[i],link.maximum);
+      const double inside=half_interval>0. ? (clearance-row.r)/half_interval : end;
+      safe=std::max(safe,std::min(end,inside));
+      if (inside<end || end==link.maximum) break;
+    }
+    return safe;
+  }
+
   double maximumRatio(const Eigen::VectorXd& dq,std::string* owner=nullptr) const {
     double ratio=0.;
     for (const auto& item:links_) {
