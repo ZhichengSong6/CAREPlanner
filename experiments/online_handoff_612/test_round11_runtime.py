@@ -14,6 +14,21 @@ from round11_dual_clock import ClockPairs
 
 
 class StagingTests(unittest.TestCase):
+    def test_historical_box_schema_observes_the_actual_registered_sdf(self):
+        from round11_runtime import historical_box_scene
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "detour.world"
+            path.write_text("<sdf><world><model name='care_static_box'><static>true</static>"
+                            "<pose>.325 -.05 .375 0 0 0</pose><link><collision><geometry><box>"
+                            "<size>.12 .12 .12</size></box></geometry></collision></link></model></world></sdf>")
+            spec = dict(world=str(path), world_sha256=digest(path),
+                        box=dict(center_m=[.325,-.05,.375], size_m=[.12]*3))
+            view = historical_box_scene(spec)
+            self.assertEqual(view["obstacles"], [dict(spec["box"], name="care_static_box", kind="box", yaw_rad=0.)])
+            with self.assertRaises(ValueError):
+                historical_box_scene(dict(spec, box=dict(spec["box"], size_m=[.10]*3)))
+
     def test_c5_requires_formal_choice_and_actual_intervention_processes(self):
         from round11_live_identity import C5_PUBLISHERS
         from run_round8_regression import STUDY

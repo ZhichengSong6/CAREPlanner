@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+from xml.etree import ElementTree
 
 from round11_known_ground import patch_gate
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS, UNKNOWN, json_file
@@ -146,6 +147,25 @@ def source_mode(workspace, row):
     return mode
 
 
+def historical_box_scene(original):
+    world = Path(original["world"])
+    if digest(world) != original["world_sha256"]:
+        raise ValueError("Historical development obstacle differs from its registered SDF")
+    sdf = ElementTree.parse(world)
+    model, = sdf.findall(".//world/model")
+    collision, = model.findall("./link/collision")
+    box = original["box"]
+    pose = [float(x) for x in model.findtext("pose").split()]
+    size = [float(x) for x in collision.findtext("geometry/box/size").split()]
+    if (pose != box["center_m"] + [0., 0., 0.] or size != box["size_m"] or
+            model.findtext("static") != "true" or model.find("link/pose") is not None or
+            collision.find("pose") is not None):
+        raise ValueError("Historical passive-monitor box and actual physical collision geometry differ")
+    # The historical single-box schema and the current multi-shape recorder
+    # read these two representations of exactly the same registered body.
+    return dict(original, obstacles=[dict(box, name=model.attrib["name"], kind="box", yaw_rad=pose[5])])
+
+
 def install_registration(workspace, folder, window, row):
     runtime = folder / "baseline/fixed/runtime"
     configurations = runtime.parent / "scenes.json"
@@ -157,11 +177,7 @@ def install_registration(workspace, folder, window, row):
             workspace / "outputs/r1_full48_repaired_20261110/baseline/fixed/scenes.json"
         )
         original = json_file(study)[0]["configurations"]["detour_box"]
-        if digest(Path(original["world"])) != original["world_sha256"]:
-            raise ValueError(
-                "Development box differs from the independently qualified geometry"
-            )
-        scenes["configurations"]["detour_box"] = original
+        scenes["configurations"]["detour_box"] = historical_box_scene(original)
         save(configurations, scenes)
     setup = folder / "baseline/run_full48.py"
     if row["pipeline"] == "phase_e":
