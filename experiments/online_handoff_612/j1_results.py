@@ -1,0 +1,378 @@
+"""Publish J1's immutable run identities, clean host handoff and physical outcomes."""
+
+import argparse
+import csv
+from pathlib import Path
+from statistics import median
+
+from run_round8_regression import STUDY, digest, load, save
+
+
+def enrollments(root, directory):
+    formal = []
+    excluded = []
+    for arm, count in (("i3a", 12), ("i3b", 3), ("i3c", 3)):
+        cases = sorted((directory / arm / "attempts").glob("*.json"))
+        if len(cases) != count:
+            raise ValueError(f"{arm} has {len(cases)} of {count} enrolled cases")
+        for case in cases:
+            attempts = load(case)
+            accepted = [row for row in attempts if row["valid"]]
+            if len(accepted) != 1:
+                raise ValueError(f"{case} needs one complete recording")
+            for row in attempts:
+                tag = row["tag"]
+                clean = root / ".runtime_tmp" / tag / "supervisor.cleanup.json"
+                if not clean.exists() or load(clean)["remaining"]:
+                    raise ValueError("Cleanup incomplete for " + tag)
+                if not row["valid"]:
+                    excluded.append(
+                        dict(arm=arm, tag=tag, reason=row["reason"], armed=row["armed"])
+                    )
+                    continue
+                contact_file = directory / "contacts" / tag / "window.json"
+                contact = load(contact_file)
+                if not (
+                    contact["whole_window_source_verified"]
+                    and contact["missing_ticks"] == 0
+                ):
+                    raise ValueError("Incomplete world journal for " + tag)
+                formal.append(
+                    dict(
+                        arm=arm,
+                        tag=tag,
+                        attempt_file=str(case.relative_to(directory)),
+                        archive_sha256=row["archive_sha256"],
+                        cleanup_sha256=digest(clean),
+                        contact_sha256=digest(contact_file),
+                        contact_ticks=contact["expected_ticks"],
+                        moving_arm_contact_frames=contact[
+                            "moving_robot_contact_frames"
+                        ],
+                    )
+                )
+    return formal, excluded
+
+
+def release(root, directory):
+    windows, excluded = enrollments(root, directory)
+    receipt = dict(
+        completed_task_windows=12,
+        completed_directed_windows=6,
+        windows=windows,
+        excluded_attempts=excluded,
+        remaining_owned_simulator_processes=0,
+        physics_ticks=sum(row["contact_ticks"] for row in windows),
+        moving_arm_contact_frames=sum(
+            row["moving_arm_contact_frames"] for row in windows
+        ),
+        evidence="Independent run-owned process-group supervisors and full world-step journals",
+    )
+    save(directory / "physical_release.json", receipt)
+    return receipt
+
+
+def task_rows(directory, accepted):
+    out = directory / "i3a"
+    with (out / "windows.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    by_tag = {r["tag"]: r for r in rows}
+    if len(by_tag) != 12 or {r["tag"] for r in accepted if r["arm"] == "i3a"} != set(
+        by_tag
+    ):
+        raise ValueError("The 12-window task score is incomplete")
+    for receipt in accepted:
+        if receipt["arm"] == "i3a":
+            row = by_tag[receipt["tag"]]
+            if row["archive_sha256"] != receipt["archive_sha256"] or not row.get("Z5"):
+                raise ValueError(
+                    "Missing window identity or physical recovery score " + row["tag"]
+                )
+    grouped = []
+    for scene in ("clutter", "empty"):
+        for group in ("baseline", "g2"):
+            part = sorted(
+                [r for r in rows if (r["scene"], r["stage"]) == (scene, group)],
+                key=lambda r: int(r["repeat"]),
+            )
+
+            def numbers(key):
+                return [float(r[key]) for r in part if r[key] not in ("", "None")]
+
+            def distribution(key):
+                v = numbers(key)
+                return (
+                    dict(n=len(v), median=median(v), minimum=min(v), maximum=max(v))
+                    if v
+                    else {}
+                )
+
+            def counts(key):
+                return int(sum(numbers(key)))
+
+            grouped.append(
+                dict(
+                    scene=scene,
+                    group=group,
+                    count=len(part),
+                    goal_success=sum(
+                        r["M0_60s_qualified"] in ("1", "True") for r in part
+                    ),
+                    motion={
+                        k: distribution(k)
+                        for k in (
+                            "M1_on_time_fraction",
+                            "M2_near_static_s",
+                            "M2_hold_s",
+                            "M2_executing_slow_s",
+                            "M2_executing_tracking_lag_s",
+                            "M11_final_position_m",
+                            "M11_final_orientation_rad",
+                        )
+                    },
+                    signed_commits=counts("M9_commits"),
+                    R1_issued=[int(r["G3_r1_published"]) for r in part],
+                    Z3_confirmed=counts("Z3_confirmed"),
+                    L1_confirmed_s=sum(numbers("G3_L1_confirmed_s")),
+                    L1_possible_s=sum(numbers("G3_L1_possible_s")),
+                    L2_within_two_s=counts("G3_L2_failures_within_two_seconds"),
+                    L2_total=counts("G3_L2_final_failures"),
+                    L2_right_censored=counts("G3_L2_short_right_censored"),
+                    Z5_within_one_s=counts("Z5_in_1s"),
+                    Z5_total=counts("Z5_total"),
+                    Z5_motion=counts("Z5_motion_in_1s"),
+                    Z5_only_named=counts("Z5_name_only"),
+                    S2_min_d_m=min(numbers("S2_minimum_clearance_m")),
+                    S3_native_unsafe=counts("S3_raw_native_unsafe"),
+                    S3_floor_lower=counts("S3_execution_h_violations_lower"),
+                    S3_floor_upper=counts("S3_execution_h_violations_upper"),
+                    S3_raw_limit=counts("S3_raw_limit_violations"),
+                    S3_moving_contacts=counts("S3_world_moving_arm_contact_frames"),
+                    S5_false_stops_lower=counts("S5_known_false_stops"),
+                    S5_false_stops_upper=counts("S5_maximum_false_stops"),
+                    S6_by_window=[r["S6_status"] for r in part],
+                    S7_cause_known=counts("S7_known"),
+                    S7_total=counts("S7_all"),
+                    safety_by_window={
+                        r["tag"]: {
+                            k: r[k]
+                            for k in (
+                                "S2_status",
+                                "S3_status",
+                                "S5_status",
+                                "S6_status",
+                                "S7",
+                            )
+                        }
+                        for r in part
+                    },
+                )
+            )
+    return grouped
+
+
+def directed_rows(directory, accepted):
+    rows = []
+    for receipt in accepted:
+        arm, tag = receipt["arm"], receipt["tag"]
+        if arm == "i3a":
+            continue
+        out = directory / arm
+        run = load(out / (tag + "_result.json"))
+        life = load(out / (tag + "_handoffs.json"))
+        if (
+            run["archive_sha256"] != receipt["archive_sha256"]
+            or run["archive_sha256"] != life["archive_sha256"]
+        ):
+            raise ValueError("Directed archive identity mismatch")
+        reg = load(out / "preregistration.json")["forecasts"][run["repeat"] - 1]
+        trials = {s["token"]: s for s in life["sessions"]}
+        sessions = []
+        for s in run["sessions"]:
+            h = trials[s["token"]]
+            proofs = [x["evidence"] for x in s["first_transition_proofs"]]
+            original_matched = bool(
+                h["registered_curve_and_knots_match"]
+                and s["source_identity"]
+                and s["all_owned_geometry_and_audits_pass"]
+                and run["safety_pass"]
+                and s["forecast_qualified"]
+                and proofs
+                and h["original_prediction_error_s"] is not None
+                and abs(h["original_prediction_error_s"]) <= 0.5
+            )
+            sessions.append(
+                dict(
+                    **h,
+                    first_known=s["checked_first_known_snapshot"],
+                    first_write_proofs=proofs,
+                    blind=s["blind_window_forecast"],
+                    frozen_source_and_live_predictions_match=original_matched,
+                    score=s["forecast_evaluation"],
+                    original_absolute=s["absolute_preregistered_comparison"],
+                    source_identity=s["source_identity"],
+                    protocol_observation_score=s["forecast_qualified"],
+                    issued_all_gates=s["all_owned_geometry_and_audits_pass"],
+                )
+            )
+        events = [
+            dict(
+                (k, e.get(k))
+                for k in ("event", "status", "reason", "token", "path_id", "ros_ns")
+                if k in e
+            )
+            for e in run["certifier_events"]
+        ]
+        rows.append(
+            dict(
+                arm=arm,
+                tag=tag,
+                cell=run["target_flat"],
+                repeat=run["repeat"],
+                archive_sha256=run["archive_sha256"],
+                sealed_scorer_sha256=run["blinded_prediction_sha256"],
+                frozen_curve_sha256=run["expected_profile_sha256"],
+                original_prediction_s=reg["first_predicted_fused_s"],
+                mandatory_handoffs=life["required_handoffs"],
+                P3=life["P3"],
+                validated_observation=run["O5"] if arm == "i3b" else run["O4"],
+                complete_mission=run["mission_success"],
+                confirmed_original_prediction=any(
+                    s["frozen_source_and_live_predictions_match"] for s in sessions
+                ),
+                accepted_unique_sessions=len(sessions),
+                d_min_m=run["whole_window_min_d_m"],
+                raw_unsafe_reports=run["safety_audit_unsafe"],
+                physical_joint_limit_frames=run["joint_limit_frames"],
+                safe=run["safety_pass"],
+                sessions=sessions,
+                native_outcomes=events,
+                rays_file=str((out / run["ray_evidence"]).relative_to(directory)),
+                handoffs_file=str(
+                    (out / (tag + "_handoffs.csv")).relative_to(directory)
+                ),
+            )
+        )
+    return rows
+
+
+def number(value, digits=2):
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def independent_floor(directory, windows):
+    out = directory / "i3a"
+    receipt_rows = []
+    for row in windows:
+        if row["arm"] != "i3a":
+            continue
+        tag = row["tag"]
+        source = out / "online/execution_floor" / (tag + ".json")
+        native = load(source)
+        if native["archive_sha256"] != row["archive_sha256"]:
+            raise ValueError("Native audit tied to another window " + tag)
+        review = out / "continuous_execution_floor" / (tag + ".json")
+        independent = None
+        if review.exists():
+            evidence = load(review)
+            if (
+                evidence["source_sha256"] != digest(source)
+                or evidence["physical_sha256"] != native["physical_sha256"]
+                or evidence["reported"] != len(native["unsafe_reports"])
+                or evidence["hard_floor_m"] != native["hard_floor_m"]
+            ):
+                raise ValueError("Unmatched physical and native evidence " + tag)
+            confirmed = [x for x in evidence["owners"] if x.get("proved")]
+            lower = [b["lower_bound_m"] for x in confirmed for b in x["links"].values()]
+            independent = dict(
+                confirmed_above_h=evidence["resolved_receipts"],
+                other_receipts=evidence["reported"] - evidence["resolved_receipts"],
+                closest_proved_lower_bound_m=min(lower, default=None),
+                proof_sha256=digest(review),
+            )
+        receipt_rows.append(
+            dict(
+                tag=tag,
+                native_alarms=len(native["unsafe_reports"]),
+                native_status=native["status"],
+                native_floor_violation_bounds=[
+                    native["floor_violation_lower"],
+                    native["floor_violation_upper"],
+                ],
+                continuous_geometry=independent,
+            )
+        )
+    return receipt_rows
+
+
+def summarize(root, directory):
+    physical = release(root, directory)
+    tasks = task_rows(directory, physical["windows"])
+    directed = directed_rows(directory, physical["windows"])
+    floor = independent_floor(directory, physical["windows"])
+    v = load(directory / "v1_gate.json")
+    data = dict(
+        qualified_independent_brakes=v["verified_independent"],
+        model_sha256=v["sha256"],
+        excluded_attempts=physical["excluded_attempts"],
+        task=tasks,
+        native_and_independent_floor=floor,
+        directed=directed,
+        P3_windows=sum(r["P3"] is True for r in directed),
+        P3_required=3,
+        observed_16937=sum(
+            r["confirmed_original_prediction"] for r in directed if r["arm"] == "i3c"
+        ),
+        required_16937=3,
+        physics_ticks_all_windows=physical["physics_ticks"],
+    )
+    save(directory / "summary.json", data)
+    text = [
+        "# J1 独立制动验证与在线任务",
+        "",
+        f"制动留出试验 {v['verified_independent']}/210 通过。案例 014 的十二个任务窗和六个定向窗均取得逐物理步全场接触记录，共 {physical['physics_ticks']:,} 帧，运动机械臂接触 {physical['moving_arm_contact_frames']} 帧。[制动结果](braking_results.md) · [收据与排除的启动](physical_release.json)",
+        "",
+        "| 配置 | 场景 | 60 秒到达 | M1 中位数 | 近静止中位 s | 保持中位 s | 最终位置误差中位 cm | 已签发 | R1 实发 | L2 | Z5 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|",
+    ]
+    for t in tasks:
+        m = t["motion"]
+        m1 = m["M1_on_time_fraction"].get("median")
+        group = "F1+F2" if t["group"] == "baseline" else "F1+G2+H1+限速"
+        scene = "障碍" if t["scene"] == "clutter" else "空场"
+        text.append(
+            f"| {group} | {scene} | {t['goal_success']}/3 | {number(100 * m1, 1) + '%' if m1 is not None else '无机会'} | {number(m['M2_near_static_s']['median'])} | {number(m['M2_hold_s']['median'])} | {number(100 * m['M11_final_position_m']['median'], 1)} | {t['signed_commits']} | {' / '.join(map(str, t['R1_issued']))} | {t['L2_within_two_s']}/{t['L2_total']} | {t['Z5_within_one_s']}/{t['Z5_total']} |"
+        )
+    text += [
+        "",
+        "M1 的中位数使用有合格相邻交接的窗口。L2 按真实起算或有归属的具名结束，Z5 按实发非零指令或具名反馈。逐窗表另列 Z5 中仅具名的次数、审核不确定的上下界、三类近静止和 R1 配对来源。[逐窗得分](i3a/windows.csv) · [中位数和范围](i3a/median_range.csv) · [配对保持变化](i3a/paired_hold_delta_s.csv) · [安全与回执汇总](summary.json)",
+        "",
+        f"十二窗原生执行审核共上报 {sum(r['native_alarms'] for r in floor)} 次报警，原生判定逐次保留。对已完成连续几何复算的报警，另有 {sum(r['continuous_geometry']['confirmed_above_h'] for r in floor if r['continuous_geometry'])} 次证实整段运动保持 5 mm 净空。[原生审核](i3a/online/execution_floor/) · [全部运动连杆连续几何复核](i3a/continuous_execution_floor/)",
+        "",
+        "| 目标格 | 重复 | 安全签发段 | 经实发验证的刹车前交接 | 起动 ms | 全程 s | 预登记写入 s | 实测写入 s | 最小净距 mm | 定向结果 |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for r in directed:
+        sessions = r["sessions"] or [{}]
+        for s in sessions:
+            score = r["P3"] if r["arm"] == "i3b" else r["confirmed_original_prediction"]
+            text.append(
+                f"| {r['cell']} | {r['repeat']} | {s.get('signed_and_audited', 0)} | {s.get('tracker_strict_prebrake', 0)}/{r['mandatory_handoffs']} | {number(s.get('first_signed_to_motion_ms'), 1)} | {number(s.get('first_motion_to_final_rest_s'), 3)} | {number(r['original_prediction_s'], 3)} | {number(s.get('actual_writer_fused_s'), 3)} | {number(1000 * r['d_min_m'], 3)} | {'通过' if score else '未通过'} |"
+            )
+    text += [
+        "",
+        "定向表按真实会话列示，未启动或缺失的时刻以横线标记。20623 的 P3 要求同一认证路径的全部 49 次交接、13.3397 秒内到终点、原始回波证据以及原审核全部成立。16937 使用冻结协议中真实控制器起动后的写入预测。逐包表保留目标格的首次 UNKNOWN 转换、源传感器、融合时戳和全图身份。[20623 逐包与每段收据](i3b/) · [16937 逐包与每段收据](i3c/)",
+    ]
+    (directory / "results.md").write_text("\n".join(text) + "\n")
+    return data
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=("release", "summarize"))
+    p.add_argument("--workspace", type=Path, required=True)
+    args = p.parse_args()
+    root = args.workspace.resolve()
+    (release if args.action == "release" else summarize)(
+        root, root / STUDY / "612_round10/j1"
+    )
