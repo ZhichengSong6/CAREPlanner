@@ -55,10 +55,7 @@ def audit_window(root, evidence):
     ]
     maps = {}
     required = {(e["map_ns"], e["map_sha256"]) for e in events if e.get("map_sha256")}
-    with (
-        ZipFile(archive) as z,
-        open_bag(z.read("run/geometry_observations.bag")) as bag,
-    ):
+    with ZipFile(archive) as z, open_bag(z.read("run/geometry_observations.bag")) as bag:
         stamps = {t for t, _ in required}
         for _, msg, _ in bag.read_messages(topics=[GRID]):
             stamp = msg.header.stamp.to_nsec()
@@ -79,14 +76,14 @@ def audit_window(root, evidence):
             token=event["token"],
             result=event["reason"],
             elapsed_ms=event["elapsed_wall_s"] * 1000,
-            map_stamp_ns=event["map_ns"],
+            map_stamp_ns=event.get("map_ns"),
             map_sha256=event.get("map_sha256"),
             handoff_file_sha256=sha(evidence),
             worker_log_sha256=sha(log),
             archive_sha256=document["archive_sha256"],
         )
         records.append(record)
-        state = maps.get((event["map_ns"], event.get("map_sha256")))
+        state = maps.get((event.get("map_ns"), event.get("map_sha256")))
         if state is None:
             record["coverage"] = "missing_native_snapshot_identity"
             continue
