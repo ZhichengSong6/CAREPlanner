@@ -3,6 +3,7 @@
 #include <care_confidence_map/trajectory_motion.hpp>
 #include <care_confidence_map/envelope_speed_cap.hpp>
 #include <care_confidence_map/tracking_safety.hpp>
+#include <care_velocity_controller/sim_brake_transport.hpp>
 #include <set>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
 
@@ -112,6 +113,13 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   pnh_.param<std::string>("execution/limiter_output_command",limiter_topic,
       "/care_arm/arm_group_velocity_controller/command");
   limiter_output_sub_=nh_.subscribe(limiter_topic,1,&TrajectoryExecutionManager::limiterOutputCallback,this);
+
+  const char* hard_request=std::getenv("CARE_HARD_BRAKE");
+  bool sim_time=false; nh_.getParam("/use_sim_time",sim_time);
+  sim_hard_brake_=hard_request && std::string(hard_request)=="true" && sim_time;
+  if(sim_hard_brake_) hard_brake_sub_=nh_.subscribe(
+      "/care_arm/arm_group_velocity_controller/hard_brake_reference",1,
+      &TrajectoryExecutionManager::hardBrakeReferenceCallback,this);
 
   trajectory_sub_ = nh_.subscribe(
       input_trajectory_topic_, 1,
@@ -835,6 +843,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
   uint64_t execution_stamp_ns = 0;
   bool have_reference = false;
   bool stopping = false;
+  bool have_hard_brake_reference=false;
+  care_sim_brake::Sample hard_brake_sample, measured_phase_sample;
   double measured_age_s = std::numeric_limits<double>::infinity();
   double phase_s = 0.0;
   double remaining_s = 0.0;
@@ -898,6 +908,12 @@ void TrajectoryExecutionManager::executionTimerCallback(
           !latest_limiter_output_received_.isZero() && output_age>=0. && output_age<=.05 &&
           latest_limiter_output_received_.toSec()>=stop_state_.started);
       stopping=true;execution_stamp_ns=stop_state_.token;trajectory_seq=stop_state_.seq;
+      if(sim_hard_brake_ && hard_brake_owner_==execution_stamp_ns && hard_brake_reference_.count &&
+         now.toNSec()>=hard_brake_start_ns_ && latest_joint_state_.header.stamp.toNSec()>=hard_brake_start_ns_) {
+        hard_brake_sample=hard_brake_reference_.at(now.toNSec()-hard_brake_start_ns_);
+        measured_phase_sample=hard_brake_reference_.at(latest_joint_state_.header.stamp.toNSec()-hard_brake_start_ns_);
+        have_hard_brake_reference=true;
+      }
       phase_s=stop_state_.phase;remaining_s=stop_state_.remaining;
       source=stop_state_.settled?"stopped_safety_hold":"stopping_hold";
     }
@@ -971,7 +987,19 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   if(stopping) {
     const auto zero=makeZeroVelocityCommand();
-    publishVelocityCommand(zero);publishReferenceState(q_measured,zero,"brake",execution_stamp_ns);
+    publishVelocityCommand(zero,execution_stamp_ns,true);
+    if(have_hard_brake_reference) {
+      const Eigen::Map<const Eigen::VectorXd> q(hard_brake_sample.q.data(),7), v(hard_brake_sample.v.data(),7);
+      const Eigen::Map<const Eigen::VectorXd> at_measurement(measured_phase_sample.q.data(),7);
+      if(primitive_tracking_guard_ && measured_age_s>=0. && measured_age_s<=.05) {
+        const auto bounds=tracking_geometry_.displacementBounds(joint_names_,q_measured-at_measurement);
+        last_tracking_bound_m_=*std::max_element(bounds.begin(),bounds.end());
+        if(last_tracking_bound_m_>certified_tracking_margin_m_)
+          ROS_ERROR_STREAM_THROTTLE(.1,"[HARD_BRAKE_TRACKING] owner="<<execution_stamp_ns
+              <<" displacement_bound_m="<<last_tracking_bound_m_<<" action=remain_stopping");
+      }
+      publishReferenceState(q,v,"brake",execution_stamp_ns);
+    } else publishReferenceState(q_measured,zero,"brake",execution_stamp_ns);
     publishSummary(false,false,trajectory_seq,execution_stamp_ns,phase_s,remaining_s,0.,
         -1,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN(),source,now);
     return;
@@ -1126,7 +1154,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
         replan_request_pending_execution_stamp_ns_ = execution_stamp_ns;
       }
       const auto zero = makeZeroVelocityCommand();
-      publishVelocityCommand(zero);
+      publishVelocityCommand(zero,execution_stamp_ns,true);
       publishReferenceState(q_measured, zero,"brake",execution_stamp_ns);
       maybePublishReplanRequest(std::numeric_limits<double>::infinity());
       publishSummary(
@@ -1176,7 +1204,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       if(execution_stamp_ns && unified_.phased() && (active || complete)) phased_reference_issued_=true;
     }
   }
-  publishVelocityCommand(dq_cmd);
+  publishVelocityCommand(dq_cmd,execution_stamp_ns);
   publishReferenceState(q_ref,dq_ref,source.c_str(),execution_stamp_ns,phase_s);
   publishSummary(
       active, complete, trajectory_seq, execution_stamp_ns,
@@ -1466,10 +1494,30 @@ Eigen::VectorXd TrajectoryExecutionManager::clampVelocityCommand(
   return out;
 }
 
+void TrajectoryExecutionManager::hardBrakeReferenceCallback(
+    const ros::MessageEvent<trajectory_msgs::JointTrajectory const>& event) {
+  const auto m=event.getMessage();
+  if(!m || event.getPublisherName()!="/gazebo") return;
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  std::uint64_t owner=0,applied=0;
+  if(!care_sim_brake::receiptIdentity(m->header.frame_id,owner,applied) ||
+      owner!=stop_state_.token || owner==hard_brake_owner_ ||
+      applied*1e-9+1e-9<stop_state_.started || applied>ros::Time::now().toNSec()) return;
+  if(!care_sim_brake::readReference(*m,joint_names_,hard_brake_reference_)) return;
+  hard_brake_owner_=owner;hard_brake_start_ns_=m->header.stamp.toNSec();
+  ROS_INFO_STREAM("[HARD_BRAKE_REFERENCE] owner="<<owner<<" left_reference_ns="<<hard_brake_start_ns_<<" physical_applied_ns="<<applied
+      <<" duration_ns="<<hard_brake_reference_.knots[hard_brake_reference_.count-1].offset_ns);
+}
+
 void TrajectoryExecutionManager::publishVelocityCommand(
-    const Eigen::VectorXd& dq_cmd) {
+    const Eigen::VectorXd& dq_cmd,std::uint64_t owner,bool stopping) {
   std_msgs::Float64MultiArray msg;
   msg.data.resize(static_cast<std::size_t>(dq_cmd.size()));
+  if(sim_hard_brake_ && owner) {
+    msg.layout.dim.resize(1);auto& dim=msg.layout.dim[0];
+    dim.label=std::string(stopping?care_sim_brake::stop_tag:care_sim_brake::motion_tag)+std::to_string(owner);
+    dim.size=dim.stride=msg.data.size();
+  }
   const double scale=envelope_speed_cap_ ? std::max(1.,unified_.maximumRatio(dq_cmd)) : 1.;
   for (int i = 0; i < dq_cmd.size(); ++i) {
     msg.data[static_cast<std::size_t>(i)] = dq_cmd[i]/scale;

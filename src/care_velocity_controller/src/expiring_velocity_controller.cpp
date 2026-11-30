@@ -1,5 +1,8 @@
 #include <care_velocity_controller/expiring_velocity_core.hpp>
 #include <care_velocity_controller/CommandStatus.h>
+#include <care_velocity_controller/sim_brake_transport.hpp>
+#include <unistd.h>
+#include <cstdlib>
 #include <controller_interface/controller.h>
 #include <hardware_interface/joint_command_interface.h>
 #include <pluginlib/class_list_macros.hpp>
@@ -30,6 +33,32 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
       nh.param("max_braking_step", core_.max_step, .02);
       nh.param("stopped_velocity_tolerance", core_.stopped_tolerance, .001);
       core_.validate();
+      const char* requested=std::getenv("CARE_HARD_BRAKE");
+      if(requested && std::string(requested)=="true") {
+        char executable[4096]; const ssize_t n=::readlink("/proc/self/exe",executable,sizeof(executable));
+        bool sim_time=false; nh.getParam("/use_sim_time",sim_time);
+        if(n<=0 || n>=static_cast<ssize_t>(sizeof(executable)) ||
+           !care_sim_brake::simulatorOnly(true,sim_time,std::string(executable,n))) {
+          ROS_ERROR("CARE_HARD_BRAKE requires the Gazebo server and simulation clock"); return false;
+        }
+        const char* fraction=std::getenv("CARE_HARD_BRAKE_FRACTION");
+        const std::string value=fraction?fraction:"0.5";
+        if(value!="0.5" && value!="0.8") return false;
+        const std::string cfg="/joint_velocity_rate_limiter/mpc/";
+        double margin=0.;
+        if(!nh.getParam(cfg+"joint_position_margin",margin) || !(std::isfinite(margin)&&margin>=0.)) return false;
+        auto& b=core_.simulated_brake; b.fraction=value=="0.5"?.5:.8;
+        b.acceleration=core_.acceleration_limits; b.speed=core_.velocity_limits;
+        for(std::size_t j=0;j<names_.size();++j) {
+          const auto key=cfg+"joint_position_limits/"+names_[j];
+          if(!nh.getParam(key+"/lower",b.lower[j]) || !nh.getParam(key+"/upper",b.upper[j])) return false;
+          b.lower[j]+=margin; b.upper[j]-=margin;
+          if(!(std::isfinite(b.lower[j])&&std::isfinite(b.upper[j])&&b.lower[j]<b.upper[j])) return false;
+        }
+        brake_reference_.reset(new realtime_tools::RealtimePublisher<trajectory_msgs::JointTrajectory>(
+            nh,"hard_brake_reference",1));
+        b.enabled=true;
+      }
     } catch (const std::exception& exc) { ROS_ERROR("Controller configuration: %s",exc.what()); return false; }
     commands_.writeFromNonRT(ExpiringVelocityCore::Command());
     sub_=nh.subscribe("command_stamped",1,&ExpiringJointVelocityController::command,this,ros::TransportHints().tcpNoDelay());
@@ -45,7 +74,7 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
     for (auto& joint : joints_) joint.setCommand(0.);
   }
   void update(const ros::Time& time,const ros::Duration& period) override {
-    ExpiringVelocityCore::Joints measured;
+    ExpiringVelocityCore::Joints measured,position;
     // The previous output was held between the previous update and this pose.
     // Accumulate at control rate, independently of dropped status publications.
     const double elapsed=(time-integral_time_).toSec();
@@ -56,11 +85,18 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
       for (size_t j=0;j<7;++j) integral_[j]+=core_.output[j]*elapsed;
     }
     integral_time_=time;
-    for (size_t j=0;j<7;++j) measured[j]=joints_[j].getVelocity();
-    core_.update(time.toSec(),period.toSec(),*commands_.readFromRT(),rearm_requested_.exchange(false),measured);
+    for (size_t j=0;j<7;++j) {
+      measured[j]=joints_[j].getVelocity(); position[j]=joints_[j].getPosition();
+    }
+    core_.update(time.toSec(),period.toSec(),*commands_.readFromRT(),rearm_requested_.exchange(false),measured,&position);
     for (size_t j=0;j<7;++j) joints_[j].setCommand(core_.output[j]);
     if (time < last_publish_ || (time-last_publish_).toSec() >= .01) {
       last_publish_=time;
+      const auto& brake=core_.simulated_brake;
+      if(brake.enabled && brake.owner && brake_reference_->trylock()) {
+        care_sim_brake::writeReference(brake.reference,brake.owner,brake.start_ns,brake.applied_ns,names_,brake_reference_->msg_);
+        brake_reference_->unlockAndPublish();
+      }
       if (applied_->trylock()) {
         std::copy(core_.output.begin(),core_.output.end(),applied_->msg_.data.begin());
         applied_->unlockAndPublish();
@@ -91,6 +127,11 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
     c.ingress=++ingress_; c.stamp=msg->header.stamp.toSec(); c.sequence=msg->header.seq;
     c.valid=msg->name==names_ && msg->velocity.size()==7 && !msg->header.stamp.isZero();
     if (c.valid) std::copy(msg->velocity.begin(),msg->velocity.end(),c.velocity.begin());
+    if (c.valid && core_.simulated_brake.enabled) {
+      c.execution_owner=care_sim_brake::parseOwner(msg->header.frame_id,care_sim_brake::stop_tag);
+      c.monitored_stop=c.execution_owner!=0;
+      if(!c.monitored_stop) c.execution_owner=care_sim_brake::parseOwner(msg->header.frame_id,care_sim_brake::motion_tag);
+    }
     commands_.writeFromNonRT(c);
   }
   bool rearm(std_srvs::Trigger::Request&,std_srvs::Trigger::Response& response) {
@@ -99,6 +140,7 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
     response.message="Rearm queued; inspect state.rearm_successes/rearm_rejections. Requires latched stop, fresh post-stop zero and measured rest.";
     return true;
   }
+  std::unique_ptr<realtime_tools::RealtimePublisher<trajectory_msgs::JointTrajectory>> brake_reference_;
   ExpiringVelocityCore core_;
   std::vector<std::string> names_;
   std::vector<hardware_interface::JointHandle> joints_;

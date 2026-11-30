@@ -25,6 +25,9 @@ class JointVelocityRateLimiter:
     def __init__(self):
         self._lock = threading.Lock()
         self._stopping = False
+        self._sim_brake_tags = (os.environ.get("CARE_HARD_BRAKE") == "true"
+                                and rospy.get_param("/use_sim_time", False) is True)
+        self._sim_brake_tag = ""
 
         self.rate = float(rospy.get_param("~rate", 100.0))
         self.input_topic = str(rospy.get_param(
@@ -147,6 +150,13 @@ class JointVelocityRateLimiter:
             return
         with self._lock:
             self._input_count += 1
+            if self._sim_brake_tags:
+                # Only the scoped native command carries an owner. Keeping the
+                # numeric limiter unchanged makes legacy motor plugins inert.
+                from sim_brake_owner import tracker_tag
+                tag = tracker_tag(msg, self.dof)
+                if tag.startswith("care_sim_hard_stop_v1/") or not (self._vbc_hold or self._gcdf_hold):
+                    self._sim_brake_tag = tag
             if self._vbc_hold or self._gcdf_hold:
                 self._held_input_count += 1
                 return
@@ -246,6 +256,8 @@ class JointVelocityRateLimiter:
                 stamped = JointState()
                 stamped.header.stamp = now
                 stamped.header.seq = self._output_count + 1
+                if self._sim_brake_tags:
+                    stamped.header.frame_id = self._sim_brake_tag
                 stamped.name = self.joint_names
                 stamped.velocity = msg.data
                 self.stamped_pub.publish(stamped)

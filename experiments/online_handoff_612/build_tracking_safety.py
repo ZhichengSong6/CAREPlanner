@@ -39,7 +39,7 @@ def build(workspace, destination):
                          if " = " in line)
         flags = [word for key in ("CXX_DEFINES","CXX_INCLUDES","CXX_FLAGS")
                  for word in shlex.split(variables[key].replace(obsolete,str(runtime)))]
-        includes = ["-I" + str(checkout/"src"/p/"include") for p in ("egocentric_arm_planner","care_confidence_map")]
+        includes = ["-I" + str(checkout/"src"/p/"include") for p in ("egocentric_arm_planner","care_confidence_map","care_velocity_controller")]
         link = shlex.split((recipe/"link.txt").read_text().replace(obsolete,str(runtime)))
         objects = []
         for unit in units:

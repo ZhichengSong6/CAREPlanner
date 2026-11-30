@@ -253,6 +253,7 @@ catkin_install_python(PROGRAMS
   scripts/repair_prefix_contract.py
   scripts/probe_single_flight_gate_node.py
   scripts/joint_velocity_rate_limiter_node.py
+  scripts/sim_brake_owner.py
   scripts/execution_gcdf_measured_state_trajectory_node.py
   scripts/execution_gcdf_safety_monitor_node.py
   scripts/phase_b2_visibility_acquisition_adapter_node.py

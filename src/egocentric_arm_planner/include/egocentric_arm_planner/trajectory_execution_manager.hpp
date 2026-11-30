@@ -7,6 +7,7 @@
 #include <care_confidence_map/issued_reference_phase.hpp>
 #include <care_confidence_map/stop_interval_refinement.hpp>
 #include <map>
+#include <care_velocity_controller/sim_hard_brake.hpp>
 #include "egocentric_arm_planner/execution_stop_state.hpp"
 #include <ros/ros.h>
 #include <ros/callback_queue.h>
@@ -171,7 +172,12 @@ private:
 
   Eigen::VectorXd clampVelocityCommand(const Eigen::VectorXd& dq_cmd) const;
 
-  void publishVelocityCommand(const Eigen::VectorXd& dq_cmd);
+  void publishVelocityCommand(const Eigen::VectorXd& dq_cmd,std::uint64_t owner=0,bool stopping=false);
+  void hardBrakeReferenceCallback(const ros::MessageEvent<trajectory_msgs::JointTrajectory const>& event);
+  bool sim_hard_brake_=false;
+  ros::Subscriber hard_brake_sub_;
+  care_sim_brake::Reference hard_brake_reference_;
+  std::uint64_t hard_brake_owner_=0,hard_brake_start_ns_=0;
 
   void publishReferenceState(const Eigen::VectorXd& q_ref,
                              const Eigen::VectorXd& dq_ref,const char* source="unresolved",

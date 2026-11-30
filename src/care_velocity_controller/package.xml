@@ -14,6 +14,7 @@
   <depend>pluginlib</depend>
   <depend>realtime_tools</depend>
   <depend>sensor_msgs</depend>
+  <depend>trajectory_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <export><controller_interface plugin="${prefix}/controller_plugins.xml" /></export>
