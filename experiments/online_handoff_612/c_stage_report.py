@@ -461,7 +461,7 @@ def markdown(directory, report):
             gate["unresolved"],
         ),
         "",
-        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
+        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[重复阻签的连杆与体素、距离与所需裕量](speed_margin_blockers.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
     ]
     (out / "report.md").write_text("\n".join(lines) + "\n")
 

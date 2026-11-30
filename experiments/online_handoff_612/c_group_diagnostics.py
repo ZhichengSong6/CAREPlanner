@@ -12,6 +12,47 @@ def csv_table(path, columns, rows):
         w.writerows(rows)
 
 
+def margin_blockers(c4):
+    from c_stage_report import distribution
+
+    start = c4.get("armed_bounds_ros_ns", [None])[0]
+    grouped = defaultdict(list)
+    for event in c4.get("terminal_records", []):
+        if event["class"].startswith("dynamic_margin/"):
+            w = event["witness"]
+            grouped[(w["blocker"], w["blocker_cell"], w["unified_link"])].append(event)
+    count = sum(map(len, grouped.values()))
+    for key, events in sorted(
+        grouped.items(), key=lambda item: (-len(item[1]), item[0])
+    ):
+        times = [e["at_ros_ns"] for e in events]
+        plans = set(e["plan"] for e in events if e.get("plan") is not None)
+        row = dict(zip(("blocker", "cell_index", "link"), key))
+        row.update(
+            terminals=len(events),
+            confirmed_margin_terminals=count,
+            fraction_of_confirmed_margin=len(events) / count,
+            known_plan_ids=len(plans),
+            tracking=sum(
+                e["class"].endswith("/unified_tracking_clearance") for e in events
+            ),
+            braking=sum(
+                e["class"].endswith("/unified_monitor_infeasible") for e in events
+            ),
+            first_sim_s=(min(times) - start) / 1e9,
+            last_sim_s=(max(times) - start) / 1e9,
+        )
+        for field, name in (
+            ("unified_distance_lower_m", "distance_lower"),
+            ("unified_planning_reserve_m", "required"),
+            ("unified_predicted_min_m", "predicted_stop"),
+        ):
+            dist = distribution([1000 * float(e["witness"][field]) for e in events])
+            for stat in ("min", "median", "max"):
+                row[name + "_" + stat + "_mm"] = dist[stat]
+        yield row
+
+
 def diagnostics(out, rows):
     from c_stage_report import distribution, load_if, save
 
@@ -19,6 +60,7 @@ def diagnostics(out, rows):
     groups = defaultdict(list)
     queue_rows = []
     reject_rows = []
+    blocker_rows = []
     wait_rows = []
     for row in rows:
         common = {k: row[k] for k in group_fields}
@@ -34,6 +76,7 @@ def diagnostics(out, rows):
                     dict(ident, channel=channel, metric=measurement, **dist)
                 )
         c4 = load_if(out / "c4" / (tag + ".json"))
+        blocker_rows.extend(dict(ident, **block) for block in margin_blockers(c4))
         for contract, counts, denom in (
             (
                 "native_terminal",
@@ -97,6 +140,31 @@ def diagnostics(out, rows):
         out / "postsolve_outcomes.csv",
         common + ["unit", "cause", "count", "denominator", "fraction"],
         reject_rows,
+    )
+
+    blocker_measures = [
+        name + "_" + stat + "_mm"
+        for name in ("distance_lower", "required", "predicted_stop")
+        for stat in ("min", "median", "max")
+    ]
+    csv_table(
+        out / "speed_margin_blockers.csv",
+        common
+        + [
+            "blocker",
+            "cell_index",
+            "link",
+            "terminals",
+            "confirmed_margin_terminals",
+            "fraction_of_confirmed_margin",
+            "known_plan_ids",
+            "tracking",
+            "braking",
+            "first_sim_s",
+            "last_sim_s",
+        ]
+        + blocker_measures,
+        blocker_rows,
     )
 
     historical = {}

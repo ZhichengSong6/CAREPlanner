@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from c_stage_report import controls, margin_dominates, registered, save
-from c_group_diagnostics import diagnostics
+from c_group_diagnostics import diagnostics, margin_blockers
 
 
 class CStageTests(unittest.TestCase):
@@ -73,6 +73,53 @@ class CStageTests(unittest.TestCase):
             self.assertEqual(
                 outcomes, {"native_terminal": "3", "last_terminal_per_solved": "2"}
             )
+
+    def test_repeated_margin_blocker_has_its_own_denominator_and_distance_bounds(self):
+        w = dict(
+            blocker="unknown",
+            blocker_cell="17,19,14",
+            unified_link="link4",
+            unified_distance_lower_m=".040",
+            unified_planning_reserve_m=".043",
+            unified_predicted_min_m=".004",
+        )
+        m = {
+            "class": "dynamic_margin/unified_monitor_infeasible",
+            "at_ros_ns": 2_000_000_000,
+            "plan": 3,
+            "witness": w,
+        }
+        other = dict(m, witness=dict(w, blocker_cell="18,19,14"))
+        repeated = dict(
+            m, at_ros_ns=4_000_000_000, witness=dict(w, unified_distance_lower_m=".042")
+        )
+        a, b = list(
+            margin_blockers(
+                dict(
+                    armed_bounds_ros_ns=[1_000_000_000, 6_000_000_000],
+                    terminal_records=[
+                        m,
+                        dict(m, **{"class": "signed"}),
+                        other,
+                        repeated,
+                    ],
+                )
+            )
+        )
+        self.assertEqual(
+            (
+                a["terminals"],
+                a["known_plan_ids"],
+                a["confirmed_margin_terminals"],
+                b["terminals"],
+            ),
+            (2, 1, 3, 1),
+        )
+        self.assertEqual(
+            (a["first_sim_s"], a["last_sim_s"], a["distance_lower_median_mm"]),
+            (1, 3, 41),
+        )
+        self.assertEqual((a["tracking"], a["braking"]), (0, 2))
 
     def test_decide_margin_only_from_registered_complete_exposure(self):
         counted = dict(
