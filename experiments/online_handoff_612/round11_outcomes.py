@@ -46,6 +46,15 @@ def retained(folder):
             simulation_s=item["elapsed_sim_s"],
             elapsed_wall_s=item["elapsed_wall_s"],
         )
+        clock = read(folder / "timing" / tag / "task_clock.json")
+        first = item["first_qualified_pose_ros_ns"]
+        arm = clock["arm_clock_ns"]
+        row.update(
+            strict=bool(item["strict_success"] and first is not None and arm <= first <= arm + 60_000_000_000),
+            reach_sim_s=(first - arm) * 1e-9 if first is not None else None,
+            final_position_m=item["final_position_error_m"],
+            final_orientation_rad=item["final_orientation_error_rad"],
+        )
         if (base / "flange.json").is_file():
             flange = read(base / "flange.json")
             if flange["archive_sha256"] != item["archive_sha256"]:
@@ -56,6 +65,8 @@ def retained(folder):
         m = read(base / "metrics.json")
         if m["archive_sha256"] != item["archive_sha256"]:
             raise ValueError("Scores came from another attempt")
+        if m["M0_native_strict_inside_60sim"] != row["strict"]:
+            raise ValueError("Strict outcome and the registered task clock disagree for " + tag)
         mot = m["simulation_time_metrics"]
         orig = m["M0_M11_original_definitions"]
         physical = m["S3_native"]
@@ -238,7 +249,7 @@ def count(rows, group, kind="main", case="014", scene="baseline"):
     if sorted(r["repeat"] for r in matches) != [1, 2, 3]:
         raise ValueError("Missing enrollment for " + group)
     scored = sorted(
-        [r for r in matches if r["status"] == "scored"], key=lambda r: r["repeat"]
+        [r for r in matches if r.get("strict") is not None], key=lambda r: r["repeat"]
     )
     return dict(
         n=len(scored),
@@ -252,21 +263,20 @@ def count(rows, group, kind="main", case="014", scene="baseline"):
 
 
 def decision(counts):
-    if not all(counts[g]["complete"] for g in ("B0", "B1", "B2", "B3")):
-        return dict(paired_ground_evidence="pending")
     h = lambda g: counts[g]["success"]
-    old = h("B0") >= 2 and h("B1") <= 1
-    code611 = h("B3") >= 2 and h("B2") <= 1
-    value = (
-        "both_directions"
-        if old and code611
-        else "phase_e_only"
-        if old
-        else "611_only"
-        if code611
-        else "neither_direction"
+    def effect(off, on):
+        if counts[off]["complete"] and counts[on]["complete"]:
+            return h(on) >= 2 and h(off) <= 1
+        return None
+    old = effect("B1", "B0")
+    code611 = effect("B2", "B3")
+    verdicts = {(True, True): "both_directions", (True, False): "phase_e_only",
+                (False, True): "611_only", (False, False): "neither_direction"}
+    value = verdicts.get((old, code611), "pending")
+    legacy_lost = (
+        h("B0") <= 1 and h("B0s") <= 1
+        if counts["B0"]["complete"] and counts["B0s"]["complete"] else None
     )
-    legacy_lost = h("B0") <= 1 and counts["B0s"]["complete"] and h("B0s") <= 1
     falls = []
     for a, b in (("B1", "B2"), ("B2", "B4"), ("B4", "B5")):
         if counts[a]["complete"] and counts[b]["complete"] and h(a) >= 2 and h(b) <= 1:
@@ -276,7 +286,12 @@ def decision(counts):
         modern = dict(ground_off=h("B5"), ground_on=h("B6"))
     return dict(
         paired_ground_evidence=value,
-        phase_e_baseline_failed_both_seeds=bool(legacy_lost),
+        primary_cause_by_registered_criterion=(
+            False if False in (old, code611) else True if (old, code611) == (True, True) else None
+        ),
+        phase_e_direction=old,
+        code611_direction=code611,
+        phase_e_baseline_failed_both_seeds=legacy_lost,
         same_ground_off_rate_crossings=falls,
         matched_current_outcomes=modern,
     )

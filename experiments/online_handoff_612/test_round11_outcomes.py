@@ -15,7 +15,18 @@ class GroundOutcomes(unittest.TestCase):
         self.assertEqual(decision(c)["paired_ground_evidence"], "both_directions")
         self.assertEqual(decision(c)["same_ground_off_rate_crossings"], [["B4", "B5"]])
         c["B1"]["complete"] = False
-        self.assertEqual(decision(c), dict(paired_ground_evidence="pending"))
+        self.assertEqual(decision(c)["paired_ground_evidence"], "pending")
+        self.assertIsNone(decision(c)["primary_cause_by_registered_criterion"])
+
+    def test_a_complete_negative_direction_rules_out_the_joint_hypothesis(self):
+        c = self.counts([0, 0, 0, 0, 0, 0, 0, 0])
+        for g in ("B0", "B0s", "B1"):
+            c[g]["complete"] = False
+        result = decision(c)
+        self.assertIs(result["primary_cause_by_registered_criterion"], False)
+        self.assertIsNone(result["phase_e_direction"])
+        self.assertIsNone(result["phase_e_baseline_failed_both_seeds"])
+        self.assertEqual(result["matched_current_outcomes"], dict(ground_off=0, ground_on=0))
 
     def test_historical_nonreplication_is_distinct_from_a_ground_effect(self):
         c = self.counts([1, 0, 1, 0, 0, 0, 0, 0])
