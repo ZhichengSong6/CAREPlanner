@@ -148,6 +148,10 @@ class ViewpointRuntime:
         self.oracle_ready_start = os.getenv("CARE_ORACLE_READY_START") == "true"
         self.oracle_reference_epoch = None
         self.oracle_first_exposure_ns = None
+        self.finish_certified_path = os.getenv("CARE_J1_FINISH_CERTIFIED_PATH") == "true"
+        if self.finish_certified_path and any(os.getenv(k) != "true" for k in (
+                "CARE_ORACLE_STEP", "CARE_CERTIFIED_PATH_EXEC", "CARE_CERTIFIED_SPEED_PROFILE", "CARE_UNIFIED_MARGIN")):
+            raise ValueError("J1 requires the directed certified path and unified safety checks")
         if os.getenv("CARE_ORACLE_STEP") == "true":
             if os.getenv("CARE_UNIFIED_MARGIN") != "true":
                 raise ValueError("The directed G4 step requires G2 auditing")
@@ -167,6 +171,8 @@ class ViewpointRuntime:
             rospy.Subscriber("/care_planner/perception/valid_interval_tof_rays",PointCloud2,self.filtered_cb,queue_size=8,buff_size=2**23),
             rospy.Subscriber("/care_planner/perception/tof_ray_observations/source_provenance",String,self.provenance_cb,queue_size=32)]
         self.timer=rospy.Timer(rospy.Duration(.04),self.tick)
+        if self.finish_certified_path:
+            self.subs.append(rospy.Subscriber("/care_planner/certified_path/events",String,self.certified_event_cb,queue_size=32))
         self.log("configured",oracle_step=self.oracle,directed_cell=self.oracle["cell"] if self.oracle else self.requested,history_plans=8,
                  gpu=getattr(self.searcher,"receipt",{"device":str(self.node.device)}))
 
@@ -250,6 +256,24 @@ class ViewpointRuntime:
         self.log("end_requested",id=s["id"],reason=reason)
         s["ended"]=True
 
+    def certified_event_cb(self,msg):
+        f=json.loads(msg.data)
+        with self.lock:
+            s=self.active
+            if not s or not s.get("finish_registered") or s["ended"] or f.get("token")!=s["token"]:
+                return
+            if f.get("event")=="committed" and f.get("segment")==0 and f.get("execution_ns",0)>0:
+                s["certified_path_id"]=f["path_id"]
+
+    def check_latched_map(self,s,now_ns):
+        proof=s.get("first_path_observation")
+        if proof is None:
+            return False
+        if (self.grid is None or not 0<=now_ns-self.grid["stamp_ns"]<=100000000 or
+                self.grid["stamp_ns"]>=proof["map_ns"] and self.grid["state"][s["cell"]]==0):
+            self.end(s,"certified_path_invalidated")
+        return True
+
     def offer_oracle_locked(self, now_ns, wall):
         if self.oracle_finished or self.goal is None or self.epoch is None or self.grid is None:
             return
@@ -289,6 +313,9 @@ class ViewpointRuntime:
         if os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true"):
             request["experiment"]="target_sequence"
             request["certified_joint_speed"]=self.oracle["speed"]
+            if getattr(self,"finish_certified_path",False):
+                self.active["finish_registered"]=True
+                request["finish_registered_path"]=True
         self.request.publish(json.dumps(request))
         self.log("offered", **request, measured_q=actual[0], measured_dq=actual[1],
                  measured_stamp_ns=round(actual[2]*1e9), source_known_count=int((self.grid["state"]!=0).sum()),
@@ -303,6 +330,7 @@ class ViewpointRuntime:
             if self.active:
                 self.resolve()
                 if (self.active and self.active["accepted"] and not self.active["ended"] and
+                        not (self.active.get("first_path_observation") and self.check_latched_map(self.active,rospy.Time.now().to_nsec())) and
                         self.grid is not None and self.grid["state"][self.active["cell"]]!=0):
                     # The map writer and original packet may be delivered in
                     # either order. Leave a single ROS delivery interval to join
@@ -369,6 +397,7 @@ class ViewpointRuntime:
         with self.lock:
             s=self.active
             if not s or str(s["id"])!=f.get("id"):return
+            if s.get("finish_registered") and f.get("observation_token")!=s["token"]:return
             self.log("native",id=s["id"],receipt=f,counts=s["counts"])
             if f["event"] in ("started","request_normal"):
                 if not s["accepted"]:s["start_ns"]=int(f["ros_ns"])
@@ -417,7 +446,7 @@ class ViewpointRuntime:
 
     def resolve(self):
         s=self.active
-        if not s or s["ended"] or not s["accepted"]:return
+        if not s or s["ended"] or not s["accepted"] or s.get("first_path_observation"):return
         for f in s["updates"]:
             stamp=int(f["fused_ns"]);source=int(f["source_ns"]);sid=int(f["sensor"])
             if not s["start_ns"]<=source<=stamp<=int(f["map_ns"]):continue
@@ -427,4 +456,9 @@ class ViewpointRuntime:
             proof=match_update(f,self.raw_frames[stamp],self.filtered[stamp],{sha},s["cell"])
             if proof:
                 self.log("observed",id=s["id"],token=s["token"],cell=s["cell"],counts=s["counts"],evidence=proof)
+                if s.get("finish_registered") and s.get("certified_path_id"):
+                    s["first_path_observation"]=proof
+                    self.log("first_observation_retained",id=s["id"],token=s["token"],
+                             path_id=s["certified_path_id"],fused_ns=proof["fused_ns"],map_ns=proof["map_ns"])
+                    return
                 self.end(s,"observed");return

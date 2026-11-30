@@ -213,6 +213,11 @@ class Executor:
     def tracker_cb(self, m):
         with self.lock:
             self.tracker = tokens(m.data)
+            s=self.active
+            if (s and s.get("finish_registered") and s.get("owner") and
+                    str(s["owner"])==self.tracker.get("execution_stamp_ns") and
+                    self.tracker.get("execution_state") in ("STOPPING","STOPPED_HOLD")):
+                self.invalidated(s,"owned_tracker_stop")
 
     def check_occupied(self, poses, occupied, deadline):
         """The path query uses the same final GCDF worker as the executable gate."""
@@ -422,6 +427,9 @@ class Executor:
         if token not in self.confirmed or token not in self.offers or self.active:
             return
         data = self.offers[token]
+        finish_registered=(os.getenv("CARE_J1_FINISH_CERTIFIED_PATH")=="true" and
+                data.get("finish_registered_path") is True and data.get("action")=="offer" and
+                data.get("experiment")=="target_sequence" and self.search.profile)
         self.active = dict(
             token=token,
             id=data["id"],
@@ -430,6 +438,7 @@ class Executor:
             map_ns=int(data["frontier_stamp_ns"]),
             step=0,
             retries=0,
+            finish_registered=bool(finish_registered),
             phase="waiting_for_certification",
             since=time.monotonic(),
             last_raw=0,
@@ -504,7 +513,7 @@ class Executor:
             path_id=s.get("path_id"),
             reason=reason,
         )
-        if s["retries"]:
+        if s["retries"] or s.get("finish_registered"):
             self.finish(s, "certified_path_invalidated")
         else:
             s.update(
