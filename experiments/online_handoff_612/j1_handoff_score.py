@@ -175,7 +175,19 @@ def reviews_and_profiles(expected, events, verdicts, digests):
             path_id=owner["path_id"],
             segment=owner["segment"],
             raw_ns=owner["raw_ns"],
+            submission_event_ros_ns=owner.get("ros_ns"),
+            predecessor_execution_ns=owner.get("predecessor_ns"),
+            scheduled_handoff_ns=owner.get("handoff_ns"),
         )
+        if owner.get("ros_ns"):
+            row["submit_to_received_outcome_ms"] = (clock - owner["ros_ns"]) * 1e-6
+        if owner.get("ros_ns") and owner.get("handoff_ns"):
+            row["handoff_lead_at_submission_ms"] = (
+                owner["handoff_ns"] - owner["ros_ns"]
+            ) * 1e-6
+            row["outcome_observed_after_handoff_ms"] = (
+                clock - owner["handoff_ns"]
+            ) * 1e-6
         try:
             row["wrist_evidence"] = json.loads(row["wrist_evidence"])
         except (ValueError, TypeError):

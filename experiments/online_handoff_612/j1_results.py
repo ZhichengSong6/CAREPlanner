@@ -95,6 +95,25 @@ def recovery_release(root, directory):
         remaining_owned_simulator_processes=0,
     )
     save(directory / "i3b_recovery/physical_release.json", receipt)
+    original = release(root, directory)
+    save(
+        directory / "final_physical_release.json",
+        dict(
+            original_windows=18,
+            independent_recovery_windows=len(rows),
+            original_receipt_sha256=digest(directory / "physical_release.json"),
+            recovery_receipt_sha256=digest(
+                directory / "i3b_recovery/physical_release.json"
+            ),
+            independent_brake_trials=load(directory / "v1_gate.json")[
+                "verified_independent"
+            ],
+            physics_ticks_original=original["physics_ticks"],
+            physics_ticks_recovery=receipt["physics_ticks"],
+            remaining_owned_simulator_processes=0,
+            evidence="All original and amended task-window supervisor cleanups checked after their physical recorder finished",
+        ),
+    )
     return receipt
 
 
@@ -216,16 +235,20 @@ def directed_rows(directory, accepted):
         out = directory / arm
         run = load(out / (tag + "_result.json"))
         life = load(out / (tag + "_handoffs.json"))
+        rays = load(out / run["ray_evidence"])
         if (
             run["archive_sha256"] != receipt["archive_sha256"]
             or run["archive_sha256"] != life["archive_sha256"]
+            or run["archive_sha256"] != rays["archive_sha256"]
         ):
             raise ValueError("Directed archive identity mismatch")
         reg = load(out / "preregistration.json")["forecasts"][run["repeat"] - 1]
         trials = {s["token"]: s for s in life["sessions"]}
+        observed = {s["token"]: s for s in rays["sessions"]}
         sessions = []
         for s in run["sessions"]:
             h = trials[s["token"]]
+            photons = observed[s["token"]]
             proofs = [x["evidence"] for x in s["first_transition_proofs"]]
             original_matched = bool(
                 h["registered_curve_and_knots_match"]
@@ -242,6 +265,8 @@ def directed_rows(directory, accepted):
                     **h,
                     first_known=s["checked_first_known_snapshot"],
                     first_write_proofs=proofs,
+                    original_optical_counts=photons["totals"],
+                    raw_source_frames=photons["unique_physical_head_frames"],
                     blind=s["blind_window_forecast"],
                     frozen_source_and_live_predictions_match=original_matched,
                     score=s["forecast_evaluation"],
@@ -453,6 +478,16 @@ def summarize(root, directory):
     text += [
         "",
         "定向表按真实会话列示，未启动或缺失的时刻以横线标记。20623 的 P3 要求同一认证路径的全部 49 次交接、13.3397 秒内到终点、原始回波证据以及原审核全部成立。16937 使用冻结协议中真实控制器起动后的写入预测。逐包表保留目标格的首次 UNKNOWN 转换、源传感器、融合时戳和全图身份。[20623 逐包与每段收据](i3b/) · [16937 逐包与每段收据](i3c/)",
+    ]
+    optical = [
+        s["original_optical_counts"]
+        for r in directed
+        if r["cell"] == 16937
+        for s in r["sessions"]
+    ]
+    text += [
+        "",
+        f"16937 的实测有限射线中，{sum(x['filtered_finite_traversal'] for x in optical)} 条过滤后穿过目标格，端点命中 {sum(x['filtered_hit'] for x in optical)} 条。{sum(x['no_sample_in_free_interval'] for x in optical)} 条穿越在格内的自由区间没有落入原映射器的 25 mm 采样点。目标格得到 {sum(x['free_write_rows'] for x in optical)} 条 FREE 和 {sum(x['occupied_write_rows'] for x in optical)} 条 OCCUPIED 写入。",
     ]
     if fixed:
         text += [
