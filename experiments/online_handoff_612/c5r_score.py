@@ -50,6 +50,62 @@ def compare_owners(current, original, statuses, digest):
     )
 
 
+def sum_progression(observations):
+    progress = [
+        r["native_progression"] for r in observations if r.get("native_progression")
+    ]
+    if not progress:
+        return {"observed_windows": 0}
+    keys = (
+        "counts",
+        "no_raw_reason_counts",
+        "held_sim_s_by_cause",
+        "named_stage_held_sim_s",
+        "held_while_solving_sim_s_by_plan_outcome",
+    )
+    result = {"observed_windows": len(progress)}
+    for name in keys:
+        counter = Counter()
+        for r in progress:
+            counter.update(r[name])
+        result[name] = {k: round(v, 2) for k, v in counter.items()}
+    result["no_raw_last_qp_iteration_limit"] = sum(
+        n
+        for reason, n in result["no_raw_reason_counts"].items()
+        if reason.endswith("max iterations reached")
+    )
+    result["held_sim_s_solving_no_raw_last_qp_iteration_limit"] = round(
+        sum(
+            t
+            for reason, t in result["held_while_solving_sim_s_by_plan_outcome"].items()
+            if reason.endswith("max iterations reached")
+        ),
+        2,
+    )
+    return result
+
+
+def sum_replays(directory, observations):
+    counts = Counter()
+    tags = []
+    for r in observations:
+        if not r.get("tag"):
+            continue
+        data = load_if(directory / "c/c4_sample_comparison" / (r["tag"] + ".json"))
+        if data:
+            if data["tag"] != r["tag"] or len(data["records"]) != data["counts"].get(
+                "refused", 0
+            ):
+                raise ValueError("Native C4 replay count or run identity differs")
+            counts.update(data["counts"])
+            tags.append(r["tag"])
+    return {
+        "observed_windows": len(tags),
+        "tags": tags,
+        "counts": dict(counts) if tags else None,
+    }
+
+
 def overview(root, tags, collect):
     directory = root / STUDY
     out = directory / "c5r/c_metrics"
@@ -134,6 +190,7 @@ def overview(root, tags, collect):
         "solved_margin_fraction_hi",
     )
     aggregate = {}
+    plan_totals = {}
     for scene in ("baseline", "height_clutter"):
         blocks = [x for x in pairs if x["scene"] == scene]
         aggregate[scene] = {
@@ -142,11 +199,21 @@ def overview(root, tags, collect):
             }
             for side in ("original", "revised")
         }
+        plan_totals[scene] = {
+            side: sum_progression([row[side] for row in blocks])
+            for side in ("original", "revised")
+        }
+    dynamic_replays = {
+        side: sum_replays(directory, [row[side] for row in pairs])
+        for side in ("original", "revised")
+    }
     result = dict(
         registered=len(revised),
         valid=sum(r["received"] for r in revised),
         paired_windows=pairs,
         original_vs_revised=aggregate,
+        native_progression_scene_totals=plan_totals,
+        dynamic_refusal_native_replays=dynamic_replays,
         empty_b4_b5_controls=controls(controls_only + arm),
         gates=gates,
         invalid_attempts=[r for r in excluded if r["registration"]["group"] == "C5r"],
@@ -308,7 +375,65 @@ def overview(root, tags, collect):
     lines += [
         "",
         "真实启动以首条 CDF 查询为准。规划次数按不同 plan ID 计，签发按窗口内原生安全提交计。无原始轨迹的原因、其规划期间近静止保持时长及逐计划回执见[逐窗转换表](plan_progression.csv)和[逐计划记录](../../c/plan_funnel/)。",
+        "",
+        "### 候选在哪一步耗尽",
+        "",
+        "表中时间为各场景已取得规划记录的窗口总仿真秒数，仅累计实测近静止且执行器保持的时段。求解中且该轮最后一次 QP 达到迭代上限，是求解保持的子集。部分规划只有末次 QP 返回值，后续取消原因没有单独回执。",
+        "",
+        "| 场景 | 版本 | 窗口数 | 无原始轨迹 | 其中末次 QP 达上限 | 就绪无请求（s） | 具名状态（s） | 求解（s） | 其中末次 QP 达上限（s） | 等 GCDF（s） |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    for scene, block in plan_totals.items():
+        for side, title in (("original", "C5"), ("revised", "C5r")):
+            entry = block[side]
+            n = entry["observed_windows"]
+            if not n:
+                continue
+            held = entry["held_sim_s_by_cause"]
+            values = [
+                entry["counts"]["no_raw_plan_count"],
+                entry["no_raw_last_qp_iteration_limit"],
+                held.get("ready_without_request", 0),
+                held.get("named_state", 0),
+                held.get("solving", 0),
+                entry["held_sim_s_solving_no_raw_last_qp_iteration_limit"],
+                held.get("gcdf_review", 0),
+            ]
+            lines.append(
+                "| "
+                + " | ".join([scene, title, str(n)] + [number(v) for v in values])
+                + " |"
+            )
+    lines += [
+        "",
+        "### 动态裕量拒签的同图回放",
+        "",
+        "逐项用最终审核所见原图检验原轨迹和送审轨迹，保留实际终审核查的阶段及材料点裕量。实测起点的拒签由原生实测回执确认。[逐计划同图回放](../../c/c4_sample_comparison/)",
+        "",
+        "| 版本 | 窗口数 | 动态裕量拒签 | 原轨迹已失败 | 原轨迹通过、送审轨迹失败 | 实测起点拒绝 | 运动前缀首拒 | 制动或保持首拒 | 回放重现路径审核类别 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for side, title in (("original", "C5"), ("revised", "C5r")):
+        bundle = dynamic_replays[side]
+        counts = bundle["counts"]
+        if counts is None:
+            continue
+        failed_raw = sum(
+            n
+            for name, n in counts.items()
+            if name.startswith("raw/") and name != "raw/pass"
+        )
+        values = [
+            bundle["observed_windows"],
+            counts.get("refused", 0),
+            failed_raw,
+            counts.get("raw_pass_audited_fail", 0),
+            counts.get("phase/measured_start", 0),
+            counts.get("phase/motion_prefix", 0),
+            counts.get("phase/brake_or_hold", 0),
+            counts.get("final_wire_pure_check_same_class", 0),
+        ]
+        lines.append("| " + " | ".join([title] + [number(v) for v in values]) + " |")
     (out / "report.md").write_text("\n".join(lines) + "\n")
     return result
 
