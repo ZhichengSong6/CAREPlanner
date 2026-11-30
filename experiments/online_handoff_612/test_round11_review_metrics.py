@@ -1,13 +1,31 @@
 import unittest
+import json
 from pathlib import Path
 import tempfile
 from zipfile import ZipFile
 
 from audit_final_failure_recovery import markers, native_recovery_wall_seconds
-from round11_review_metrics import diagnosed, matched_proof, project_delays
+from round11_review_metrics import diagnosed, matched_proof, project_delays, visibility_rejection
 
 
 class ReviewDelaysTest(unittest.TestCase):
+    def test_legacy_native_vbc_rejection_is_bound_to_the_exact_review_and_deadline(self):
+        w = dict(sweeping_link="link4", point=[0.1, 0., 0.7], sweep_s=0.,
+                 latest_see_s=-.3, nominally_visible=False, see_eval_k=-1, see_s=None)
+        p = dict(trajectory_stamp_ns="17820000000", bundle_seq=19, required_margin_s=.3, violations=[w])
+        def record(packet):
+            return dict(safety_gate="vbc", result="unsafe", audited_trajectory_stamp_ns="17820000000",
+                        vbc_evidence=json.dumps(packet))
+        a = record(p)
+        self.assertEqual(visibility_rejection(a)["condition"], "vbc_no_observation_before_swept_body_deadline")
+        self.assertIsNone(visibility_rejection(dict(a, safety_gate="state_evidence")))
+        self.assertIsNone(visibility_rejection(dict(a, audited_trajectory_stamp_ns="2")))
+        self.assertIsNone(visibility_rejection(record(dict(p, violations=[dict(w, latest_see_s=.2)]))))
+        late = record(dict(p, violations=[dict(w, see_s=.1, see_eval_k=2, nominally_visible=True)]))
+        self.assertEqual(visibility_rejection(late)["condition"], "vbc_observation_later_than_swept_body_deadline")
+        self.assertEqual(diagnosed(dict(safety_gate="vbc_protocol", vbc_protocol_reason="geometric_restore_path_counterexample"), {}),
+                         "geometric_restore_path_counterexample")
+
     def test_real_sim_clock_resolution_retains_its_own_72ms_and_host_duration(self):
         failure = ("[F1_FINAL_FAILURE] wall_ns=1796020931126227660 ros_ns=18243000000 "
                    "raw=18199000000 audit=18221000000 seq=1 recovery=request_plan")

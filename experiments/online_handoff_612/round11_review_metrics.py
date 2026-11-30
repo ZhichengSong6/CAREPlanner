@@ -12,6 +12,7 @@ from slow_motion_attribution import messages
 
 PROOF_KEY = ("map_stamp_ns", "unified_check", "blocker_cell", "native_joint_stamp_ns")
 NUMERICAL = ("unified_distance_lower_m", "unified_predicted_min_m", "unified_planning_reserve_m", "unified_h_m")
+SUBCONDITION_SCHEMA = "round11_native_geometry_and_visibility_v2"
 
 
 def native_geometry(row):
@@ -26,6 +27,41 @@ def native_geometry(row):
         except (TypeError, KeyError, ValueError):
             result[name] = None
     return result
+
+
+def visibility_rejection(row):
+    """Recover the actual temporal counterexample retained by older exact-VBC versions."""
+    if row.get("safety_gate") != "vbc" or row.get("result") != "unsafe":
+        return None
+    from round11_unknown_blockers import evidence
+
+    packet = evidence(row)
+    if not packet or not isinstance(packet.get("required_margin_s"), (int, float)):
+        return None
+    for witness in packet["violations"]:
+        if not isinstance(witness, dict):
+            continue
+        link, point = witness.get("sweeping_link"), witness.get("point")
+        if not link or not isinstance(point, list) or len(point) != 3:
+            continue
+        sweep, latest = witness.get("sweep_s"), witness.get("latest_see_s")
+        if any(not isinstance(x, (int, float)) or not math.isfinite(x)
+               for x in [sweep, latest, packet["required_margin_s"]] + point):
+            continue
+        if abs(sweep - packet["required_margin_s"] - latest) > 1e-6:
+            continue
+        if (witness.get("see_eval_k") == -1 and witness.get("see_s") is None
+                and witness.get("nominally_visible") is False):
+            condition = "vbc_no_observation_before_swept_body_deadline"
+        elif isinstance(witness.get("see_s"), (int, float)) and witness["see_s"] > latest:
+            condition = "vbc_observation_later_than_swept_body_deadline"
+        else:
+            continue
+        return dict(condition=condition, audited_stamp=row["audited_trajectory_stamp_ns"],
+                    bundle=packet.get("bundle_seq"), link=link, point=point, sweep_s=sweep,
+                    required_margin_s=packet["required_margin_s"], latest_see_s=latest,
+                    see_s=witness.get("see_s"), see_eval_k=witness.get("see_eval_k"))
+    return None
 
 
 def diagnosed(row, native, execution=False):
@@ -46,6 +82,10 @@ def diagnosed(row, native, execution=False):
         return None
     if check == "unsupported_speed":
         return "uncalibrated_speed"
+    if not execution and gate == "vbc_protocol" and row.get("vbc_protocol_reason") not in (
+        None, "", "none", "unknown", "vbc_protocol",
+    ):
+        return row["vbc_protocol_reason"]
     return concrete_decision(row, execution)
 
 
@@ -148,10 +188,12 @@ def receipt_delays_and_conditions(archive, liveness, clock, runtime, tag):
         for stamp, row in messages(z, "verification_outcome"):
             if lo <= stamp <= hi and row.get("result") in ("unsafe", "timeout", "protocol_invalid", "reject", "rejected"):
                 native = matched_proof(row, candidates)
+                visibility = visibility_rejection(row)
                 final.append(dict(ros_ns=stamp, seq=row.get("seq"), raw=row.get("raw_candidate_stamp_ns"),
                                   audit=row.get("audited_trajectory_stamp_ns"), gate=row.get("safety_gate"),
                                   original_subcondition=row.get("failure_subcondition"), geometry=native,
-                                  condition=diagnosed(row, native)))
+                                  bound_visibility_counterexample=visibility,
+                                  condition=diagnosed(row, native) or (visibility["condition"] if visibility else None)))
         for stamp, row in messages(z, "execution_vbc_summary"):
             check = row.get("unified_check", "none")
             if lo <= stamp <= hi and (row.get("has_violation") == "1" or check not in ("pass", "none", "")):
@@ -160,7 +202,7 @@ def receipt_delays_and_conditions(archive, liveness, clock, runtime, tag):
                                       gate=check, geometry=native_geometry(row), condition=diagnosed(row, row, True)))
     both = coverage(final + execution)
     return project_delays(liveness, events, lo, hi, final), dict(
-        schema="round11_geometric_subconditions_v1",
+        schema=SUBCONDITION_SCHEMA,
         global_coverage={k: v for k, v in both.items() if k != "rows"},
         candidate=coverage(final), execution=coverage(execution),
     )
@@ -172,7 +214,7 @@ def refresh(root, stage):
     folder = root / STUDY / "612_round11" / stage
     for path in sorted((folder / "metrics").glob("*/metrics.json")):
         measure = load(path)
-        if measure["S7"].get("schema") == "round11_geometric_subconditions_v1":
+        if measure["S7"].get("schema") == SUBCONDITION_SCHEMA:
             continue
         tag = measure["tag"]
         runtime = root / ".runtime_tmp" / tag / "baseline/fixed/runtime"
@@ -192,6 +234,6 @@ if __name__ == "__main__":
 
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workspace", required=True, type=Path)
-    p.add_argument("--stage", choices=("b", "c5"), default="b")
+    p.add_argument("--stage", choices=("b", "c5", "c5r"), default="b")
     args = p.parse_args()
     refresh(args.workspace.resolve(), args.stage)
