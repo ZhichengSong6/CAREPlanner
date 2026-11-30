@@ -3,6 +3,7 @@
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -70,10 +71,13 @@ def production_result(directory, row):
             first=v["first"],
         )
     ns = directory / "native_signing/result.json"
+    row["selected_final_status"] = "not_evaluated"
     row["fully_certified_s"] = None
     row["fully_certified_s_from_original"] = None
     if ns.is_file():
         native = read(ns)
+        if native["input_map"] != row["native_grid_state_sha256"]:
+            raise ValueError("Selected-point signing map identity differs")
         approved = (
             native["start_hold"]["pass_final"]
             and native["path_pass"] == native["path_segments"]
@@ -87,15 +91,22 @@ def production_result(directory, row):
             pass_final=native["path_pass"],
             first_failed_index=(native["first_failed"] or {}).get("index"),
         )
-        if approved:
-            if proofs:
-                raise ValueError(
-                    "Native final candidate conflicts with a proven fixed-map obstruction"
-                )
-            if native["trajectory_file_sha256"] != sha(
-                directory / "best_trajectory.json.gz"
-            ):
-                raise ValueError("Signed candidate identity differs")
+        row["selected_final_status"] = (
+            "all_selected_prefixes_pass"
+            if approved
+            else "tested_start_only"
+            if not native["path_segments"]
+            else "selected_start_or_prefix_refused"
+        )
+        if native["path_segments"] and native["trajectory_file_sha256"] != sha(
+            directory / "best_trajectory.json.gz"
+        ):
+            raise ValueError("Selected-point signing trajectory identity differs")
+        if approved and any(p != "shared_start_learned_GCDF" for p in proofs):
+            raise ValueError(
+                "A final-node approval conflicts with a proven original-goal geometric obstruction"
+            )
+        if approved and not proofs:
             row["fully_certified_s"] = row["best_certified_i2_s"]
             row["fully_certified_s_from_original"] = row[
                 "best_certified_i2_total_from_q0_s"
@@ -152,6 +163,7 @@ def make(root):
                 map=code,
                 map_tag=m["tag"],
                 state=m["state_counts"],
+                native_grid_state_sha256=hashlib.sha256(state.tobytes()).hexdigest(),
                 source=m["source"],
                 start_elapsed_s=m["elapsed_from_original_start_s"],
                 known_20623=m["cell_20623"],
@@ -243,7 +255,12 @@ def make(root):
                 "limiting_grid_indices",
                 "limiting_speed_rad_s",
                 "minimum_sampled_terminal_missing",
-                "final_status",
+                "all_occupied_precheck_at_start",
+                "selected_final_start_hold",
+                "selected_final_passed_prefixes",
+                "selected_final_tested_prefixes",
+                "selected_final_status",
+                "production_pipeline_status",
                 "full_certified_duration_s",
                 "full_certified_from_original_q0_s",
                 "within_60s",
@@ -271,6 +288,13 @@ def make(root):
                     w.get("index"),
                     w.get("v_lim_rad_s"),
                     r["minimum_missing_at_sampled_goal"],
+                    r.get("production_occupied_preview", {}).get(
+                        "at_shared_start_passed"
+                    ),
+                    r.get("independent_native_signing", {}).get("start"),
+                    r.get("independent_native_signing", {}).get("pass_final"),
+                    r.get("independent_native_signing", {}).get("full"),
+                    r["selected_final_status"],
                     r["native_final_signing_status"],
                     r["fully_certified_s"],
                     r["fully_certified_s_from_original"],
