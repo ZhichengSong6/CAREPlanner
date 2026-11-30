@@ -349,6 +349,9 @@ def assess_window(root, stage, tag, release, forecast):
     verify_calibration_controller(receipt)
     comp = load(trial / "comparison.json")
     env = receipt["actual_environment"]
+    finish_path = release.get("finish_registered_path")
+    if finish_path is not None and env.get("CARE_J1_FINISH_CERTIFIED_PATH") != str(finish_path).lower():
+        raise ValueError("The recorded child environment differs from the registered J1 path ownership mode")
     if (
         int(comp["seed"]) != SEED
         or int(comp["case"]) != 14
@@ -390,6 +393,7 @@ def assess_window(root, stage, tag, release, forecast):
         armed=True,
         reason="complete" if complete else "incomplete_physics_contact_capture",
         archive_sha256=receipt["result"]["archive_sha256"],
+        finish_registered_path=finish_path,
         whole_world_contact=contact,
         actual_model_receipts=live,
         benchmark_window=win,
@@ -420,8 +424,10 @@ def run_one(root, arm, repeat, *, release=None, tag_prefix="c619", full_path=Fal
         CARE_WORLD_CONTACT_ROOT=str(contact_stage / "contacts"),
         CARE_WORLD_CONTACT_PLUGIN=release["world_plugin"],
     )
-    if full_path:
-        env["CARE_J1_FINISH_CERTIFIED_PATH"]="true"
+    if "finish_registered_path" in release:
+        if full_path != release["finish_registered_path"]:
+            raise ValueError("J1 path ownership request differs from its deployment registration")
+        env["CARE_J1_FINISH_CERTIFIED_PATH"] = str(full_path).lower()
     args = [
         sys.executable,
         "-B",
