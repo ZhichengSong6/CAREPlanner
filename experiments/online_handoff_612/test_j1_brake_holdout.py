@@ -110,10 +110,14 @@ class HoldoutTests(unittest.TestCase):
                 check_collect(out, trial.name)
 
     def test_prospective_repair_cannot_be_validated_without_original_events(self):
-        root = W.parents[1]
-        if (root / STUDY / "612_round10/j1/independent_v1/assessment.json").exists():
-            self.skipTest("First prospective arm already has physical observations")
-        if (root / STUDY / "612_round9/i1/gate.json").exists():
+        source = W.parents[1] / STUDY / "612_round9/i1"
+        if not source.is_dir():
+            self.skipTest("Archived physical model unavailable")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            i1 = root / STUDY / "612_round9/i1"
+            i1.parent.mkdir(parents=True)
+            i1.symlink_to(source, target_is_directory=True)
             with self.assertRaises(FileNotFoundError):
                 enrolled_source(root, "independent_after_repair")
 

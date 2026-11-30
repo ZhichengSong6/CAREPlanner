@@ -58,6 +58,9 @@ def paths(root, arm):
         )
         / "q1_star.json"
     )
+    if os.environ.get("CARE_J1_RESULTS") == "true":
+        j1 = study / "612_round10"
+        return j1, j1 / "j1" / ("i3" + arm), spec
     return stage, stage / ("i3" + arm), spec
 
 
@@ -393,16 +396,17 @@ def assess_window(root, stage, tag, release, forecast):
     )
 
 
-def run_one(root, arm, repeat):
-    release = freeze_protocol(root)
+def run_one(root, arm, repeat, *, release=None, tag_prefix="c619", full_path=False, contact_stage=None):
+    release = freeze_protocol(root) if release is None else release
     stage, out, _ = paths(root, arm)
+    contact_stage = stage if contact_stage is None else contact_stage
     forecast = load(out / "preregistration.json")["forecasts"][repeat - 1]
     attempts_file = out / "attempts" / (str(repeat) + ".json")
     attempts = load(attempts_file) if attempts_file.is_file() else []
     if attempts and attempts[-1]["valid"]:
         return attempts[-1]
     suffix = "" if not attempts else "retry" + str(len(attempts))
-    tag = "c619" + arm + "clutter" + str(repeat) + suffix
+    tag = tag_prefix + arm + "clutter" + str(repeat) + suffix
     env = os.environ.copy()
     env.update({key: "true" for key in TRUE_FLAGS})
     env.update({key: "false" for key in OFF_FLAGS})
@@ -413,9 +417,11 @@ def run_one(root, arm, repeat):
         OPENBLAS_NUM_THREADS="1",
         OMP_NUM_THREADS="1",
         CARE_CERTIFIED_REFERENCE_LIBRARY=release["library"],
-        CARE_WORLD_CONTACT_ROOT=str(stage / "contacts"),
+        CARE_WORLD_CONTACT_ROOT=str(contact_stage / "contacts"),
         CARE_WORLD_CONTACT_PLUGIN=release["world_plugin"],
     )
+    if full_path:
+        env["CARE_J1_FINISH_CERTIFIED_PATH"]="true"
     args = [
         sys.executable,
         "-B",
@@ -443,7 +449,7 @@ def run_one(root, arm, repeat):
         code = subprocess.run(
             args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT
         ).returncode
-    row = assess_window(root, stage, tag, release, forecast)
+    row = assess_window(root, contact_stage, tag, release, forecast)
     row.update(
         tag=tag,
         arm=arm,

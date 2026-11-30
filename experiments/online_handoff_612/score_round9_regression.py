@@ -25,10 +25,10 @@ def difference(before,after,increasing):
             "within_baseline_noise" if min(before)<=value<=max(before) else "worse_than_baseline_range")
 
 
-def report(root,d,tags=()):
+def report(root,d,tags=(),approved=None):
     signed=accepted(d)
     if signed:
-        model=approved_table(root,d.parent/"i1/gate.json");config=load(d/"deployment.json")
+        model=approved_table(root,approved or d.parent/"i1/gate.json");config=load(d/"deployment.json")
         for r in signed:
             if tags and r["tag"] not in tags:continue
             verify_deployed(root,d,r,config)
