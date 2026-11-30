@@ -76,6 +76,11 @@ class FrozenGradient:
         self._send({"minimum": poses.tolist()})
         return self._receive()
 
+    def failed_start_pairs(self, q, threshold):
+        """Preserve all occupied-centre witnesses at a start shared by every route."""
+        self._send({"start": q.tolist(), "threshold": float(threshold)})
+        return self._receive()
+
     def close(self):
         self.process.stdin.close()
         if self.process.wait() != 0:
@@ -107,6 +112,21 @@ def worker(scripts):
     print("true", flush=True)
     for line in sys.stdin:
         value = json.loads(line)
+        if isinstance(value, dict) and "start" in value:
+            pose = torch.tensor(value["start"], dtype=torch.float32).reshape(1, 7)
+            failed = []
+            with torch.no_grad():
+                for i in range(0, len(points), 4096):
+                    batch = points[i : i + 4096]
+                    scores = model.model(
+                        torch.cat((batch, pose.expand(len(batch), 7)), dim=-1)
+                    ).reshape(-1)
+                    failed.extend(
+                        [i + int(k), float(scores[k])]
+                        for k in torch.where(scores < value["threshold"])[0]
+                    )
+            print(json.dumps(failed), flush=True)
+            continue
         if isinstance(value, dict):
             poses = torch.tensor(value["minimum"], dtype=torch.float32).reshape(-1, 7)
             record = {"learned_score": 1e6, "pose": None, "occupied_index": None}
