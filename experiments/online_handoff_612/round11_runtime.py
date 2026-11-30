@@ -75,6 +75,16 @@ def put(runtime, rel, data, mode):
     os.replace(temp, target)
 
 
+def keep_recording_after_directed_session(body):
+    before = "        if directed_window.finished(window) and not scene_guard_abort:\n            break\n"
+    if body.count(before) != 1:
+        raise ValueError("Cannot identify the directed session completion in the live goal watcher")
+    # Let the session retain its own 20 s timeout and send its matching owner
+    # end request while the enclosing measured physics interval lasts 60 s.
+    after = "        if not window.get('directed_termination'):\n            directed_window.finished(window)\n"
+    return body.replace(before, after)
+
+
 def modern_ground_certificate(workspace, runtime, row):
     if row["group"] not in ("B3", "B6"):
         return None
@@ -173,6 +183,10 @@ def install_registration(workspace, folder, window, row):
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     mode = source_mode(workspace, row)
     controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
+    if row["stage"] == "d":
+        from round11_directed_build import HANDOFF
+
+        controls["environment"].update(HANDOFF)
     if mode == "released_1227":
         controls["remove"].extend(
             [
@@ -379,6 +393,11 @@ def install_science(workspace, runtime, tree, row, native):
     if certificate:
         put(runtime, GROUND_FILE, certificate.read_bytes(), 0o644)
         changes.append(Path(GROUND_FILE))
+    if row["stage"] == "d":
+        end = Path("scripts/wait_for_phase_d_goal.py")
+        body = keep_recording_after_directed_session((runtime / end).read_text())
+        put(runtime, end, body.encode(), 0o755)
+        changes.append(end)
     importer = Path(__file__).with_name("round11_preflight_import.py")
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)

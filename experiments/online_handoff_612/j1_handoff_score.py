@@ -242,7 +242,7 @@ def reviews_and_profiles(expected, events, verdicts, digests):
     )
 
 
-def assess(root, arm, repeat, output=None):
+def assess(root, arm, repeat, output=None, execution_profile=None):
     out = output or root / STUDY / "612_round10/j1" / ("i3" + arm)
     case = next(
         x for x in load(out / "attempts" / (str(repeat) + ".json")) if x["valid"]
@@ -250,7 +250,12 @@ def assess(root, arm, repeat, output=None):
     tag = case["tag"]
     record = load(out / (tag + "_result.json"))
     reg = load(out / "preregistration.json")["forecasts"][repeat - 1]
-    expected = load(Path(reg["profile"]))
+    if execution_profile is not None:
+        if digest(execution_profile) != reg["execution_profile_sha256"]:
+            raise ValueError("Grouped profile differs from the registered execution geometry")
+        expected = load(execution_profile)
+    else:
+        expected = load(Path(reg["profile"]))
     n = len(expected["segments"])
     if arm == "b" and n != 50:
         raise ValueError("The registered 20623 curve must have all 50 segments")
@@ -308,6 +313,9 @@ def assess(root, arm, repeat, output=None):
         rate = s["certified_path_comparison"]
         token = s["token"]
         path = rate.get("observed_path_id")
+        if execution_profile is not None:
+            exact = [p for p in native["full_native_curves"] if p["token"]==token and p["observed_path_id"]==path]
+            rate = exact[0] if len(exact)==1 else {}
         parts = record["issued_parts"]
         xs = ledger(n, token, path, parts, events, motion["owners"], clocks)
         all_rows.extend(dict(token=token, path_id=path, **x) for x in xs)
