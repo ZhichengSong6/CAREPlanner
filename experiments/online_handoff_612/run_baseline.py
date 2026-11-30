@@ -517,6 +517,20 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         if round3:
             deployment["round3_source_revision"] = snapshot["revision"]
         save(folder / "deployment.json", deployment)
+    if os.getenv("CARE_WINDOW_CLOCK") == "sim":
+        from round11_window_install import install as install_window_clock
+        metrics = Path(os.environ["CARE_WINDOW_CLOCK_DIRECTORY"])
+        installed = install_window_clock(
+            runtime, Path(__file__).resolve().parents[2], metrics,
+            renderer=os.environ["CARE_RENDERER"],
+            enable_rgb=os.getenv("CARE_ENABLE_RGB") == "true",
+        )
+        changes.update(installed["environment"])
+        changes["CARE_RENDERER"] = os.environ["CARE_RENDERER"]
+        deployment["round11_window"] = installed["manifest"]
+        deployed = deployment.setdefault("handoff_612_changes", {})
+        deployed.update({str(p): digest(runtime / p) for p in installed["changed"]})
+        save(folder / "deployment.json", deployment)
     try:
         receipt = launch_diagnostic(folder, window, changes)
     finally:
