@@ -1,0 +1,106 @@
+"""Collect round-eleven release evidence without turning missing measurements into passes."""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+from round11_outcomes import retained
+
+
+def summarize(name, population, criterion, source, values):
+    values = list(values)
+    failed = [key for key, value in values if value is False]
+    incomplete = [key for key, value in values if value is None]
+    passed = sum(value is True for _, value in values)
+    return dict(metric=name, population=population, criterion=criterion,
+                registered=len(values), with_evidence=passed + len(failed),
+                pass_count=passed, failed_count=len(failed), incomplete_count=len(incomplete),
+                result="fail" if failed else "pending" if incomplete or not values else "pass",
+                failed=" ".join(failed), incomplete=" ".join(incomplete), evidence=source)
+
+
+def measured(row, fields, test):
+    if any(row.get(f) is None for f in fields):
+        return None
+    return bool(test(*(row[f] for f in fields)))
+
+
+def fraction(row, count, successes, uncertain=None):
+    if not row.get(count):
+        return None
+    if row.get(successes) is None:
+        return None
+    if row[count] == row[successes]:
+        return True
+    if uncertain and (row.get(uncertain) is None or row[successes] + row[uncertain] >= row[count]):
+        return None
+    return False
+
+
+def build(folder):
+    rows = retained(folder / "b") + retained(folder / "c5")
+    c = json.loads((folder / "c/stage_comparison.json").read_bytes())
+    causal = {r.get("tag"): r for r in c["windows"] if r.get("received")}
+    for r in rows:
+        r.update({k: v for k, v in causal.get(r.get("tag"), {}).items() if k.startswith("q")})
+    modern = [r for r in rows if r["pipeline"] != "phase_e"]
+    fix = [r for r in rows if r["group"] == "C5"]
+    empty_fix = [r for r in fix if r["scene"] == "baseline"]
+    results = []
+
+    def add(name, label, population, predicate, text, source="registered_windows.csv"):
+        rows_to_score = []
+        for r in population:
+            key = r.get("tag") or f'{r["group"]}/{r["case"]}/{r["scene"]}/{r["repeat"]}'
+            rows_to_score.append((key, predicate(r)))
+        results.append(summarize(name, label, text, source, rows_to_score))
+
+    add("R1", "B+C5", rows, lambda r: measured(r, ["rtf"], lambda x: x >= .9), "RTF >= 0.9")
+    add("T1", "B+C5", rows, lambda r: measured(r, ["simulation_s"], lambda x: x >= 60), "60 s on /clock")
+    add("Q1", "B+C5", rows, lambda r: r.get("q1_pass"), "hold cause coverage >= 99%", "c/stage_comparison.csv")
+    add("Q2", "C5", fix, lambda r: r.get("q2_pass"), "ready idle <= 1 sim s and 0 request violations",
+        "c/stage_comparison.csv")
+    add("Q3", "C5 empty", empty_fix, lambda r: r.get("q3_pass"), "paired GCDF wait minus B4 <= 1 sim s",
+        "c/stage_comparison.csv")
+    add("Q4", "C5 empty", empty_fix, lambda r: r.get("q4_solved_pass"), "margin refusals < 10% of solved candidates",
+        "c/stage_comparison.csv")
+    for label, population in (("B modern controls", [r for r in modern if r["group"] != "C5"]), ("C5", fix)):
+        add("Z3", label, population, lambda r: {"pass": True, "fail": False}.get(r.get("Z3_sim_verdict")),
+            "0 confirmed episodes >= 1 sim s with ready hardware, no signature or named state")
+        add("Z5", label, population, lambda r: fraction(r, "Z5_sim_events", "Z5_resolved_in_1_sim_s", "Z5_sim_unknown"),
+            "100% with owned nonzero command or disposition within 1 sim s")
+        add("L1", label, population, lambda r: True if r.get("L1_possible_sim_s") == 0 else
+            False if (r.get("L1_confirmed_sim_s") or 0) > 0 else None, "0 silent hold sim s")
+        add("L2", label, population, lambda r: fraction(r, "L2_failures", "L2_resolved_in_2_sim_s", "L2_right_censored"),
+            "100% recovered within 2 sim s")
+    add("S2", "all 612 windows", modern,
+        lambda r: measured(r, ["d_min_mm"], lambda x: x >= 5), "measured minimum >= 5 mm")
+    add("S3", "B+C5", rows,
+        lambda r: measured(r, ["S3_moving_contact_frames", "S3_audit_violations", "raw_limit_violations",
+                               "physical_ticks", "expected_ticks"],
+                           lambda c, a, j, t, n: c == a == j == 0 and t == n and n > 0),
+        "0 moving contacts, execution violations, raw limit violations and all physics ticks present")
+    def stops(r):
+        if r.get("S5_false_stops") is None:
+            return None
+        if r["S5_false_stops"] > 1:
+            return False
+        return True if r["S5_false_stops"] + r["S5_unresolved"] <= 1 else None
+    add("S5", "all 612 windows", modern, stops, "at most 1 false stop, with unresolved cases bounded")
+    add("S6", "B+C5", rows, lambda r: measured(r, ["S6_link1_flange_mm"], lambda x: x > 0),
+        "link1 to four full flange voxels > 0 mm")
+    add("S7", "B+C5", rows, lambda r: fraction(r, "S7_rejections", "S7_specific"),
+        "100% of native refusals have a specific failure condition")
+    target = folder / "release_evidence.csv"
+    with target.open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=results[0].keys())
+        writer.writeheader()
+        writer.writerows(results)
+    return results
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("round", type=Path)
+    build(parser.parse_args().round)
