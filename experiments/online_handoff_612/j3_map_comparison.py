@@ -22,6 +22,103 @@ def low_speed_witness(rows):
     return min(rows, key=lambda x: (x["v_lim_rad_s"], -x["duration_s"]))
 
 
+def production_result(directory, row):
+    proofs = []
+    preview = directory / "production_gcdf_preview.json"
+    if preview.exists():
+        v = read(preview)
+        st = v["start"]
+        row["production_occupied_preview"] = dict(
+            file=preview.name,
+            sha256=sha(preview),
+            start_score=st.get("learned_score", st.get("distance_m")),
+            threshold=v.get("learned_threshold", v.get("threshold_m")),
+            units="learned configuration-space distance",
+            start_cell=st["cell"],
+            at_shared_start_passed=st["passes"],
+            query_all_edges=v["evaluated_every_edge"],
+            edge_passes=sum(k["passes"] for k in v["edge_results"]),
+        )
+        if v["all_paths_excluded_at_shared_start"]:
+            proofs.append("shared_start_learned_GCDF")
+    motor = directory / "motor_axis_witness.json"
+    if motor.exists():
+        m = read(motor)
+        if m["minimum_final_occupied_volume_deficit_m"] > 0:
+            proofs.append("every_original_goal_pose_intersects_occupied_volume_guard")
+            row["rigid_motor_proof"] = dict(
+                file=motor.name,
+                sha256=sha(motor),
+                solid=m["solid"],
+                cell=m["cell"],
+                boxes=m["cylinder_over_all_poses"]["boxes_evaluated"],
+                upper_clearance_m=m["cylinder_over_all_poses"]["certified_upper_m"],
+                required_clearance_m=m["occupied_half_diagonal_m"],
+                minimum_deficit_m=m["minimum_final_occupied_volume_deficit_m"],
+            )
+    r = row["all_goal_rigid_wrist_bounds"]["UNKNOWN"]
+    if r["all_ik_blockers"]:
+        proofs.append("every_original_goal_pose_conflicts_with_current_UNKNOWN")
+    w = directory / "wrist_preview.json"
+    if w.exists():
+        v = read(w)
+        row["measured_wrist_preview"] = dict(
+            file=w.name,
+            sha256=sha(w),
+            prefixes=v["segments"],
+            rejects=v["rejected"],
+            first=v["first"],
+        )
+    ns = directory / "native_signing/result.json"
+    row["fully_certified_s"] = None
+    row["fully_certified_s_from_original"] = None
+    if ns.is_file():
+        native = read(ns)
+        approved = (
+            native["start_hold"]["pass_final"]
+            and native["path_pass"] == native["path_segments"]
+            and native["path_segments"] > 0
+        )
+        row["independent_native_signing"] = dict(
+            file=str(ns.relative_to(directory)),
+            sha256=sha(ns),
+            start=native["start_hold"]["pass_final"],
+            full=native["path_segments"],
+            pass_final=native["path_pass"],
+            first_failed_index=(native["first_failed"] or {}).get("index"),
+        )
+        if approved:
+            if proofs:
+                raise ValueError(
+                    "Native final candidate conflicts with a proven fixed-map obstruction"
+                )
+            if native["trajectory_file_sha256"] != sha(
+                directory / "best_trajectory.json.gz"
+            ):
+                raise ValueError("Signed candidate identity differs")
+            row["fully_certified_s"] = row["best_certified_i2_s"]
+            row["fully_certified_s_from_original"] = row[
+                "best_certified_i2_total_from_q0_s"
+            ]
+    row["fixed_map_obstructions"] = proofs
+    row["native_final_signing_status"] = (
+        "excluded_on_this_map"
+        if proofs
+        else "approved"
+        if row["fully_certified_s"] is not None
+        else "pending_or_no_final_certificate"
+    )
+    row["within_60s_from_original"] = (
+        False
+        if proofs
+        else (
+            row["fully_certified_s_from_original"] <= 60
+            if row["fully_certified_s_from_original"] is not None
+            else None
+        )
+    )
+
+
 def make(root):
     d = root / STUDY / "612_round10"
     records = []
@@ -122,6 +219,7 @@ def make(root):
                 centres_world_m=FLANGE_CENTERS.tolist(),
                 mask_treated_as_free=m["mask_forced_free"],
             )
+            production_result(p, row)
             records.append(row)
     save_json(d / "j3/s6.json", supports)
     save_json(d / "j3/matrix.json", records)
@@ -145,6 +243,11 @@ def make(root):
                 "limiting_grid_indices",
                 "limiting_speed_rad_s",
                 "minimum_sampled_terminal_missing",
+                "final_status",
+                "full_certified_duration_s",
+                "full_certified_from_original_q0_s",
+                "within_60s",
+                "proofs",
             ]
         )
         for r in records:
@@ -168,6 +271,11 @@ def make(root):
                     w.get("index"),
                     w.get("v_lim_rad_s"),
                     r["minimum_missing_at_sampled_goal"],
+                    r["native_final_signing_status"],
+                    r["fully_certified_s"],
+                    r["fully_certified_s_from_original"],
+                    r["within_60s_from_original"],
+                    "|".join(r["fixed_map_obstructions"]),
                 ]
             )
     return records
