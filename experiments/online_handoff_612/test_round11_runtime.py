@@ -14,6 +14,30 @@ from round11_dual_clock import ClockPairs
 
 
 class StagingTests(unittest.TestCase):
+    def test_c5_review_client_checks_source_and_both_catkin_entries(self):
+        from round11_runtime import register_review_client
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "cpp_forbidden_voxel_gpu_shadow_node"
+            rel = Path("devel/lib/care_collision_cdf") / name
+            public = root / "runtime" / rel
+            private = root / "runtime/devel/.private/care_collision_cdf/lib/care_collision_cdf" / name
+            original, frozen = root / "baseline" / name, root / "native" / name
+            for entry in (original, frozen, public, private):
+                entry.parent.mkdir(parents=True)
+                entry.write_bytes(b"historical" if entry == original else b"review-priority")
+            frozen_build = dict(binaries={str(rel): dict(file=str(frozen), sha256=digest(frozen))})
+            initial = dict(client_binary=str(original), client_binary_sha256=digest(original))
+            received = dict(initial)
+            register_review_client(received, root / "runtime", frozen_build)
+            self.assertEqual(received, dict(client_binary=str(public), client_binary_sha256=digest(frozen)))
+            with self.assertRaises(ValueError):
+                register_review_client(dict(initial, client_binary_sha256=digest(frozen)), root / "runtime", frozen_build)
+            private.write_bytes(b"wrong file")
+            with self.assertRaises(ValueError):
+                register_review_client(dict(initial), root / "runtime", frozen_build)
+
     def test_historical_box_schema_observes_the_actual_registered_sdf(self):
         from round11_runtime import historical_box_scene
 

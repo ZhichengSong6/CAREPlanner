@@ -36,6 +36,21 @@ C_FLAGS = (
     "CARE_REQUEST_INVARIANT", "CARE_GCDF_REVIEW_PRIORITY", "CARE_SOLVER_MARGIN_CONSISTENT",
 )
 
+def register_review_client(deployment, runtime, build):
+    """Bind the worker client's executable check to the registered C5 native build."""
+    name = "cpp_forbidden_voxel_gpu_shadow_node"
+    relative = Path("devel/lib/care_collision_cdf") / name
+    installed = runtime / relative
+    catkin_private = runtime / "devel/.private/care_collision_cdf/lib/care_collision_cdf" / name
+    record = build["binaries"][str(relative)]
+    expected = record["sha256"]
+    if any(digest(p) != expected for p in (Path(record["file"]), installed, catkin_private)):
+        raise ValueError("The C5 review client differs from its frozen native build")
+    previous = Path(deployment["client_binary"])
+    if previous.name != name or digest(previous) != deployment["client_binary_sha256"]:
+        raise ValueError("The input review client differs from its deployment identity")
+    deployment.update(client_binary=str(installed), client_binary_sha256=expected)
+
 
 def c5_flags(workspace):
     directory = workspace / STUDY / "612_round11/c"

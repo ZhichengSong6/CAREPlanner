@@ -517,12 +517,14 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 os.replace(temp,entry)
                 changed.append(Path(directory)/name)
         if registered:
-            from round11_runtime import install_science
+            from round11_runtime import install_science, register_review_client
             report = read(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"]))
             if report["pipeline"] != registered["pipeline"] or Path(report["source_tree"]).resolve() != checkout.resolve():
                 raise ValueError("Unregistered scientific executable selection")
             additions, relays = install_science(workspace, runtime, checkout, registered, report)
             changed.extend(additions)
+            if registered["stage"] == "c5":
+                register_review_client(deployment, runtime, report)
             deployment["round11_source_lineage"] = dict(
                 registered=registered, native_build_sha256=digest(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"])),
                 instrumented=report["changed_sources"], actual_python_entry_sources=relays)
