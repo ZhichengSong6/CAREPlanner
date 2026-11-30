@@ -494,6 +494,10 @@ def main():
     )
     out.mkdir(exist_ok=True, parents=True)
     save(out / "stage_comparison.json", report)
+    if args.score:
+        from freeze_c5_selection import freeze
+
+        freeze(directory, originals, gate)
     from c_group_diagnostics import diagnostics
 
     diagnostics(out, rows)
