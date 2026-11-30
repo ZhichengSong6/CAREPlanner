@@ -17,6 +17,8 @@ def summary(root,checkout):
             physical=directory/'floor'/tag/(tag+'_summary.json')
             floor=load(physical) if physical.exists() else None
             audit=native.get('result',{})
+            window=audit.get('benchmark_window',{});arm=window.get('start_ros_ns')
+            pose=window.get('first_qualified_pose_ros_ns');rest=window.get('first_confirmed_terminal_rest_ros_ns')
             records.append(dict(group=row['group'],tag=tag,rtf=row['rtf'],
                 release_eligible=False,diagnostic=True,arrival=row['strict_success'],
                 final_error_cm=100*row['final_position_error_m'],validity_reason=row['reason'],
@@ -26,6 +28,10 @@ def summary(root,checkout):
                 execution_negative_reports=audit.get('execution_vbc',{}).get('unsafe'),
                 measured_below_h_frames=floor['below_h_frames'] if floor else None,
                 commits=audit.get('commits'),
+                moving_contact_frames=row.get('moving_contact_frames'),
+                physics_ticks=row.get('physics_ticks'),expected_physics_ticks=row.get('expected_physics_ticks'),
+                arrival_sim_s=(pose-arm)/1e9 if pose is not None and arm is not None else None,
+                terminal_rest_sim_s=(rest-arm)/1e9 if rest is not None and arm is not None else None,
                 prior_cells_note='1229 observed, not the requested 1227' if row['group']=='M1' else str(row.get('native_locked_prior_cells') or '291'),
                 actual_mapper_ray_topic=row.get('actual_mapper_ray_topic'),
                 cold_gate_records=len(row.get('initial_prior_records',[]))))
@@ -41,7 +47,14 @@ def summary(root,checkout):
                              for cause,seconds in entry['exclusive_sim_s'].items())
     boxes=[load(p) for p in sorted((directory/'near_native_join_complete').glob('*native_guard.json'))]
     conflicts=load(directory/'qp_conflicts.json')
+    cohort_summary=[]
+    for group in sorted(set(r['group'] for r in records)):
+        rows=[r for r in records if r['group']==group]
+        cohort_summary.append(dict(group=group,completed_windows=len(rows),arrivals=sum(bool(r['arrival']) for r in rows),
+            rtf_range=[min(r['rtf'] for r in rows),max(r['rtf'] for r in rows)],
+            note='All are diagnostic; M1 has a prior-count mismatch. XF1 rows without a cold gate are not matched controls.'))
     report=dict(
+        cohort_summary=cohort_summary,
         status='partial_not_released',source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=checkout,text=True).strip(),
         baseline_commit='d38ac71',windows=records,
         findings=[
@@ -64,6 +77,7 @@ def summary(root,checkout):
             RTF_release_windows=sum(r['rtf']>=.9 for r in records),
             H2_started=False,E2_implemented=False,F_started=False,
             promotion=dict(corrected_plus_G=False,all_free_plus_recovery=False,start_recovery=False)),
+        frozen_geometry_comparison=load(directory/'frozen_geometry_comparison.json'),
         obligation_margin=load(directory/'obligation_margin_timeline.json'),
         qp_family_ablations=load(directory/'qp_family_ablation.json'),
         qp_minimal_subsystems=[dict(tag=r['tag'],rows=len(r['conflicts']),families=sorted(set(c['family'] for c in r['conflicts'])),
@@ -86,6 +100,14 @@ def summary(root,checkout):
             'Near-plane fixtures and all interrupted launcher attempts are retained separately from the selected completed cohort rows.',
             'No map throughput semantics, pixel stride, frame rate, sensor range, hard floor, final GCDF/VBC checks, or freshness limits were relaxed.',
         ])
+    xf1=[r for r in records if r['group']=='XF1' and r['cold_gate_records']>0]
+    successes=sum(bool(r['arrival']) for r in xf1)
+    report['conditional_XF1']=dict(completed_matched_windows=len(xf1),arrivals=successes,
+        XF2_and_frozen_B1_triggered=len(xf1)==3 and successes<=1,
+        note='Larger-prior frozen success is diagnostic and does not promote the 612 stack or change the main 291-cell prior.')
+    if len(xf1)==3 and successes>=2:
+        report['findings'].append('Matched XF1 restored frozen-planner arrival in '+str(successes)+'/3 windows with current evidence and 1227 prior cells. XF2 and frozen-B1 were not triggered by the registered sequence.')
+        report['incomplete'][1]='B: XF1 completed; XF2 and frozen-B1 are not triggered after XF1 reaches at least two arrivals. The 612 M1 1229-versus-1227 mismatch remains unqualified.'
     save(directory/'round13_report.json',report)
     print(json.dumps(dict(status=report['status'],completed_diagnostic_windows=len(records),release_windows=report['gates']['RTF_release_windows'])))
 
