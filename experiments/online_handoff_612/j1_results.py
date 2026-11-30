@@ -342,11 +342,50 @@ def independent_floor(directory, windows):
     return receipt_rows
 
 
+def publish_floor(directory, windows):
+    rows = independent_floor(directory, windows)
+    extra = {}
+    for r in rows:
+        alarms = r["native_alarms"]
+        proof = r["continuous_geometry"] or {}
+        unmatched = alarms - proof.get("confirmed_above_h", 0)
+        lo, upper = r["native_floor_violation_bounds"]
+        hi = min(upper, unmatched)
+        if lo > hi:
+            raise ValueError(
+                "Opposing direct and interval floor evidence in " + r["tag"]
+            )
+        extra[r["tag"]] = dict(
+            S3_independent_receipts_above_h=alarms - unmatched,
+            S3_geometric_violation_lower=lo,
+            S3_geometric_violation_upper=hi,
+            S3_geometric_floor_status="fail" if lo else "unresolved" if hi else "pass",
+            S3_certified_minimum_m=proof.get("closest_proved_lower_bound_m"),
+            S3_continuous_source_sha256=proof.get("proof_sha256"),
+        )
+    source = directory / "i3a/windows.csv"
+    with source.open() as f:
+        native = list(csv.DictReader(f))
+    if len(native) != len(rows) or {r["tag"] for r in native} != set(extra):
+        raise ValueError("Window and continuous floor evidence differ")
+    merged = [dict(r) for r in native]
+    for item in merged:
+        item.update(extra[item["tag"]])
+    temp = source.with_suffix(".floor.tmp")
+    with temp.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(merged[0]))
+        writer.writeheader()
+        writer.writerows(merged)
+    temp.replace(source)
+    save(directory / "i3a/native_vs_continuous_floor.json", rows)
+    return rows
+
+
 def summarize(root, directory):
     physical = release(root, directory)
     tasks = task_rows(directory, physical["windows"])
     directed = directed_rows(directory, physical["windows"])
-    floor = independent_floor(directory, physical["windows"])
+    floor = publish_floor(directory, physical["windows"])
     v = load(directory / "v1_gate.json")
     data = dict(
         qualified_independent_brakes=v["verified_independent"],
