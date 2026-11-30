@@ -46,7 +46,7 @@ class OracleStep {
     return out;
   }
 
-  void load(const std::string& path,const std::string& expected) {
+  void load(const std::string& path,const std::string& expected,bool handoff_only=false) {
     std::ifstream input(path,std::ios::binary);
     if (!input || expected.size()!=64) throw std::runtime_error("missing_oracle_step_identity");
     const std::string bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
@@ -60,7 +60,7 @@ class OracleStep {
     for (int j=0;j<3;++j) {
       if (cell[j]<0 || !std::isfinite(center[j])) throw std::runtime_error("oracle_step_cell");
     }
-    index_=cell;center_=center;q_=q;sha_=expected;maps_.clear();
+    index_=cell;center_=center;q_=q;sha_=expected;handoff_only_=handoff_only;maps_.clear();
   }
 
   // Retain the state of this single pinned cell, with its authentic full-grid stamp.
@@ -69,7 +69,7 @@ class OracleStep {
     const Stamp stamp=cloud.header.stamp.toNSec();
     if (!enabled() || !stamp || (!maps_.empty() && stamp<latestMap())) return;
     const auto x=index_[0],y=index_[1],z=index_[2];
-    bool unknown=false;
+    bool admissible=false;
     if (cloud.header.frame_id=="base_link" && TrackingEvidenceGrid::valid(cloud) &&
         unsigned(x)<cloud.height && unsigned(y)<cloud.width && unsigned(z)<cloud.fields[4].count) {
       std::array<double,4> column{};
@@ -77,11 +77,12 @@ class OracleStep {
       const double res=column[3];column[2]+=z*res;
       bool lattice=std::isfinite(res) && std::abs(res-.05)<1e-10;
       for (int j=0;j<3;++j) lattice=lattice && std::isfinite(column[j]) && std::abs(column[j]-center_[j])<1e-8;
-      unknown=lattice && TrackingEvidenceGrid::state(cloud,x,y,z)==0;
+      const auto state=TrackingEvidenceGrid::state(cloud,x,y,z);
+      admissible=lattice && (state==0 || (handoff_only_ && state==1));
     }
     // If the same stamp has conflicting native evidence it cannot certify UNKNOWN.
-    if (!maps_.empty() && maps_.back().first==stamp) {maps_.back().second &= unknown;return;}
-    maps_.emplace_back(stamp,unknown);
+    if (!maps_.empty() && maps_.back().first==stamp) {maps_.back().second &= admissible;return;}
+    maps_.emplace_back(stamp,admissible);
     while (maps_.size()>32 || stamp-maps_.front().first>100000000ULL) maps_.pop_front();
   }
 
@@ -109,6 +110,7 @@ class OracleStep {
   }
 
  private:
+  bool handoff_only_ = false;
   std::string sha_;
   Cell index_{};
   std::array<double,3> center_{};

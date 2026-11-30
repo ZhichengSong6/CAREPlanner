@@ -54,5 +54,14 @@ int main(int argc,char** argv) {
   assert(test(1040000000,1050000000).empty());
   grid.header.frame_id="unbound";step.map(grid);
   assert(test(1040000000,1050000000)=="oracle_cell_not_unknown");
+  step.load(path,sha,true);
+  grid.header.frame_id="base_link";
+  grid.header.stamp.fromNSec(1000000000);
+  grid.data[offset]=1;
+  step.map(grid);
+  assert(test(1000000000,1050000000).empty());
+  grid.data[offset]=2;
+  step.map(grid);
+  assert(test(1000000000,1050000000)=="oracle_cell_not_unknown");
   std::cout<<"Pinned G4 offer verified for "<<cell[0]<<','<<cell[1]<<','<<cell[2]<<" sha256="<<sha<<'\n';
 }

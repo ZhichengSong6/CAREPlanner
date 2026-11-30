@@ -172,6 +172,9 @@ class ViewpointRuntime:
         self.oracle_reference_epoch = None
         self.oracle_first_exposure_ns = None
         self.finish_certified_path = os.getenv("CARE_J1_FINISH_CERTIFIED_PATH") == "true"
+        self.fixed_handoff_diagnostic = os.getenv("CARE_FIXED_HANDOFF_DIAGNOSTIC") == "true"
+        if self.fixed_handoff_diagnostic and not (self.finish_certified_path and os.getenv("CARE_J1_REGISTERED_PROFILE_SHA256")):
+            raise ValueError("The fixed handoff diagnostic requires a registered certified path")
         if self.finish_certified_path and any(os.getenv(k) != "true" for k in (
                 "CARE_ORACLE_STEP", "CARE_CERTIFIED_PATH_EXEC", "CARE_CERTIFIED_SPEED_PROFILE", "CARE_UNIFIED_MARGIN")):
             raise ValueError("J1 requires the directed certified path and unified safety checks")
@@ -307,7 +310,8 @@ class ViewpointRuntime:
         source = self.grid["stamp_ns"]
         if not 0 <= now_ns - source <= 100000000 or self.request.get_num_connections() == 0:
             return
-        if self.grid["state"][cell] != 0:
+        target_state = int(self.grid["state"][cell])
+        if target_state != 0 and not (getattr(self,"fixed_handoff_diagnostic",False) and target_state == 1):
             self.log("directed_step_unavailable", reason="target_already_known", cell=cell, map_ns=source)
             self.oracle_finished = True
             return
@@ -332,7 +336,7 @@ class ViewpointRuntime:
                            wall=wall, accepted=False, updates=[], ended=False, proven=set(), counts={})
         request = dict(action="offer", id=ident, token=token, epoch=self.epoch, q=spec["q"],
                        center=spec["center"], cell=list(cell), frontier_stamp_ns=source,
-                       oracle_sha=spec["sha"], oracle_map_state="unknown")
+                       oracle_sha=spec["sha"], oracle_map_state="free" if target_state else "unknown")
         if os.getenv("CARE_CERTIFIED_PATH_EXEC")=="true" and (self.oracle.get("experiment")=="target_sequence" or os.getenv("CARE_CERTIFIED_SPEED_PROFILE")=="true"):
             request["experiment"]="target_sequence"
             request["certified_joint_speed"]=self.oracle["speed"]
@@ -353,6 +357,7 @@ class ViewpointRuntime:
             if self.active:
                 self.resolve()
                 if (self.active and self.active["accepted"] and not self.active["ended"] and
+                        not getattr(self,"fixed_handoff_diagnostic",False) and
                         not (self.active.get("first_path_observation") and self.check_latched_map(self.active,rospy.Time.now().to_nsec())) and
                         self.grid is not None and self.grid["state"][self.active["cell"]]!=0):
                     # The map writer and original packet may be delivered in

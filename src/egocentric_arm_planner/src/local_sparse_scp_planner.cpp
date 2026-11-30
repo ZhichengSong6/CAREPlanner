@@ -571,7 +571,13 @@ bool LocalSparseSCPPlanner::initialize(
       ROS_ERROR("Oracle step requires viewpoint goals and the unified physical margin");return false;
     }
     const char* file=std::getenv("CARE_ORACLE_STEP_FILE"),*sha=std::getenv("CARE_ORACLE_STEP_SHA256");
-    try {oracle_step_.load(file ? file : "",sha ? sha : "");}
+    const char* diagnostic=std::getenv("CARE_FIXED_HANDOFF_DIAGNOSTIC");
+    const bool handoff_only=diagnostic && std::string(diagnostic)=="true";
+    if (handoff_only && (!certified_path_exec_enabled_ ||
+        !std::getenv("CARE_J1_REGISTERED_PROFILE_FILE") || !std::getenv("CARE_J1_REGISTERED_PROFILE_SHA256"))) {
+      ROS_ERROR("Fixed handoff diagnostic requires a registered certified path"); return false;
+    }
+    try {oracle_step_.load(file ? file : "",sha ? sha : "",handoff_only);}
     catch(const std::exception& err) {ROS_ERROR_STREAM("[ORACLE_STEP] invalid source: "<<err.what());return false;}
     oracle_step_map_sub_=nh_.subscribe<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,16,
         [this](const sensor_msgs::PointCloud2ConstPtr& cloud) {
