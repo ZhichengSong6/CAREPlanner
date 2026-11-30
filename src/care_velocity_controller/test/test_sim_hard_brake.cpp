@@ -5,7 +5,8 @@
 using namespace care_sim_brake;
 
 TEST(SimBrake, PositiveSimulatorIdentityAndOwner) {
-  EXPECT_TRUE(simulatorOnly(true,true,"/usr/bin/gzserver"));
+  EXPECT_TRUE(simulatorOnly(true,true,"/proc/self/exe","/proc/self/exe"));
+  EXPECT_FALSE(simulatorOnly(true,true,"/proc/self/exe","/bin/sh"));
   EXPECT_FALSE(simulatorOnly(true,true,"/usr/sbin/ros_control"));
   EXPECT_FALSE(simulatorOnly(true,false,"gzserver"));
   EXPECT_FALSE(simulatorOnly(false,true,"gzserver"));

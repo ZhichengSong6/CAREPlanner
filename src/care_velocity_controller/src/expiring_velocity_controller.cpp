@@ -35,10 +35,8 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
       core_.validate();
       const char* requested=std::getenv("CARE_HARD_BRAKE");
       if(requested && std::string(requested)=="true") {
-        char executable[4096]; const ssize_t n=::readlink("/proc/self/exe",executable,sizeof(executable));
         bool sim_time=false; nh.getParam("/use_sim_time",sim_time);
-        if(n<=0 || n>=static_cast<ssize_t>(sizeof(executable)) ||
-           !care_sim_brake::simulatorOnly(true,sim_time,std::string(executable,n))) {
+        if(!care_sim_brake::simulatorOnly(true,sim_time,"/proc/self/exe")) {
           ROS_ERROR("CARE_HARD_BRAKE requires the Gazebo server and simulation clock"); return false;
         }
         const char* fraction=std::getenv("CARE_HARD_BRAKE_FRACTION");

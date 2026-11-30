@@ -6,15 +6,18 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <sys/stat.h>
 
 namespace care_sim_brake {
 
 using Joints = std::array<double, 7>;
 constexpr double ramp_s = .050;
 
-inline bool simulatorOnly(bool requested, bool simulated_clock, const std::string& executable) {
-  return requested && simulated_clock &&
-      executable.substr(executable.find_last_of('/') + 1) == "gzserver";
+inline bool simulatorOnly(bool requested, bool simulated_clock, const char* running,
+                          const char* installed="/usr/bin/gzserver") {
+  struct stat actual{}, known{};
+  return requested && simulated_clock && ::stat(running,&actual)==0 && ::stat(installed,&known)==0 &&
+      S_ISREG(actual.st_mode) && actual.st_dev==known.st_dev && actual.st_ino==known.st_ino;
 }
 
 inline std::uint64_t parseOwner(const std::string& tag, const char* prefix) {

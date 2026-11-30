@@ -85,7 +85,23 @@ def check_collect(root,out,cohort):
         if freeze["sha256"]!=sha(out/"measured_brake_envelope.json") or freeze["training_trials"]!=600:
             raise ValueError("A physical 600-trial training-only freeze is required")
         start["model_sha256"]=freeze["sha256"]
-    immutable(out/cohort/"pre_exposure.json",start)
+    receipt=out/cohort/"pre_exposure.json"
+    if receipt.exists() and read(receipt)!=start:
+        old=read(receipt)
+        session_logs=list((out/cohort/"sessions").glob("*/trials.log"))
+        metadata=[read(f.parent/"provenance.json") for f in session_logs]
+        if (cohort!="main" or not session_logs or any((out/cohort/"trials").glob("*.json")) or
+            {k:v for k,v in old.items() if k!="build"}!={k:v for k,v in start.items() if k!="build"} or
+            any("RuntimeError: Watchdog controller not active" not in f.read_text(errors="replace") for f in session_logs) or
+            any(x.get("build_sha256")!=old["build"] for x in metadata)):
+            raise ValueError("A J5 control revision cannot alter an exposed cohort")
+        immutable(out/cohort/"pre_exposure_revisions"/(old["build"]+".json"),old)
+        immutable(out/cohort/"pre_exposure_revisions"/(start["build"]+"_reason.json"),dict(
+            old=old["build"],new=start["build"],captured_trials=0,prior_startup_logs={str(f):sha(f) for f in session_logs},
+            reason="Gazebo's versioned system executable resolves through the distribution symlink; compare OS inode."))
+        save_json(receipt,start)
+    else:
+        immutable(receipt,start)
     return prefix
 
 
