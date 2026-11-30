@@ -18,6 +18,7 @@ PORT = Path(__file__).with_name("round11_clock_port")
 PATCHED = "014cd71"
 ORIGINAL = "b52b998"
 LEASE_REVISION = "f7c409c"
+SIGNING_REVISION = "9f2ca19"
 LEASE_FILES = tuple("src/egocentric_arm_planner/scripts/" + name for name in
                     ("candidate_admission.py", "optimized_trajectory_continuity_node.py"))
 HELPERS = (
@@ -41,8 +42,23 @@ def source_bound_lease(rel, data):
     with tempfile.TemporaryDirectory() as temp:
         src=Path(temp)/"old"
         src.write_bytes(data)
-        return subprocess.run(["patch", "-f", "-s", "--fuzz=0", "--reject-file", temp+"/reject",
+        result=subprocess.run(["patch", "-f", "-s", "--fuzz=0", "--reject-file", temp+"/reject",
                                "-o","-",str(src)],input=delta,stdout=subprocess.PIPE,check=True).stdout
+    return signing_lease(rel,result)
+
+
+def signing_lease(rel,data):
+    if not rel.endswith("optimized_trajectory_continuity_node.py"):
+        return data
+    anchor=b"                                self._verification_safe_count += 1\n"
+    following=b"                            if committed is not None:\n"
+    change_from=anchor+following
+    source=git("show",SIGNING_REVISION+":"+rel)
+    begin=source.index(b"                                deadline_ns = (self._admission_entries.get(")
+    end=source.index(following,begin)
+    if data.count(change_from)!=1:
+        raise ValueError("Unexpected native signing branch in frozen receiver")
+    return data.replace(change_from,source[begin:end]+following)
 
 
 def install(tree):
@@ -106,6 +122,8 @@ def install(tree):
         changes[target]=fixed
         record=receipts.setdefault(rel,dict(before=digest(data)))
         record.update(after=digest(fixed),transport_before=digest(data),transport_revision=LEASE_REVISION)
+        if rel.endswith("optimized_trajectory_continuity_node.py"):
+            record["signing_revision"]=SIGNING_REVISION
     for target, data in changes.items():
         target.parent.mkdir(exist_ok=True, parents=True)
         # Frozen runtimes may contain symlinks or hardlinks to the release.
