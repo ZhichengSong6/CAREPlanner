@@ -153,6 +153,14 @@ def report(root):
         lines.append(
             f"- 单独选择{cell}的最早路线，第一次融合在 {a:.3f} s，{phase}。该次完整观测后的八头结束时刻为 {b:.3f} s。"
         )
+    for cell, k in sorted(deps["independent_best_by_cell"].items()):
+        geometry = k.get("first_exposure_geometry")
+        if geometry:
+            clearance = 1000 * geometry["best_first_sample_distance_to_cell_face_m"]
+            steps = "、".join(map(str, geometry["lattice_steps"]))
+            lines.append(
+                f"- {cell} 首次有 {geometry['native_writing_pixels']} 个原生像素写入，实际反射物是地面。射线上第 {steps} 个 25 mm 离散自由采样点进入该格，距最近格面 {clearance:.4f} mm。该余量描述参考姿态上可复算的光学见证。"
+            )
     more = deps.get("same_bag_recording")
     if more and more["best_by_cell"]:
         for cell, t in sorted(more["best_by_cell"].items()):

@@ -13,6 +13,7 @@ from i4_dynamic_gap import ProfileAudit
 from i4_goal_observations import audit_evidence_timing
 from i4_replay_profile import Curve, writing_rows
 from j4_causal_exploration import advance_native
+from j4_prerequisite_evidence import sample_interior
 from oracle_exploration import STUDY, read
 from oracle_source_clock import ExposureClock
 from slow_motion_attribution import archive_case
@@ -109,6 +110,20 @@ def run(root, sources):
             ]
             if not pixels:
                 raise ValueError("Target changed without a genuine native sample")
+            still_q = curve.final
+            body, headframes = s.optics.frames(still_q[None])
+            still_hits = [
+                v
+                for v in writing_rows(s, body[0], headframes[0, event["head"]], cell)
+                if v["free"]
+            ]
+            valid_hold_frames = [
+                e
+                for e in data["head_source_identities"]
+                if e["head"] == event["head"]
+                and e["relative_ns"] * 1e-9 >= curve.total
+                and e["fused_stamp_ns"] <= data["window_end_ros_ns"]
+            ]
             found[cell] = dict(
                 first_fused_s=event["fused_s"],
                 source_stamp_ns=event["physical_stamp_ns"],
@@ -117,6 +132,9 @@ def run(root, sources):
                 head=event["head"],
                 q=q.tolist(),
                 native_pixels=pixels,
+                first_exposure_geometry=sample_interior(cell, pixels),
+                hold_geometry=sample_interior(cell, still_hits),
+                same_recording_hold_head_frames=len(valid_hold_frames),
                 during_original_benchmark_window=event["fused_stamp_ns"]
                 <= old["window_end_ros_ns"],
             )

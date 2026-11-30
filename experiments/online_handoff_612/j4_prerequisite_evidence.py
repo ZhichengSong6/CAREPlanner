@@ -4,9 +4,45 @@ import csv
 import gzip
 import json
 from pathlib import Path
+import numpy as np
+from h4_scene import replay
 from calibrate_tracking_envelope import save_json, sha
 from i4_replay_profile import Curve, writing_rows
 from oracle_exploration import read
+
+
+def sample_interior(cell, rows):
+    centre = replay.COORDS[cell]
+    margins = [
+        float(
+            np.min(
+                0.5 * replay.RES
+                - np.abs(np.asarray(r["first_target_sample_m"]) - centre)
+            )
+        )
+        for r in rows
+    ]
+    return dict(
+        native_writing_pixels=len(rows),
+        surfaces=sorted({r["surface"] for r in rows}),
+        lattice_steps=sorted(
+            {
+                int(
+                    round(
+                        float(
+                            np.linalg.norm(
+                                np.asarray(r["first_target_sample_m"])
+                                - r["adapted_start_m"]
+                            )
+                            / 0.025
+                        )
+                    )
+                )
+                for r in rows
+            }
+        ),
+        best_first_sample_distance_to_cell_face_m=max(margins, default=None),
+    )
 
 
 def shared_receipts(scene, folder):
@@ -103,6 +139,7 @@ def shared_receipts(scene, folder):
             curve_sha256=sha(f),
             source=via,
             native_writing_rows=hits,
+            first_exposure_geometry=sample_interior(cell, hits),
         )
     pair = [
         r for r in records if all(cell in r["first_fused_by_cell"] for cell in targets)
