@@ -102,7 +102,7 @@ def keep_recording_after_directed_session(body):
 
 
 def require_revised_processes_before_arm(body):
-    anchor = "            arm_pub = prepare_arm(args.required_recorder,"
+    anchor = "            arm_pub = prepare_arm(args.required_recorder"
     if body.count(anchor) != 1:
         raise ValueError("Cannot bind the repaired process identities to the real task arm")
     return body.replace(anchor,

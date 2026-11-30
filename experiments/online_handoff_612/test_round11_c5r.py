@@ -97,9 +97,10 @@ class RevisedTrialTests(unittest.TestCase):
         from round11_live_identity import await_c5r_processes, C5_PUBLISHERS
         from round11_runtime import require_revised_processes_before_arm
 
-        marker = "            arm_pub = prepare_arm(args.required_recorder, timeout_s=20)"
-        injected = require_revised_processes_before_arm(marker)
-        self.assertLess(injected.index("await_c5r_processes(repo"), injected.index(marker))
+        for marker in ("            arm_pub = prepare_arm(args.required_recorder)",
+                       "            arm_pub = prepare_arm(args.required_recorder, timeout_s=20)"):
+            injected = require_revised_processes_before_arm(marker)
+            self.assertLess(injected.index("await_c5r_processes(repo"), injected.index(marker))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             client = "devel/lib/care_collision_cdf/cpp_forbidden_voxel_gpu_shadow_node"
