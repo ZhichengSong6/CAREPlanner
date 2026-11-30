@@ -76,6 +76,7 @@ def ensure_scores(root, directory, originals, tags):
     from c1_hold_timeline import score as hold
     from c2_score_window import score as invariant
     from c3_queue_score import score as queue
+    from c3_admission_latency import score as review_latency
     from c4_rejection_causes import score as refusals
     from c_audit_admission_expiry import score as expiry
     from c_intervention_provenance import record as intervention
@@ -118,6 +119,20 @@ def ensure_scores(root, directory, originals, tags):
             "mode_qualified_latch_attribution"
         ):
             hold(root, stage, out / "c1", tag)
+        latency = out / "admission_review" / (tag + ".json")
+        if r["spec"]["group"] in ("B4", "B5", "C5") and not latency.is_file():
+            measured = read(out / "c1" / tag / "summary.json")
+            latency.parent.mkdir(exist_ok=True, parents=True)
+            save(
+                latency,
+                review_latency(
+                    archive,
+                    stage / "timing" / tag,
+                    tag,
+                    measured["window_start_ros_ns"],
+                    measured["window_end_ros_ns"],
+                ),
+            )
         if not (out / "lease_audit" / (tag + ".json")).is_file():
             expiry(root, stage, tag, out / "lease_audit")
         original = stage / "metrics" / tag / "window_scores" / (tag + ".json")
@@ -461,7 +476,7 @@ def markdown(directory, report):
             gate["unresolved"],
         ),
         "",
-        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟分位数与队深](gcdf_queue_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[重复阻签的连杆与体素、距离与所需裕量](speed_margin_blockers.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
+        "逐项分母与缺测界限见 [逐窗表](stage_comparison.csv) 和 [完整数据](stage_comparison.json)。分组结果提供 [保持时长中位数与范围](hold_by_group.csv)、[GCDF 双时钟队深与分位数](gcdf_queue_dual_clock.csv)、[GCDF/VBC 整阶段双时钟耗时](review_stage_dual_clock.csv)、[求解后结果与各自分母](postsolve_outcomes.csv)、[重复阻签的连杆与体素、距离与所需裕量](speed_margin_blockers.csv)、[C5 三项开关的实际进程与求解器迭代](processes/) 和 [第十轮同流程回放](round10_replay_summary.json)。",
     ]
     (out / "report.md").write_text("\n".join(lines) + "\n")
 

@@ -59,6 +59,7 @@ def diagnostics(out, rows):
     group_fields = ("group", "kind", "case", "scene")
     groups = defaultdict(list)
     queue_rows = []
+    stage_rows = []
     reject_rows = []
     blocker_rows = []
     wait_rows = []
@@ -69,6 +70,12 @@ def diagnostics(out, rows):
             continue
         tag = row["tag"]
         ident = dict(common, tag=tag, repeat=row["repeat"], seed=row["seed"])
+        latency = load_if(out / "admission_review" / (tag + ".json"))
+        for phase, elapsed in latency.get("stats", {}).items():
+            for clock in ("elapsed_sim_ms", "interpolated_wall_ms"):
+                stage_rows.append(
+                    dict(ident, review=phase, metric=clock, **elapsed[clock])
+                )
         q = load_if(out / "c3" / (tag + ".json"))
         for channel, samples in q.get("queue", {}).items():
             for measurement, dist in samples["distribution"].items():
@@ -130,6 +137,11 @@ def diagnostics(out, rows):
         out / "hold_by_group.csv",
         list(group_fields) + ["registered", "measure", "n", "median", "min", "max"],
         wait_rows,
+    )
+    csv_table(
+        out / "review_stage_dual_clock.csv",
+        common + ["review", "metric", "n", "p50", "p90", "p99", "max"],
+        stage_rows,
     )
     csv_table(
         out / "gcdf_queue_dual_clock.csv",
