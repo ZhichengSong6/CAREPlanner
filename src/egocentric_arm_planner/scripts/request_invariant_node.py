@@ -10,6 +10,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
 from trajectory_msgs.msg import JointTrajectory
 from care_velocity_controller.msg import CommandStatus
+from egocentric_arm_planner.msg import CandidateTransfer
 from urdf_parser_py.urdf import URDF
 from compute_ee_workspace_bounds import (
     find_chain_joints,
@@ -104,13 +105,21 @@ class Node:
                 queue_size=50,
             ),
             rospy.Subscriber(
+                rospy.get_param(
+                    "~transfer_topic", TOPIC + "/candidate_trajectory/transfer"
+                ),
+                CandidateTransfer,
+                self.transfer_cb,
+                queue_size=50,
+            ),
+            rospy.Subscriber(
                 rospy.get_param("~committed_topic", SIGNED),
                 JointTrajectory,
                 self.trajectory_cb,
                 queue_size=20,
             ),
         ]
-        self.timer = rospy.Timer(rospy.Duration(0.01), self.tick)
+        self.timer = rospy.Timer(rospy.Duration(0.01), self.tick, reset=True)
 
     def target_cb(self, m):
         p = m.pose.position
@@ -197,6 +206,17 @@ class Node:
         with self.lock:
             self.signed.verdict(rospy.Time.now().to_nsec(), tokens(m.data))
 
+    def transfer_cb(self, m):
+        with self.lock:
+            self.signed.transfer(
+                rospy.Time.now().to_nsec(),
+                m.action,
+                m.session,
+                m.sequence,
+                m.trajectory.header.stamp.to_nsec(),
+                m.remaining_budget_s,
+            )
+
     def admission_cb(self, m):
         with self.lock:
             self.signed.admission(tokens(m.data))
@@ -222,10 +242,11 @@ class Node:
                     distance > 0.02 or np.arccos(np.clip(cos, -1.0, 1.0)) > 0.2
                 )
             busy = None
-            if self.signed.candidates:
+            review = self.signed.reviewing(now)
+            if self.planner and 0 <= now - self.planner[0] <= FRESH_NS:
+                busy = True if self.planner[1] else review
+            elif review is True:
                 busy = True
-            elif self.planner and 0 <= now - self.planner[0] <= FRESH_NS:
-                busy = self.planner[1]
             eligible = qualify(ready, after, outside)
             event = self.deadline.sample(now, self.revision, eligible, busy)
             owner = t[1].get("execution_stamp_ns", "0") if t else "unknown"

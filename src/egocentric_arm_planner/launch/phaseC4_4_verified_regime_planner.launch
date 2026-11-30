@@ -996,6 +996,7 @@
   <node if="$(optenv CARE_REQUEST_INVARIANT false)" pkg="egocentric_arm_planner"
         type="request_invariant_node.py" name="care_request_invariant" output="screen">
     <param name="admission_topic" value="$(arg commit_pipeline_candidate_topic)/admission_status"/>
+    <param name="transfer_topic" value="$(arg commit_pipeline_candidate_topic)/transfer"/>
     <param name="committed_topic" value="$(arg committed_trajectory_topic)"/>
     <param name="request_topic" value="$(arg local_scp_replan_request_topic)"/>
   </node>

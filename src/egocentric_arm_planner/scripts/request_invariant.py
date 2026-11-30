@@ -94,6 +94,41 @@ class Successors:
         self.last_consumed = 0
         self.candidates = {}
         self.terminal = set()
+        self.leases = {}
+
+    def transfer(self, now, action, session, sequence, raw_ns, remaining):
+        key = (str(session), str(sequence), str(raw_ns))
+        if not session or sequence <= 0 or raw_ns <= 0:
+            return
+        if action == "cancel":
+            self.candidates.pop(key, None)
+            self.leases.pop(key, None)
+            self.terminal.add(key)
+        elif (
+            action in ("offer", "deliver")
+            and key not in self.terminal
+            and math.isfinite(remaining)
+            and remaining > 0
+        ):
+            # Receiver time plus the producer's remaining budget is the latest
+            # possible expiry. Retries of the same owner never extend that bound.
+            end = now + int(remaining * NS)
+            self.leases[key] = min(self.leases.get(key, end), end)
+
+    def reviewing(self, now):
+        unbound = False
+        active = False
+        for key in tuple(self.candidates):
+            until = self.leases.get(key)
+            if until is None:
+                unbound = True
+            elif now < until:
+                active = True
+            else:
+                self.candidates.pop(key, None)
+                self.leases.pop(key, None)
+                self.terminal.add(key)
+        return True if active else None if unbound else False
 
     def trajectory(self, owner, t, motion_s):
         if owner > 0 and math.isfinite(motion_s) and motion_s >= 0:
@@ -127,6 +162,7 @@ class Successors:
         stage = row.get("admission_stage")
         if stage in ("terminal", "cancelled", "retired", "rejected", "expired"):
             self.candidates.pop(key, None)
+            self.leases.pop(key, None)
             self.terminal.add(key)
         elif (
             stage in ("offered", "received", "gcdf", "vbc") and key not in self.terminal

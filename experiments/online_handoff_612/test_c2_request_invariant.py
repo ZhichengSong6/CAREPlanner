@@ -36,6 +36,23 @@ class InvariantTest(unittest.TestCase):
         self.assertIsNone(g.sample(0, 1, False, None))
         self.assertEqual(g.clock_epoch, 1)
 
+    def test_authenticated_reviewer_lease_never_renews_on_retries(self):
+        a = Successors()
+        row = dict(
+            session="s",
+            sequence="2",
+            raw_candidate_stamp_ns="70",
+            admission_stage="gcdf",
+        )
+        a.admission(row)
+        self.assertIsNone(a.reviewing(10))
+        a.transfer(10, "offer", "s", 2, 70, 0.05)
+        self.assertTrue(a.reviewing(20))
+        a.transfer(40_000_010, "deliver", "s", 2, 70, 0.1)
+        self.assertFalse(a.reviewing(50_000_010))
+        a.admission(row)
+        self.assertFalse(a.reviewing(60_000_000))
+
     def test_live_signed_motion_requires_wire_and_its_own_accepted_audit(self):
         b = Successors()
         active = dict(
