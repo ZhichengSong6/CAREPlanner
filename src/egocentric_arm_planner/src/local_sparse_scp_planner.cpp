@@ -677,6 +677,12 @@ bool LocalSparseSCPPlanner::initialize(
   replan_request_sub_ = nh_.subscribe(
       replan_request_topic_, 10,
       &LocalSparseSCPPlanner::replanRequestCallback, this);
+  const char* invariant_recovery = std::getenv("CARE_REQUEST_INVARIANT_RECOVERY");
+  if (invariant_recovery && std::string(invariant_recovery) == "true") {
+    request_invariant_recovery_sub_ = nh_.subscribe(
+        replan_request_topic_ + "/invariant", 10,
+        &LocalSparseSCPPlanner::requestInvariantCallback, this);
+  }
   qp_retry_request_sub_ = nh_.subscribe(
       replan_request_topic_ + "/qp_retry", 10,
       &LocalSparseSCPPlanner::qpRetryRequestCallback, this);
@@ -1979,6 +1985,39 @@ void LocalSparseSCPPlanner::replanRequestCallback(
       << " recovery_attempts=" << safe_frontier_recovery_.attempts
       << " recovery_rejected=" << safe_frontier_recovery_.rejected
       << " recovery_generation=" << safe_frontier_recovery_.generation);
+}
+
+void LocalSparseSCPPlanner::requestInvariantCallback(const std_msgs::HeaderConstPtr& msg) {
+  if (!msg) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto now = ros::Time::now();
+  const auto age = (now - msg->stamp).toSec();
+  std::string outcome;
+  if (msg->stamp.isZero() || age < 0. || age > .100) {
+    outcome = "stale_request";
+  } else if (normal_reference_refresh_pending_ && !repair_mode_ && !probe_mode_) {
+    outcome = "normal_reference_refresh_pending";
+  } else if (plan_running_ || plan_requested_) {
+    outcome = "already_processing";
+  } else if (viewpoint_.id || terminal_retention_.armed || liveness_.terminal_reason != "none") {
+    outcome = "existing_viewpoint_or_terminal_owner";
+  } else {
+    requestPlanLocked("request_invariant");
+    if (!plan_requested_ && plan_request_reason_ == "repair_failed_candidate_hold" &&
+        !ladder_tracker_executing_ && !candidate_replacement_pending_ &&
+        !candidate_replacement_trigger_pending_ && state_evidence_retry_pending_.empty() &&
+        replan_ladder_.stage == ReplanLadder::Idle) {
+      // Keep the denied-candidate history and wake the existing changed-input
+      // ladder. Live replacement and state-evidence owners still get priority.
+      advanceReplanLadderLocked("request_invariant_failed_candidate", 0, 0, 0);
+    }
+    outcome = plan_requested_ ? "accepted" : plan_request_reason_;
+  }
+  ROS_INFO_STREAM("[REQUEST_INVARIANT_RECEIPT] sequence=" << msg->seq
+      << " requested_ns=" << msg->stamp.toNSec() << " received_ns=" << now.toNSec()
+      << " disposition=" << outcome << " running=" << plan_running_
+      << " requested=" << plan_requested_ << " plan_seq=" << plan_sequence_
+      << " mode_epoch=" << mode_epoch_);
 }
 
 void LocalSparseSCPPlanner::qpRetryRequestCallback(

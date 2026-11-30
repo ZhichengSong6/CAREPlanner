@@ -7,7 +7,7 @@ import numpy as np
 import rospy
 from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Header, String
 from trajectory_msgs.msg import JointTrajectory
 from care_velocity_controller.msg import CommandStatus
 from egocentric_arm_planner.msg import CandidateTransfer
@@ -55,9 +55,11 @@ class Node:
                 model, self.base, rospy.get_param("~ee_frame", "EE_link")
             )
         ]
+        self.recovery_enabled = os.getenv("CARE_REQUEST_INVARIANT_RECOVERY") == "true"
+        topic = rospy.get_param("~request_topic", TOPIC + "/replan_request")
         self.request = rospy.Publisher(
-            rospy.get_param("~request_topic", TOPIC + "/replan_request"),
-            Bool,
+            topic + "/invariant" if self.recovery_enabled else topic,
+            Header if self.recovery_enabled else Bool,
             queue_size=2,
         )
         self.record = rospy.Publisher(
@@ -293,7 +295,11 @@ class Node:
                 self.record.publish(String(data=record))
             self.last_state = state
             if event:
-                self.request.publish(Bool(data=True))
+                if self.recovery_enabled:
+                    self.request.publish(Header(seq=self.event_sequence, stamp=rospy.Time(
+                        now // NS, now % NS)))
+                else:
+                    self.request.publish(Bool(data=True))
 
 
 if __name__ == "__main__":

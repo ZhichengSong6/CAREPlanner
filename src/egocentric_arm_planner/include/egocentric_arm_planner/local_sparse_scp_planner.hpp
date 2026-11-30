@@ -19,6 +19,7 @@
 #include <sensor_msgs/JointState.h>
 #include <std_msgs/Bool.h>
 #include <std_msgs/Float64MultiArray.h>
+#include <std_msgs/Header.h>
 #include <std_msgs/String.h>
 #include "egocentric_arm_planner/task_reference_retry.hpp"
 #include "egocentric_arm_planner/qp_no_progress.hpp"
@@ -228,6 +229,7 @@ private:
   void recoveryCallback(const std_msgs::BoolConstPtr& msg);
   void probeActiveCallback(const std_msgs::BoolConstPtr& msg);
   void replanRequestCallback(const std_msgs::BoolConstPtr& msg);
+  void requestInvariantCallback(const std_msgs::HeaderConstPtr& msg);
   void qpRetryRequestCallback(const std_msgs::StringConstPtr& msg);
   void smoothReplanRequestCallback(const std_msgs::BoolConstPtr& msg);
   void terminalGoalCallback(const geometry_msgs::PoseStampedConstPtr& msg);
@@ -417,6 +419,7 @@ private:
   ros::Subscriber recovery_sub_;
   ros::Subscriber probe_active_sub_;
   ros::Subscriber replan_request_sub_;
+  ros::Subscriber request_invariant_recovery_sub_;
   ros::Subscriber smooth_replan_request_sub_;
   ros::Subscriber terminal_goal_sub_,terminal_audit_sub_,terminal_commit_sub_;
   bool terminal_retention_enabled_=false,terminal_goal_valid_=false;
