@@ -68,7 +68,10 @@ def method_identity():
 
 
 def check_collect(root,out,cohort):
-    if out.resolve()!=directory(root).resolve() or cohort not in COHORT:raise ValueError("Unknown physical cohort")
+    if out.resolve()!=directory(root).resolve():
+        from j5_native_stop_origins import verified_extension
+        return verified_extension(root,out,cohort)
+    if cohort not in COHORT:raise ValueError("Unknown physical cohort")
     reg=read(out/"registered.json");prefix=root/NATIVE;build=read(prefix/"build.json")
     if sha(out/cohort/"design.json")!=reg["design_sha256"][cohort]:raise ValueError("Unregistered stimuli")
     for filename,digest in build["artifacts"].items():
@@ -82,9 +85,11 @@ def check_collect(root,out,cohort):
                fraction=reg["fraction"],design_sha256=reg["design_sha256"][cohort])
     if cohort=="independent":
         freeze=read(out/"freeze.json")
-        if freeze["sha256"]!=sha(out/"measured_brake_envelope.json") or freeze["training_trials"]!=600:
+        if freeze["sha256"]!=sha(out/"measured_brake_envelope.json") or freeze["training_trials"]<600 or any(
+                freeze.get("registered_actual_counts",{}).get(kind,0)<200 for kind in KINDS):
             raise ValueError("A physical 600-trial training-only freeze is required")
         start["model_sha256"]=freeze["sha256"]
+        start["native_trigger_amendment"]=sha(out/"native_trigger_amendment.json")
     receipt=out/cohort/"pre_exposure.json"
     if receipt.exists() and read(receipt)!=start:
         old=read(receipt)
