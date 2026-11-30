@@ -31,6 +31,22 @@ C_TOPICS = (
     "/care_planner/local_planner/request_invariant_state",
     "/care_planner/final_gcdf/priority_timing",
 )
+C_FLAGS = (
+    "CARE_REQUEST_INVARIANT", "CARE_GCDF_REVIEW_PRIORITY", "CARE_SOLVER_MARGIN_CONSISTENT",
+)
+
+
+def c5_flags(workspace):
+    directory = workspace / STUDY / "612_round11/c"
+    record = load(directory / "c5_release.json")
+    diagnosis = load(directory / "stage_comparison.json")["formal_B5_margin_activation"]
+    choice = diagnosis["margin_is_principal"]
+    if record.get("authorized") is not True or not isinstance(choice, bool):
+        raise ValueError("C5 has no final B5-based activation decision")
+    values = dict(zip(C_FLAGS, ("true", "true", str(choice).lower())))
+    if record["environment"] != values:
+        raise ValueError("C5 environment differs from its matched B5-based decision")
+    return values
 
 
 def trial(workspace, tag):
@@ -79,7 +95,7 @@ def modern_ground_certificate(workspace, runtime, row):
     return source
 
 
-def effective_controls(row, runtime, certificate=None):
+def effective_controls(row, runtime, certificate=None, c5_flags=None):
     enabled = row["known_ground"]
     values = dict(
         CARE_HOLD_TIMELINE="true",
@@ -97,12 +113,12 @@ def effective_controls(row, runtime, certificate=None):
 
         values.update({name: "false" for name in round3_switches("unified_margin")})
         values["CARE_HANDOFF_TIMING"] = "false"
-    if row["stage"] == "b":
-        values.update(
-            CARE_REQUEST_INVARIANT="false",
-            CARE_SOLVER_MARGIN_CONSISTENT="false",
-            CARE_GCDF_REVIEW_PRIORITY="false",
-        )
+    if row["stage"] == "c5":
+        if c5_flags is None:
+            raise ValueError("The pre-registered C5 controls are missing")
+        values.update(c5_flags)
+    else:
+        values.update(dict.fromkeys(C_FLAGS, "false"))
     return dict(environment=values, remove=[] if enabled else list(GROUND_PATHS))
 
 
@@ -154,7 +170,7 @@ def install_registration(workspace, folder, window, row):
             raise ValueError("Unrecognized configuration registry")
         source = source.replace(anchor, anchor + "'detour_box',", 1)
     certificate = modern_ground_certificate(workspace, runtime, row)
-    controls = effective_controls(row, runtime, certificate)
+    controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     mode = source_mode(workspace, row)
     controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
     if mode == "released_1227":
@@ -365,7 +381,8 @@ def install_science(workspace, runtime, tree, row, native):
         changes.append(Path(GROUND_FILE))
     importer = Path(__file__).with_name("round11_preflight_import.py")
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
-    environment.update(effective_controls(row, runtime, certificate)["environment"])
+    controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
+    environment.update(controls["environment"])
     proc = subprocess.run(
         ["bash", "-c", 'source "$1/devel/setup.bash" && exec /usr/bin/python3 -B "$2" "$1"',
          "private-scientific-import", str(runtime), str(importer)],

@@ -6,14 +6,51 @@ import unittest
 
 from round11_known_ground import ground_mode
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
-from round11_runtime import effective_controls, geometry_recording, install_registration
-from run_round11_b import gates, tag_for
+from round11_runtime import C_FLAGS, c5_flags, effective_controls, geometry_recording, install_registration
+from run_round11_b import c5_receipt, gates, tag_for
 from run_baseline import refresh_registered_paths
 from run_round8_regression import digest
 from round11_dual_clock import ClockPairs
 
 
 class StagingTests(unittest.TestCase):
+    def test_c5_requires_formal_choice_and_actual_intervention_processes(self):
+        from round11_live_identity import C5_PUBLISHERS
+        from run_round8_regression import STUDY
+
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            run = workspace / "win"
+            directory = workspace / STUDY / "612_round11"
+            evidence = directory / "c"
+            evidence.mkdir(parents=True)
+            expected = dict.fromkeys(C_FLAGS, "true")
+            (evidence / "c5_release.json").write_text(json.dumps(dict(authorized=True, environment=expected)))
+            diagnosis = evidence / "stage_comparison.json"
+            diagnosis.write_text(json.dumps(dict(formal_B5_margin_activation=dict(margin_is_principal=None))))
+            with self.assertRaises(ValueError):
+                c5_flags(workspace)
+            diagnosis.write_text(json.dumps(dict(formal_B5_margin_activation=dict(margin_is_principal=True))))
+            self.assertEqual(c5_flags(workspace), expected)
+            native = directory / "b/build/G2_H1_cap_C"
+            native.mkdir(parents=True)
+            monitor = "src/egocentric_arm_planner/scripts/request_invariant_node.py"
+            (native / "native.json").write_text(json.dumps(dict(binaries={
+                "devel/lib/egocentric_arm_planner/local_sparse_scp_planner_node": {"sha256": "planner"},
+                "devel/lib/care_collision_cdf/cpp_forbidden_voxel_gpu_shadow_node": {"sha256": "gcdf"},
+            }, changed_sources={monitor: "watcher"})))
+            measurements = dict(c5_topic_publishers={t:[n] for t,n in C5_PUBLISHERS.items()}, nodes={
+                "/local_sparse_scp_planner_node": dict(environment=expected, executable_sha256="planner"),
+                "/c5_4_local_scp_cdf_selector": dict(environment=expected, executable_sha256="gcdf"),
+                "/care_request_invariant": dict(environment=expected, scripts={
+                    str(run / "baseline/fixed/runtime" / monitor): "watcher"}),
+            })
+            row = dict(pipeline="G2_H1_cap_C")
+            self.assertEqual(c5_receipt(workspace, run, measurements, row)["errors"], [])
+            measurements["nodes"]["/c5_4_local_scp_cdf_selector"]["executable_sha256"] = "other"
+            self.assertEqual(c5_receipt(workspace, run, measurements, row)["errors"],
+                             ["c5_active_contract_c5_4_local_scp_cdf_selector"])
+
     def test_actual_gl_identity_and_registered_render_mode_are_separate(self):
         from run_round8_regression import STUDY
 

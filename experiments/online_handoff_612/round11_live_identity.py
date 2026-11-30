@@ -20,6 +20,9 @@ FLAGS = (
     "CARE_RESEARCH_PROFILE",
     "CARE_SIM_CLOCK_DEADLINES",
     "CARE_HOLD_TIMELINE",
+    "CARE_REQUEST_INVARIANT",
+    "CARE_GCDF_REVIEW_PRIORITY",
+    "CARE_SOLVER_MARGIN_CONSISTENT",
     "CARE_SENSOR_ONLY",
     "CARE_SELF_VOLUME_ONLY",
     "CONFIDENCE_MAP_CONFIG_FILE",
@@ -55,6 +58,11 @@ PARAMS = (
     "/use_sim_time",
     "/care_arm/arm_group_velocity_controller/type",
 )
+C5_PUBLISHERS = {
+    "/care_planner/local_planner/request_invariant": "/care_request_invariant",
+    "/care_planner/local_planner/request_invariant_state": "/local_sparse_scp_planner_node",
+    "/care_planner/final_gcdf/priority_timing": "/c5_4_local_scp_cdf_selector",
+}
 
 
 def response(value):
@@ -80,6 +88,8 @@ def capture(directory):
         if node != "/valid_interval_ray_adapter"
         or os.getenv("CARE_ROUND11_PHASE_SCOPE") != "released_1227"
     )
+    if os.environ.get("CARE_REQUEST_INVARIANT") == "true":
+        wanted = tuple(dict.fromkeys((*wanted, *C5_PUBLISHERS.values())))
     until = time.monotonic() + 15
     # Runs in the existing supervisor's recorder group. This reader has no
     # publishers, changes no ROS parameter, and does not participate in arming.
@@ -139,6 +149,7 @@ def capture(directory):
         missing_nodes=sorted(set(wanted) - set(nodes)),
         parameters=parameters,
         controller_transport=controllers,
+        c5_topic_publishers={t: names for t, names in pubs if t in C5_PUBLISHERS},
     )
     tmp = target.with_suffix(".partial")
     tmp.write_text(json.dumps(payload, indent=2) + "\n")

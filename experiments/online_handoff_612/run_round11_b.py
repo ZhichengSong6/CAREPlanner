@@ -10,6 +10,8 @@ import sys
 from zipfile import ZipFile
 
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
+from round11_live_identity import C5_PUBLISHERS
+from round11_runtime import c5_flags
 from run_baseline import verify_calibration_controller
 from run_round8_regression import STUDY, digest, immutable, load, save
 from score_world_contacts import contacts_reader, score as score_contacts
@@ -171,8 +173,7 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
             else ["--unified-envelope", str(calibration)]
         )
     if row["stage"] == "c5":
-        settings = load(out / "c/c5_release.json")
-        env.update(settings["environment"])
+        env.update(c5_flags(root))
     return folder, cmd, env
 
 
@@ -267,6 +268,10 @@ def trial_score(root, directory, row, tag):
             for k in GROUND_PATHS
         ):
             reason.append("different_registered_ground_" + node)
+    c5_applied = None
+    if row["stage"] == "c5":
+        c5_applied = c5_receipt(root, folder, ids, row)
+        reason.extend(c5_applied["errors"])
     calibrated = row["pipeline"] not in ("phase_e", "611")
     if calibrated:
         verify_calibration_controller(full)
@@ -362,7 +367,39 @@ def trial_score(root, directory, row, tag):
         recorded_source_mode=recorded_mode,
         native_locked_prior_cells=active_counts,
         actual_mapper_ray_topic=ray_topic,
+        c5_actual_controls=c5_applied,
     )
+
+
+def c5_receipt(root, folder, ids, row):
+    desired = c5_flags(root)
+    build = load(root / STUDY / "612_round11/b/build" / row["pipeline"] / "native.json")
+    runtime = folder / "baseline/fixed/runtime"
+    sources = {
+        "/local_sparse_scp_planner_node": "devel/lib/egocentric_arm_planner/local_sparse_scp_planner_node",
+        "/c5_4_local_scp_cdf_selector": "devel/lib/care_collision_cdf/cpp_forbidden_voxel_gpu_shadow_node",
+        "/care_request_invariant": "src/egocentric_arm_planner/scripts/request_invariant_node.py",
+    }
+    findings, errors = {}, []
+    for node, name in sources.items():
+        observed = ids.get("nodes", {}).get(node, {})
+        environment = {k: observed.get("environment", {}).get(k) for k in desired}
+        source = str(runtime / name)
+        if name in build["binaries"]:
+            expected = build["binaries"][name]["sha256"]
+            actual = observed.get("executable_sha256")
+        else:
+            expected = build["changed_sources"][name]
+            actual = observed.get("scripts", {}).get(source)
+        if actual != expected or environment != desired:
+            errors.append("c5_active_contract_" + node.lstrip("/"))
+        findings[node] = dict(environment=environment, expected_sha256=expected,
+                              actual_sha256=actual, pid=observed.get("pid"))
+    publishers = ids.get("c5_topic_publishers", {})
+    for topic, node in C5_PUBLISHERS.items():
+        if node not in publishers.get(topic, []):
+            errors.append("c5_missing_active_publisher_" + topic.rsplit("/", 1)[-1])
+    return dict(expected_controls=desired, nodes=findings, topic_publishers=publishers, errors=errors)
 
 
 def run(root, row_args, prepare=False):
