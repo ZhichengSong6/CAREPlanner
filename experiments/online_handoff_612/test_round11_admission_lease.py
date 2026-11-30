@@ -117,6 +117,22 @@ class SourceLeaseTests(unittest.TestCase):
         self.assertEqual(len(f.n.committed_pub.messages), 1)
         self.assertEqual(f.g.sender.completed_count, 1)
 
+    def test_expiry_during_final_callback_prevents_signing(self):
+        f = self.fixture()
+        f.start()
+        f.gcdf()
+        source = f.now
+        actual = f.n._measured_mismatch_inf_locked
+        def slow_final_check(*args):
+            before = actual(*args)
+            f.now = source + .76
+            return before
+        with patch.object(f.n, '_measured_mismatch_inf_locked', side_effect=slow_final_check):
+            f.vbc()
+        self.assertFalse(f.n.committed_pub.messages)
+        self.assertEqual(f.n._admission_expiry_count, 1)
+        self.assertIn('safety_gate=candidate_lease', f.n.verification_event_pub.messages[-1].data)
+
     def test_disabled_wire_exact_and_mixed_old_sender_rejected(self):
         f = self.fixture(False)
         f.g._candidate_cb(copy.deepcopy(f.raw))

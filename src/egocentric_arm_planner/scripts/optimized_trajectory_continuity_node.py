@@ -3783,7 +3783,25 @@ class OptimizedTrajectoryContinuityNode:
                                 committed = None
                             else:
                                 now = signed_now
-                                self._verification_safe_count += 1
+                                deadline_ns = (self._admission_entries.get(
+                                    diag.get('transfer_key'), {}).get('lease_deadline_ros_ns')
+                                    if getattr(self, 'admission_enabled', False) and simulation_deadlines() else None)
+                                if deadline_ns is not None:
+                                    # Shell, map and start-continuity work can span the
+                                    # deadline while this thread owns the commit mutex.
+                                    now = rospy.Time.now()
+                                if deadline_ns is not None and max(
+                                        now.to_nsec(), self._last_execution_stamp_ns + 1) >= deadline_ns:
+                                    self._verification_timeout_count += 1
+                                    self._admission_expiry_count += 1
+                                    self._last_verification_result = 'timeout'
+                                    self._last_source = 'candidate_lease_expired_before_commit'
+                                    diag['failure_kind'] = 'issuer_lease_expired_before_commit'
+                                    event_to_publish = self._make_verification_event(seq, 'timeout', False,
+                                        verification_age, view, safety_gate='candidate_lease', diag=diag)
+                                    committed = None
+                                else:
+                                    self._verification_safe_count += 1
                             if committed is not None:
                                 if was_repair and view == "repair_prefix_brake_hold":
                                     self._repair_prefix_safe_count += 1
