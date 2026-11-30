@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import numpy as np
 from brake_start_trials import read
@@ -24,7 +25,19 @@ def collect(root,cohort,limit):
         args=[sys.executable,"-B",str(W/"scripts/calibrate_brake_and_start.py"),"collect","--workspace",str(root),
               "--output",str(out),"--cohort",cohort,"--attempt",str(attempt)]
         if n is not None:args.extend(["--limit",str(n)])
-        subprocess.run(args,check=True,env=dict(os.environ,OPENBLAS_NUM_THREADS="1"))
+        before=sorted(f.name for f in records.glob("*.json"))
+        started=time.time_ns()
+        ret=subprocess.run(args,env=dict(os.environ,OPENBLAS_NUM_THREADS="1"))
+        after=sorted(f.name for f in records.glob("*.json"))
+        evidence=dict(registered_sha256=read(out/"registered.json")["design_sha256"][cohort],
+                      cohort=cohort,session_attempt=attempt,requested_count=n,start_wall_ns=started,
+                      end_wall_ns=time.time_ns(),return_code=ret.returncode,before=before,
+                      newly_completed=sorted(set(after)-set(before)),
+                      session_dirs=sorted(p.name for p in sess.glob("*") if p.is_dir()),
+                      resume_rule="Retry only the outstanding registered identities; previous physics, stderr, logs and records are kept.")
+        save_json(out/cohort/"attempts"/(str(started)+".json"),evidence)
+        if ret.returncode:
+            raise RuntimeError("Physical collection stopped; inspect retained attempt "+str(started))
     if not active:
         batch(1)
         active=sorted(records.glob("*.json"))

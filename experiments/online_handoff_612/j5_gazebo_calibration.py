@@ -4,6 +4,8 @@ import collections
 import csv
 from concurrent.futures import ProcessPoolExecutor
 import json
+import hashlib
+import inspect
 from pathlib import Path
 import time
 
@@ -59,6 +61,12 @@ def enroll(root):
           schedule="Private Gazebo after J1 completes. Characterization only; never substitute for the deployed task safety model."))
 
 
+def method_identity():
+    functions=(command_match,physical_row,assess,stop_evidence,audit,adjust,fit,measure)
+    return {f.__module__+"."+f.__name__:hashlib.sha256(inspect.getsource(f).encode()).hexdigest()
+            for f in functions}
+
+
 def check_collect(root,out,cohort):
     if out.resolve()!=directory(root).resolve() or cohort not in COHORT:raise ValueError("Unknown physical cohort")
     reg=read(out/"registered.json");prefix=root/NATIVE;build=read(prefix/"build.json")
@@ -67,7 +75,10 @@ def check_collect(root,out,cohort):
         if sha(prefix/"lib"/filename)!=digest:raise ValueError("Changed J5 executable")
     for file,digest in build["sources"].items():
         if sha(W/file)!=digest:raise ValueError("Changed active controls after build: "+file)
+    method_path=out/"method_preregistration.json"
+    immutable(method_path,dict(sha256_by_function=method_identity(),stimuli_sha256=sha(out/"registered.json")))
     start=dict(build=sha(prefix/"build.json"),registered_sha256=sha(out/"registered.json"),
+               scored_with=sha(method_path),
                fraction=reg["fraction"],design_sha256=reg["design_sha256"][cohort])
     if cohort=="independent":
         freeze=read(out/"freeze.json")
@@ -159,10 +170,29 @@ def assess(root,cohort):
                outside_domain_trials=sum(bool(x["domain"]) for x in rows),
                actual_trigger_to_apply_max_s=max((x["hard_brake"].get("trigger_to_actuator_s",0.) for x in rows),default=0.))
     if cohort=="main":
-        changes=adjust(m,rows)
-        m.update(version="J5_gazebo_half_acceleration_only",simulation_only=True,eligible_for_online_deployment=False,
+        # Fit the observed upper bound, including fits whose tight interval
+        # straddles the candidate limit. Keep genuinely independent data sealed.
+        observations=[dict(r,overruns=r["overruns"]+r["uncertain"]) for r in rows]
+        changes=adjust(m,observations)
+        m.update(max_joint_state_age_s=.050,
+                 stopping_origin_contract="Physical excursions from admissible measured states up to 50 ms before native stop, signed/issued and actual material through observed settlement at 1 kHz.",
+                 version="J5_gazebo_half_acceleration_only",simulation_only=True,eligible_for_online_deployment=False,
                  empirical_hard_brake=dict(fraction=.5,ramp_s=.05,corrected_material_bins=changes,
                      calibration_sources=600,receipt_count=dict(matched)))
+        units["training_initial_contract"]={k:units[k] for k in ("confirmed_overrun_trials","unresolved_material_trials")}
+        confirmed=unresolved=0
+        for row in rows:
+            lows=[];highs=[]
+            for cell in row["cells"]:
+                spec=m["links"][cell["link"]];b=cell["bin"]
+                bound=(spec["s_m"][b] if cell["source"].split("/")[0]=="measured_header" else
+                       spec["r_m"][b]-m["hard_floor_m"])
+                lows.append(cell["observed_material_lower_m"]-bound)
+                highs.append(cell["proved_material_upper_m"]-bound)
+            over=any(value>1e-10 for value in lows)
+            confirmed+=int(over)
+            unresolved+=int((not over) and any(value>1e-10 for value in highs))
+        units["confirmed_overrun_trials"]=confirmed;units["unresolved_material_trials"]=unresolved
         immutable(out/"measured_brake_envelope.json",m)
         immutable(out/"freeze.json",dict(sha256=sha(out/"measured_brake_envelope.json"),training_trials=len(rows),
                   physical_training_sha256=sorted(x["raw_control_sha256"] for x in rows),
