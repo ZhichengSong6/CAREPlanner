@@ -74,11 +74,17 @@ def capture(directory):
     socket.setdefaulttimeout(0.5)
     master = ServerProxy(os.environ["ROS_MASTER_URI"])
     nodes, parameters = {}, {}
+    wanted = tuple(
+        node
+        for node in NODES
+        if node != "/valid_interval_ray_adapter"
+        or os.getenv("CARE_ROUND11_PHASE_SCOPE") != "released_1227"
+    )
     until = time.monotonic() + 15
     # Runs in the existing supervisor's recorder group. This reader has no
     # publishers, changes no ROS parameter, and does not participate in arming.
-    while time.monotonic() < until and len(nodes) < len(NODES):
-        for name in NODES:
+    while time.monotonic() < until and len(nodes) < len(wanted):
+        for name in wanted:
             if name in nodes:
                 continue
             try:
@@ -120,7 +126,7 @@ def capture(directory):
                     parameters[p] = response(master.getParam(caller, p))
                 except (OSError, RuntimeError, ValueError):
                     pass
-        if len(nodes) < len(NODES):
+        if len(nodes) < len(wanted):
             time.sleep(0.3)
     pubs, subs, _ = response(master.getSystemState(caller))
     ns = "/care_arm/arm_group_velocity_controller/"
@@ -130,7 +136,7 @@ def capture(directory):
     }
     payload = dict(
         nodes=nodes,
-        missing_nodes=sorted(set(NODES) - set(nodes)),
+        missing_nodes=sorted(set(wanted) - set(nodes)),
         parameters=parameters,
         controller_transport=controllers,
     )

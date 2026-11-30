@@ -1,4 +1,5 @@
 import ast
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -6,13 +7,32 @@ import unittest
 from round11_known_ground import ground_mode
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
 from round11_runtime import effective_controls, geometry_recording, install_registration
-from run_round11_b import tag_for
+from run_round11_b import gates, tag_for
 from run_baseline import refresh_registered_paths
 from run_round8_regression import digest
 from round11_dual_clock import ClockPairs
 
 
 class StagingTests(unittest.TestCase):
+    def test_actual_gl_identity_and_registered_render_mode_are_separate(self):
+        from run_round8_regression import STUDY
+
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp) / STUDY / "612_round11/a"
+            d.mkdir(parents=True)
+            grant = dict(
+                qualified=True, renderer="NVIDIA RTX", launch_env={"CARE_RENDERER": "hardware"},
+                depth_equivalence_passed=True, map_equivalence_passed=True, rgb_zero_subscribers=True,
+            )
+            node = d / "gate.json"
+            node.write_text(json.dumps(grant))
+            row = dict(stage="b", pipeline="611")
+            self.assertEqual(gates(Path(tmp), row)["renderer"], "NVIDIA RTX")
+            grant["launch_env"]["CARE_RENDERER"] = "software"
+            node.write_text(json.dumps(grant))
+            with self.assertRaises(ValueError):
+                gates(Path(tmp), row)
+
     def test_manifest_refreshes_both_references_after_clock_installation(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

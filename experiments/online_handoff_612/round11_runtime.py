@@ -85,6 +85,20 @@ def effective_controls(row, runtime):
     return dict(environment=values, remove=[] if enabled else list(GROUND_PATHS))
 
 
+def source_mode(workspace, row):
+    if row["pipeline"] != "phase_e":
+        return "common_291"
+    p = workspace / STUDY / "612_round11/b/phase_e_scope_decision.json"
+    if not p.is_file():
+        raise ValueError(
+            "No user decision covering the released start map and ray source"
+        )
+    mode = load(p)["approved_mode"]
+    if mode not in ("common_291", "released_1227"):
+        raise ValueError("Unrecognized approved phase-E map")
+    return mode
+
+
 def install_registration(workspace, folder, window, row):
     runtime = folder / "baseline/fixed/runtime"
     configurations = runtime.parent / "scenes.json"
@@ -119,6 +133,18 @@ def install_registration(workspace, folder, window, row):
             raise ValueError("Unrecognized configuration registry")
         source = source.replace(anchor, anchor + "'detour_box',", 1)
     controls = effective_controls(row, runtime)
+    mode = source_mode(workspace, row)
+    controls["environment"]["CARE_ROUND11_PHASE_SCOPE"] = mode
+    if mode == "released_1227":
+        controls["remove"].extend(
+            [
+                "CARE_SENSOR_ONLY",
+                "CARE_SELF_VOLUME_ONLY",
+                "CARE_INITIAL_WRIST_CLEARANCE_M",
+                "CARE_INITIAL_LINK_CLEARANCE_M",
+                "CONFIDENCE_MAP_CONFIG_FILE",
+            ]
+        )
     controls["environment"]["CARE_SENSOR_GATE_TRACE"] = str(
         runtime / "outputs/cdf_model_ab" / (window["tag"] + "_sensor_gate.jsonl")
     )
@@ -194,6 +220,7 @@ def install_science(workspace, runtime, tree, row, native):
         raise ValueError("Clock or hold probe differs from the compiled deployment")
     old = row["pipeline"] in ("phase_e", "611")
     phase = row["pipeline"] == "phase_e"
+    mode = source_mode(workspace, row)
     changes = []
     for p, sha in recorded.items():
         current = digest(tree / p)
@@ -274,7 +301,7 @@ def install_science(workspace, runtime, tree, row, native):
                 changes.append(rel)
             paths[str(source.relative_to(runtime))] = digest(source)
     stock = workspace / UNKNOWN / "baseline/fixed/runtime"
-    if phase:
+    if phase and mode == "common_291":
         # The original launch always overwrote the source path with its much
         # larger prior. This experiment explicitly registers the common 291-cell
         # cold start; retain the phase-E default when the variable is absent.
@@ -294,7 +321,7 @@ def install_science(workspace, runtime, tree, row, native):
     changes.extend([GATE, helper, identity])
     recorder = geometry_recording(
         (runtime / RECORDER).read_text(),
-        phase,
+        phase and mode == "common_291",
         (stock / RECORDER).read_text(),
         row["stage"],
         legacy_maps=old,

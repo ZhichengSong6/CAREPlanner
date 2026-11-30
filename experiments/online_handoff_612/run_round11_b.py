@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+from zipfile import ZipFile
 
 from round11_protocol import GROUND_FILE, GROUND_FLAGS, GROUND_PATHS
 from run_baseline import verify_calibration_controller
@@ -36,7 +38,11 @@ def tag_for(row, attempt):
 def gates(root, row):
     d = root / STUDY / "612_round11"
     a = load(d / "a/gate.json")
-    if a.get("qualified") is not True or a.get("renderer") != "hardware":
+    if (
+        a.get("qualified") is not True
+        or a.get("launch_env", {}).get("CARE_RENDERER") != "hardware"
+        or not a.get("renderer")
+    ):
         raise ValueError("Full-stack timing or equivalence has not qualified")
     for key in (
         "depth_equivalence_passed",
@@ -52,7 +58,7 @@ def gates(root, row):
                 "Original 1227-cell and common 291-cell protocols conflict; waiting on scope"
             )
         q = load(decision)
-        if q.get("approved_mode") != "common_291":
+        if q.get("approved_mode") not in ("common_291", "released_1227"):
             raise ValueError(
                 "Released-phase setup must follow the recorded user decision"
             )
@@ -272,7 +278,35 @@ def trial_score(root, directory, row, tag):
         reason.append("missing_actual_controller_receiver")
     if not window.get("arm_token"):
         reason.append("missing_physical_arm")
-    if row["pipeline"] not in ("phase_e",):
+    recorded_mode = load(folder / "registered_effective_controls.json")["environment"][
+        "CARE_ROUND11_PHASE_SCOPE"
+    ]
+    (archive,) = (folder / "baseline/fixed/runtime").glob("*live_" + tag + ".zip")
+    with ZipFile(archive) as z:
+        active_counts = sorted(
+            {
+                int(n)
+                for n in re.findall(
+                    rb"INITIAL TRUSTED-FREE REGION LOCKED:[^\n]*?updated_cells=(\d+)",
+                    z.read("logs/controlled.log"),
+                )
+            }
+        )
+    n_wanted = 291 if recorded_mode == "common_291" else 1227
+    if active_counts != [n_wanted]:
+        reason.append("different_native_locked_prior")
+    ray_topic = ids.get("parameters", {}).get(
+        "/confidence_map_node/confidence_map/ray_observation_topic"
+    )
+    expected_topic = "/care_planner/perception/" + (
+        "valid_interval_tof_rays"
+        if recorded_mode == "common_291"
+        else "tof_ray_observations"
+    )
+    if ray_topic != expected_topic:
+        reason.append("different_native_mapper_ray_source")
+    cold = []
+    if recorded_mode == "common_291":
         trace = (
             folder
             / "baseline/fixed/runtime/outputs/cdf_model_ab"
@@ -324,7 +358,10 @@ def trial_score(root, directory, row, tag):
         actual_process_evidence_sha256=digest(timing / "active_nodes.json")
         if ids
         else None,
-        initial_prior_records=cold if row["pipeline"] != "phase_e" else None,
+        initial_prior_records=cold,
+        recorded_source_mode=recorded_mode,
+        native_locked_prior_cells=active_counts,
+        actual_mapper_ray_topic=ray_topic,
     )
 
 
