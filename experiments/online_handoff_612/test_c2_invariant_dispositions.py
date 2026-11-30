@@ -1,6 +1,7 @@
 import unittest
 
 from c2_invariant_dispositions import correlate, latch_bounds
+from c2_followup_outcomes import joined_dispositions
 
 
 class RequestDispositionTest(unittest.TestCase):
@@ -45,6 +46,23 @@ class RequestDispositionTest(unittest.TestCase):
         self.assertTrue(row["native_start_within_100ms"])
         self.assertTrue(row["observed_processing_within_100ms"])
         self.assertTrue(row["first_callback_same_native_pre_send_block"])
+        row["next_native_plan_start"]["reason"] = "replacement_retry"
+        joined = joined_dispositions(
+            {"tag": "test", "records": [row]},
+            {
+                "tag": "test",
+                "plan_results": {
+                    "4": {
+                        "class_of_last_terminal": "signed",
+                        "raw_stamps": [19],
+                        "solved_ros_ns": 18,
+                    }
+                },
+            },
+        )[0]
+        self.assertEqual(joined["eventual_outcome"], "signed")
+        self.assertEqual(joined["first_plan_trigger"], "replacement_retry")
+        self.assertIsNone(joined["owns_next_plan"])
 
     def test_last_disposition_is_not_extrapolated_as_a_proven_continuous_block(self):
         sample = dict(ros_ns=10, request_reason="replan_exhausted", plan="3", epoch="1")
