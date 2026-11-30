@@ -202,6 +202,8 @@ def report(root):
         "",
         "[逐试验明细](result.json) · [17 格逐项依赖与来源](prerequisite_closure.csv) · [起点可达转角域和第二次闭包](baseline/closure/yaw_reachable.json) · [两格各自首次曝光、像素和原始时钟](shared_observation_receipts.json) · [同一 BAG 实际收尾时序](baseline/extended_recording/result.json) · [固定角截面及逐格证据](baseline/yaw_barrier_initial.json) · [搜索与剩余证据表](effort.csv) · [实测控制与腕部几何上界](baseline/external_wrist_proof/results.md) · [各动作来源及写格](baseline/active_6202497/result.json) · [S6](s6.json)",
     ]
+    if (d / "j4/baseline/start_aperture/report.md").is_file():
+        lines.extend(["", "[空场起点三关节连续截面、八头三格定向反解与反射器证据](baseline/start_aperture/report.md)"])
     (d / "j4/report.md").write_text("\n".join(lines) + "\n")
 
 

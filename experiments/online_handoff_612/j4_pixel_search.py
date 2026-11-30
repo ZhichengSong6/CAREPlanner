@@ -27,7 +27,7 @@ def local_lattice_sample(pixel, near_depth_m, adapted_start, sample):
     return ray * (near_depth_m + lattice / np.linalg.norm(ray))
 
 
-def solve(root, cells, limit, ground=False, yaw_cap=None):
+def solve(root, cells, limit, ground=False, yaw_cap=None, start_aperture=False):
     d = root / STUDY / "612_round10"
     parent = d / "j4/baseline"
     out = parent / (
@@ -35,7 +35,13 @@ def solve(root, cells, limit, ground=False, yaw_cap=None):
         if yaw_cap is not None
         else ("pixel_gap_ground" if ground else "pixel_gap_search")
     )
-    out.mkdir(exist_ok=True)
+    if start_aperture:
+        if yaw_cap is None:
+            raise ValueError(
+                "Inverse search in the starting component requires a proved angular limit"
+            )
+        out = parent / "start_aperture/hinge_inverse"
+    out.mkdir(exist_ok=True, parents=True)
     scene = Scene(root, "baseline")
     scene.load_source_clock("c617g2empty1retry1")
     model = d.parent / "612_round9/i1/g2_measured_brake_envelope.json"
@@ -77,6 +83,21 @@ def solve(root, cells, limit, ground=False, yaw_cap=None):
                 best = min(donors, key=lambda v: v[0])[1]
                 qs = [np.array(best["vertices"][-1])] + qs
                 middles = [np.array(v) for v in best["vertices"][:-1]]
+        if start_aperture:
+            qs = []
+            for f in near:
+                rows = sorted(
+                    read(f)["reported_diverse_witnesses"],
+                    key=lambda v: (len(v["required_unknown"]), -v["geometric_spare_m"]),
+                )
+                for v in rows:
+                    q = np.asarray(v["q"])
+                    if (
+                        abs(q[0]) < yaw_cap
+                        and not v["occupied"]
+                        and all(np.linalg.norm(q - k) > 0.08 for k in qs)
+                    ):
+                        qs.append(q)
         qs = [np.array(q) for q in qs[:limit]]
         candidates = []
         tried = []
@@ -210,7 +231,9 @@ def solve(root, cells, limit, ground=False, yaw_cap=None):
                             solver_success=bool(x.success),
                         )
                         candidates.append(row)
-                        if len(mu) or cell not in (14408, 14409):
+                        if len(mu) or (
+                            not start_aperture and cell not in (14408, 14409)
+                        ):
                             continue
                         routes = [[q0, q], middles + [q]]
                         if len(middles) > 1:
@@ -304,5 +327,13 @@ if __name__ == "__main__":
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--include-ground-depth", action="store_true")
     p.add_argument("--yaw-cap", type=float)
+    p.add_argument("--start-aperture", action="store_true")
     a = p.parse_args()
-    solve(a.workspace, a.cells, a.limit, a.include_ground_depth, a.yaw_cap)
+    solve(
+        a.workspace,
+        a.cells,
+        a.limit,
+        a.include_ground_depth,
+        a.yaw_cap,
+        a.start_aperture,
+    )
