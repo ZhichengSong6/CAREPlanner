@@ -25,6 +25,10 @@ def patch_watcher(source):
     round11_trace = Receipt(rospy,round11_folder) if round11_folder else None
     wall_start = time.monotonic()
     start_ros_ns''')
+    window_publication="publish_task_window(wall_start, args.timeout_s, now_ros_ns, args.arm_token)"
+    if window_publication in source:
+        once(window_publication,
+             'publish_task_window(wall_start, args.timeout_s, round11_task_clock.arm_ros_ns if round11_task_clock.mode=="sim" else now_ros_ns, args.arm_token)')
     once("remaining = args.timeout_s - wall_elapsed",
          "remaining = round11_task_clock.remaining(rospy.Time.now().to_nsec(),wall_elapsed)")
     once("if time.monotonic() - wall_start >= args.timeout_s:",

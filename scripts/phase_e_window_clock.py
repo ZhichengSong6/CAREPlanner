@@ -83,7 +83,7 @@ class Receipt:
                    gravity=[physical.gravity.x,physical.gravity.y,physical.gravity.z],
                    target_period_s=1./physical.max_update_rate if physical.max_update_rate else None,
                    status=physical.status_message,success=physical.success)
-            except (OSError,self.rospy.ROSException) as exc:
+            except (OSError,ImportError,self.rospy.ROSException,self.rospy.ServiceException) as exc:
                 result["gazebo_physics"]={"unavailable":str(exc)}
             description=master.getParam("/phase_d_goal_stop_watch","/robot_description")
             if description[0]==1:

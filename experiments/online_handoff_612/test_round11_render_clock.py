@@ -85,10 +85,24 @@ class FullTopicRecording(unittest.TestCase):
         if "rosbag record --bz2 --buffsize=512" not in old:
             old += '\nexec rosbag record --bz2 --buffsize=512 /clock /verified /measured'
         if 'if [[ "${CARE_MEASURED_PATH_REQUIRED:-}" == "true" ]]; then' not in old:
-            old += '\nif [[ "${CARE_MEASURED_PATH_REQUIRED:-}" == "true" ]]; then\n  true\nfi' 
+            old += '\nif [[ "${CARE_MEASURED_PATH_REQUIRED:-}" == "true" ]]; then\n  true\nfi'
         new=patch_recorder_load(old,{"gazebo":[2,3],"other":[0,1]})
         self.assertEqual([v for v in old.splitlines() if v.lstrip().startswith("record_topic ")],
                          [v for v in new.splitlines() if v.lstrip().startswith("record_topic ")])
         self.assertEqual(old.split("rosbag record --bz2 --buffsize=512")[1].splitlines()[0],
                          new.split("rosbag record --buffsize=2048")[1].splitlines()[0])
         self.assertIn("taskset -c 2,3 roslaunch",new)
+
+    def test_full_isolation_retains_scientific_launcher_mask(self):
+        from round11_recording_load import preserve_model_mask
+        original='<launch><node launch-prefix="/usr/bin/python3 -B /private/scripts/deployment_launch.py --role client --"/></launch>'
+        result=ET.fromstring(preserve_model_mask(original,dict(gazebo=[2,3],other=[0,1])))
+        self.assertEqual(result.find('node').get('launch-prefix'),
+                         'taskset -c 0,1,2,3 /usr/bin/python3 -B /private/scripts/deployment_launch.py --role client --')
+
+    def test_published_sim_deadline_uses_the_clock_that_arms_the_physical_window(self):
+        src=(W/"scripts/wait_for_phase_d_goal.py").read_text()
+        line="publish_task_window(wall_start, args.timeout_s, now_ros_ns, args.arm_token)"
+        if line not in src:src+="\n"+line+"\n"
+        updated=patch_watcher(src)
+        self.assertIn('round11_task_clock.arm_ros_ns if round11_task_clock.mode=="sim" else now_ros_ns',updated)
