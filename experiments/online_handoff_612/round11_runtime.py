@@ -340,6 +340,10 @@ def install_science(workspace, runtime, tree, row, native):
             source = tree / rel
             put(runtime, rel, source.read_bytes(), source.stat().st_mode)
             changes.append(Path(rel))
+        from round12_runtime import check_finite_routes
+        verified = check_finite_routes(runtime)
+        save(runtime / "round12_route_guard.json", dict(require_hit=True, files=verified))
+        print("[NO_RETURN_FREE] finite route gates verified: " + ", ".join(verified), flush=True)
     if old:
         for namespace in ("src", "scripts"):
             for src in (tree / namespace).rglob("*"):

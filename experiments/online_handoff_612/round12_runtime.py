@@ -1,5 +1,6 @@
 """Bind the Round 12 ray treatment to the exact Round 11 C5r simulation stack."""
 
+import ast
 import json
 from pathlib import Path
 import shutil
@@ -38,6 +39,29 @@ def verify_a(root):
             or not all(r["same"] for r in native["results"]) or not adapter["matched"]
             or adapter["identical"]!=adapter["recorded"] or adapter["unmatched"]):
         raise ValueError("Round 12 optics, configuration, or disabled native replay failed")
+
+
+def check_finite_routes(runtime):
+    """Require the deployed measured-route selectors to conjoin their hit gate."""
+    expected = ast.dump(ast.parse("rays['hit'] != 0", mode="eval").body)
+
+    def requires_hit(value):
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.BitAnd):
+            return requires_hit(value.left) or requires_hit(value.right)
+        return ast.dump(value) == expected
+
+    scripts = runtime / "src/care_visibility_cdf/scripts"
+    receipt = {}
+    for name in ("live_tof_route.py", "measured_task_route.py"):
+        file = scripts / name
+        parsed = ast.parse(file.read_text(), filename=str(file))
+        masks = [node.value for node in ast.walk(parsed) if isinstance(node, ast.Assign)
+                 and any(isinstance(target, ast.Name) and target.id == "valid"
+                         for target in node.targets)]
+        if len(masks) != 1 or not requires_hit(masks[0]):
+            raise ValueError("The deployed observation route does not require a real ray hit: " + name)
+        receipt[name] = digest(file)
+    return receipt
 
 
 def install_diagnostic_prior(workspace, runtime):

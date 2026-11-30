@@ -11,6 +11,7 @@ from sensor_msgs.msg import PointCloud2, PointField
 from ray_evidence import array
 from ray_prediction import cell_chords, predict
 from valid_ray_node import convert
+from round12_runtime import check_finite_routes
 
 
 def cloud(endpoints, hits, sensors=None):
@@ -68,6 +69,19 @@ class RayEvidence(unittest.TestCase):
         self.assertEqual(shot["rays"][0]["background"], "no_return_expected")
         self.assertEqual(shot["finite_ids"], [])
         self.assertAlmostEqual(cell_chords(np.zeros(3), [0,0,1], points, .15, .725)[0], .05)
+
+    def test_deployed_route_gate_rejects_no_return_before_arm(self):
+        checkout = Path(__file__).resolve().parents[2]
+        self.assertEqual(set(check_finite_routes(checkout)),
+                         {"live_tof_route.py", "measured_task_route.py"})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            scripts = root / "src/care_visibility_cdf/scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "live_tof_route.py").write_text("valid = (rays['hit'] != 0) & foreground")
+            (scripts / "measured_task_route.py").write_text("valid = (rays['hit'] != 0) | foreground")
+            with self.assertRaisesRegex(ValueError, "measured_task_route.py"):
+                check_finite_routes(root)
 
     def test_native_model_and_map_evidence_transitions(self):
         include = Path(__file__).resolve().parents[2] / "src/care_confidence_map/include"
