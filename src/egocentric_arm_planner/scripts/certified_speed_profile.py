@@ -75,7 +75,8 @@ class NativeReferenceAudit:
         self.check(self.library.care_reference_verdict(self.handle, data, len(data)))
 
 
-def speed_limits(table, distances, tangent, joint_limit, spatial_step=0.0, knot_dt=0.0):
+def speed_limits(table, distances, tangent, joint_limit, spatial_step=0.0, knot_dt=0.0,
+                 *, per_link=None):
     """Invert the same closed-upper-edge speed bins as UnifiedMargin.at()."""
     limits = np.full(len(distances), float(joint_limit))
     for j, link in enumerate(LINKS):
@@ -112,6 +113,8 @@ def speed_limits(table, distances, tangent, joint_limit, spatial_step=0.0, knot_
                 within_first = np.clip(remaining, 0.0, min(table.edges[0], maximum))
                 cap = np.maximum(cap, within_first)
             limits = np.minimum(limits, cap / gain)
+            if per_link is not None:
+                per_link[link] = (cap / gain) * (1.0 - 1.0e-5)
     # ROS durations quantize knots to nanoseconds. Keep derivatives inside the
     # inclusive native speed bin even after interpolation of quantized times.
     return limits * (1.0 - 1.0e-5)
