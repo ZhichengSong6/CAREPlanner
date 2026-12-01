@@ -200,6 +200,16 @@ def measure(args):
         raise ValueError("Changed control evidence")
     with np.load(zpath) as ar:
         arrays = {k: ar[k] for k in ar}
+    normalization = None
+    if d.get('diagnostic_normalize_native_preemption', False):
+        if not d.get('diagnostic_only') or d.get('control_acceleration_limits_rad_s2') != [3.,3.,4.,4.,6.,6.,6.]:
+            raise ValueError('Native preemption normalization is restricted to declared Round16 calibration')
+        from h2_phase_measurement import native_stop
+        actual=native_stop(rec)
+        if actual['preempted_before_injection']:
+            normalization=dict(registered_trigger_ns=rec['trigger_ros_ns'],actual=actual)
+            rec=dict(rec,trigger_ros_ns=actual['trigger_ns'],settled_native_ros_ns=actual['settled_ns'],
+                     trigger_phase_s=(actual['trigger_ns']-rec['begin_ros_ns'])*1e-9,native_log=[])
     death = physical_command_times(rec, arrays)
     begin = rec["begin_ros_ns"]
     trig = rec["trigger_ros_ns"]
@@ -269,7 +279,7 @@ def measure(args):
     )
     if not support:
         raise ValueError("Raw joint range or moving Gazebo contact during trial")
-    if row["kind"] != "early_stop" and plateau_frames < 20:
+    if row["kind"] != "early_stop" and plateau_frames < 20 and normalization is None:
         raise ValueError("No measured steady-speed plateau")
     if np.any(st[(st[:, 0] >= begin) & (st[:, 0] <= end), 1] != 1):
         raise ValueError("Command watchdog fault during physical calibration")
@@ -457,6 +467,8 @@ def measure(args):
     )
     result = dict(
         cycle_evidence_sha256=sha(dense_output),
+        diagnostic_native_preemption=normalization,
+        diagnostic_steady_coverage_qualified=(row['kind']=='early_stop' or plateau_frames>=20),
         schema="care_brake_start_trial_measurement_v1",
         index=row["index"],
         kind=row["kind"],

@@ -33,7 +33,7 @@ def enroll(root, cohort):
     finally:trials.ACCEL=old
     d.update(diagnostic_tracking_config=str(config),diagnostic_tracking_config_sha256=digest(config),
              control_acceleration_limits_rad_s2=[3.,3.,4.,4.,6.,6.,6.],
-             reference_acceleration_rad_s2=3.,diagnostic_only=True)
+             reference_acceleration_rad_s2=3.,diagnostic_only=True,diagnostic_normalize_native_preemption=True)
     for row in d['rows']:
         if row['kind']=='early_stop':
             row['planned_trigger_phase_s']=min(row['planned_trigger_phase_s'],row['peak_rad_s']/3.+row['plateau_s']/2.)
