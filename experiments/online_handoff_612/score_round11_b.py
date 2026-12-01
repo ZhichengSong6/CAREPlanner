@@ -47,7 +47,7 @@ def raw_score(root, out, tag):
     return load(target)
 
 
-def score(root, directory, entry):
+def score(root, directory, entry, *, allow_diagnostic=False):
     from audit_final_failure_recovery import score as liveness, save as save_with_numpy_scalars
     from audit_round7_r1 import samples
     from collect_replan_receipts import collect
@@ -66,7 +66,10 @@ def score(root, directory, entry):
     rec = load(trial / "baseline/runs" / (tag + ".json"))
     res = rec["result"]
     z = next(runtime.glob("*live_" + tag + ".zip"))
-    if digest(z) != entry["archive_sha256"] or not entry["valid"]:
+    diagnostic_complete=(allow_diagnostic and row.get('diagnostic') is True and entry.get('armed') is True
+        and entry.get('reason')=='low_rtf' and entry.get('physics_ticks')==entry.get('expected_physics_ticks')
+        and bool(entry.get('physics_ticks')))
+    if digest(z) != entry["archive_sha256"] or (not entry["valid"] and not diagnostic_complete):
         raise ValueError("Scoring requires the retained valid registered archive")
     out = directory / "metrics" / tag
     out.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,8 @@ def score(root, directory, entry):
     original_metrics = original["metrics"]
     score = dict(
         tag=tag,
+        timing_release_eligible=bool(entry['valid']),
+        diagnostic_only=bool(not entry['valid'] or row.get('diagnostic',False)),
         archive_sha256=digest(z),
         registered=row,
         clock=native_clock,

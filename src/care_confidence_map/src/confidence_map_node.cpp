@@ -1575,6 +1575,9 @@ private:
     }
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
     std::vector<uint8_t> strict_free_mask(near_guard_ ? grid_points_.size() : 0, 0);
+    // CARE_GUARD_READONLY_BEGIN
+    std::array<uint32_t,8> diag_total{},diag_denied{},diag_strict_denied{};
+    // CARE_GUARD_READONLY_END
     std::array<double,8> unseen;unseen.fill(-1.);
     std::vector<std::array<double,8>> residual_free_source(grid_points_.size(),unseen);
     const auto mark_residual_free=[&](int index,const tf2::Vector3& position,double source) {
@@ -1772,6 +1775,13 @@ private:
                 !cell.free_provenance.dependsOnNoReturn(msg->header.stamp.toSec(),temporal_decay_time_*std::log(2.)));
           }
         }
+        // CARE_GUARD_READONLY_BEGIN
+        if(map_pipeline_diagnostics_ && sensor_id>=0 && sensor_id<8) {
+          ++diag_total[sensor_id];
+          if(!near_allowed)++diag_denied[sensor_id];
+          if(!strict_near_allowed)++diag_strict_denied[sensor_id];
+        }
+        // CARE_GUARD_READONLY_END
         using Evidence = care_confidence_map::RayFreeProvenance;
         const auto evidence_bit = kind == 2 ? Evidence::no_return : Evidence::finite;
         const Eigen::Vector3d endpoint_eigen(endpoint.x(),endpoint.y(),endpoint.z());
@@ -2068,6 +2078,12 @@ private:
       }
     }
 
+    // CARE_GUARD_READONLY_BEGIN
+    if(map_pipeline_diagnostics_)for(int head=0;head<8;++head)
+      ROS_INFO_STREAM("[NEAR_GUARD_COUNTS] source_ns=" << stamp.toNSec() << " head=" << head
+          << " rays=" << diag_total[head] << " denied=" << diag_denied[head]
+          << " strict_denied=" << diag_strict_denied[head]);
+    // CARE_GUARD_READONLY_END
     if (view_unknown && (view_hit.row>=0 || view_free.row>=0) && !snapshot_clock_fault_ &&
         !snapshot_evidence_fault_ && effectiveConfidence(grid_points_[view_index_])>.5f) {
       const bool hit=occupied_mask[view_index_]!=0;

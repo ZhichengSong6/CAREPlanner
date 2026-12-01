@@ -876,6 +876,22 @@ private:
             debug_occupancy_watch_half_extent_;
   }
 
+  // CARE_PIPELINE_READONLY_BEGIN
+  struct PipelineFrameTrace {
+    const char* stage; std::size_t sensor; uint64_t source;
+    bool enabled=false; ros::SteadyTime start;
+    PipelineFrameTrace(const char* s,std::size_t i,uint64_t stamp):stage(s),sensor(i),source(stamp) {
+      const char* flag=std::getenv("CARE_MAP_PIPELINE_DIAGNOSTICS");
+      enabled=flag && std::string(flag)=="true";
+      if(enabled)start=ros::SteadyTime::now();
+    }
+    ~PipelineFrameTrace() {
+      if(enabled)ROS_INFO_STREAM("[MAP_PIPELINE] stage=" << stage << " sensor_id=" << sensor
+          << " source_ns=" << source << " begin_mono_ns=" << start.toNSec()
+          << " complete_mono_ns=" << ros::SteadyTime::now().toNSec());
+    }
+  };
+  // CARE_PIPELINE_READONLY_END
   void cloudCallback(
       const sensor_msgs::PointCloud2ConstPtr& msg,
       std::size_t sensor_index)
@@ -884,6 +900,9 @@ private:
     {
       return;
     }
+    // CARE_PIPELINE_READONLY_BEGIN
+    PipelineFrameTrace pipeline_trace("fusion_input",sensor_index,msg->header.stamp.toNSec());
+    // CARE_PIPELINE_READONLY_END
 
     // Raw simulated ToF clouds arrive at 30 Hz per sensor, while the fused
     // perception product is intentionally 15 Hz.  Throttle each sensor before
@@ -1236,6 +1255,9 @@ private:
 
   void publishTimerCallback(const ros::TimerEvent&)
   {
+    // CARE_PIPELINE_READONLY_BEGIN
+    PipelineFrameTrace pipeline_trace("fusion_publish",sensor_states_.size(),ros::Time::now().toNSec());
+    // CARE_PIPELINE_READONLY_END
     const ros::WallTime publish_start = ros::WallTime::now();
 
     double publish_interval_s =
