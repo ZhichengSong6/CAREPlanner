@@ -40,14 +40,16 @@ def analyze(root,tags):
     table=load(Path(load(root/STUDY/'612_round10/j1/i3a/deployment.json')['approved_unified_file']))
     for tag in tags:
         dest=out/(tag+'.json')
-        if dest.exists():reports.append(load(dest));continue
+        if dest.exists() and 'raw_body_crossing_rays' in load(dest):
+            record=load(dest);record['raw_scope']='Raw pixel-direction intersections before software cutoff. FREE-cell accounting uses validated mapper-input rays only.'
+            save(dest,record);reports.append(record);continue
         rt=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(rt.glob('*live_'+tag+'.zip'));geom=RobotGeometry(rt/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf')
         parts=urdf_parts(ET.parse(geom.urdf_path if hasattr(geom,'urdf_path') else rt/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf').getroot(),'collision')
         # Ray frames are fixed joints present in the rendering URDF, not the collision-only one.
         fk=kinematic_frames(rt/'src/arm_description/urdf/Arm.urdf')
         if not set(FRAMES)<=set(fk.parents):raise ValueError('Collision model lacks calibrated optical frame joints')
         kinds=np.array([p[1] for p in parts],np.int32);sizes=np.ascontiguousarray([p[2] for p in parts]);offset=np.array([p[3] for p in parts]);links=[p[0] for p in parts]
-        states=[];raw={};bad=np.zeros(replay.N,bool);good=bad.copy();oc=bad.copy();count=0;packets=0;heads=np.zeros((8,3),np.int64);max_age=0;missing_origin=0
+        states=[];raw={};bad=np.zeros(replay.N,bool);good=bad.copy();oc=bad.copy();count=0;raw_count=0;raw_rays=0;packets=0;heads=np.zeros((8,3),np.int64);max_age=0;missing_origin=0;raw_heads=np.zeros((8,2),np.int64)
         with ZipFile(archive) as z:
             with open_bag(z.read('run/geometry_observations.bag')) as bag:
                 for _,m,_ in bag.read_messages(topics=['/care_arm/joint_states']):
@@ -59,6 +61,19 @@ def analyze(root,tags):
                     if topic.endswith('/task_tof_ray_observations'):
                         raw[stamp]=rays.copy()
                         if len(raw)>30:del raw[min(raw)]
+                        for head in range(8):
+                            r=rays[rays['sensor_id']==head]
+                            if not len(r):continue
+                            source=int(r['source_stamp_sec'][0])*10**9+int(r['source_stamp_nsec'][0]);j=int(np.searchsorted(ts,source))
+                            if j<=0 or j>=len(ts):continue
+                            q=qs[j-1]+(source-ts[j-1])/max(1,ts[j]-ts[j-1])*(qs[j]-qs[j-1])
+                            poses=fk.poses(list(set(links)|{FRAMES[head]}),q);H=poses[FRAMES[head]][0];body=np.stack([poses[l][0] for l in links])@offset
+                            origin=np.array([r['origin_'+s][0] for s in 'xyz'],float);endpoint=np.column_stack([r[s] for s in 'xyz']);v=(endpoint-origin)@H[:3,:3]
+                            if np.any(v[:,2]<=0):raise ValueError('Raw ray behind calibrated optical plane')
+                            pixels=np.ascontiguousarray(v[:,:2]/v[:,2,None]);R=body[:,:3,:3].transpose(0,2,1)
+                            local=np.empty((len(parts),3,4));local[:,:,:3]=R@H[:3,:3];local[:,:,3]=np.einsum('nij,nj->ni',R,origin-body[:,:3,3])
+                            hits=np.zeros(len(r),np.uint8);lib.near_self_rays(np.ascontiguousarray(local),kinds,sizes,len(parts),pixels,len(r),hits)
+                            raw_heads[head]+=[len(r),int(hits.sum())];raw_count+=int(hits.sum());raw_rays+=len(r)
                         continue
                     labels=np.zeros(len(rays),bool);packet_raw=raw.get(stamp);packets+=1
                     for head in range(8):
@@ -95,6 +110,8 @@ def analyze(root,tags):
                         T=poses[link]@p['origin'];local=np.einsum('nvi,nij->nvj',xyz[None]-T[:,None,:3,3],T[:,:3,:3]);ds=np.minimum(ds,distance(p,local))
                     used[ids[(ds<row['r_m'][0]).any(axis=0)]]=True
         record=dict(tag=tag,validated_packets=packets,body_crossing_rays=count,only_body_crossing_free_cells=int(only.sum()),used_cells=int((only&used).sum()) if physical is not None else None,
+            raw_body_crossing_rays=raw_count,raw_rays=raw_rays,raw_head_counts=raw_heads.tolist(),
+            raw_scope='Raw pixel-direction intersections before software cutoff. FREE-cell accounting uses validated mapper-input rays only.',
             heads={name:dict(validated_rays=int(heads[i,0]),near_body_crossing=int(heads[i,1]),self_return_prefix=int(heads[i,2])) for i,name in enumerate(FRAMES)},
             maximum_joint_bracket_ns=max_age,raw_origin_fallback_rays=missing_origin,
             scope='Axial 0.02--0.15 m; actual validated wire coordinates and source-stamped measured interpolation; recorded packet union, not proof of historical mapper subscriber consumption. Prior evidence is separate.')
