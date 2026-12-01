@@ -16,6 +16,10 @@ def install(runtime,configurations,scenes,row,controls):
     from pathlib import Path
     if not row.get('diagnostic'):raise ValueError('Every Round15 window must be diagnostic')
     controls['environment']['CARE_ROUND15_DIAGNOSTICS']='true'
+    if row.get('restore_groups'):
+        from round15_bisect import restored_flags
+        controls['environment'].update(restored_flags(row['restore_groups']))
+        controls['environment']['CARE_DIAGNOSTIC_RESTORE_GROUPS']=','.join(row['restore_groups'])
     rate=row.get('physics_rate_hz')
     if rate is None:return
     world=Path(scenes['configurations'][row['scene']]['world'])

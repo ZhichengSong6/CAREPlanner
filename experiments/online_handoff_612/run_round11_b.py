@@ -131,7 +131,8 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
     ):
         env[name] = "false"
     legacy = pipeline in ("phase_e", "611")
-    env["CARE_CALIBRATION_CONTROLLER"] = str(not legacy).lower()
+    diagnostic_legacy=(row.get('round')==15 and row.get('diagnostic') and 'S' in row.get('restore_groups',[]))
+    env["CARE_CALIBRATION_CONTROLLER"] = str(not legacy and not diagnostic_legacy).lower()
     stage = (
         "p0" if legacy else "speed_margin" if pipeline == "F1_F2" else "unified_margin"
     )
@@ -172,6 +173,11 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
             ]
         ):
             raise ValueError("Original calibration changed")
+        if row.get('round')==15 and row.get('diagnostic') and row.get('diagnostic_envelope'):
+            alternative=Path(row['diagnostic_envelope']);old=load(calibration);new=load(alternative)
+            if any(old[k]!=new[k] for k in old if k!='calibration_control_identity'):
+                raise ValueError('Diagnostic envelope may change deployment fingerprint only, never empirical margins')
+            calibration=alternative
         env["CARE_CALIBRATION_CONTROLLER_RECORD"] = str(calibration)
         cmd.extend(
             [
@@ -292,7 +298,8 @@ def trial_score(root, directory, row, tag):
     if row["stage"] == "c5":
         c5_applied = c5_receipt(root, folder, ids, row)
         reason.extend(c5_applied["errors"])
-    calibrated = row["pipeline"] not in ("phase_e", "611")
+    calibrated = row["pipeline"] not in ("phase_e", "611") and not (
+        row.get('round')==15 and row.get('diagnostic') and 'S' in row.get('restore_groups',[]))
     if calibrated:
         verify_calibration_controller(full)
     commands = ids.get("controller_transport", {}).get("subscribers", {})

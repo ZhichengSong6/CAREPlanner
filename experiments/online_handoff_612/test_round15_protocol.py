@@ -33,3 +33,14 @@ class Round15Protocol(TestCase):
     def test_frozen_cross_stack_does_not_override_diagnostic_prior(self):
         row=dict(round=15,pipeline='phase_e',cross_current_map=True,diagnostic_prior=True)
         self.assertEqual(source_mode(Path('/unused'),row),'round12_1227_postarm')
+
+    def test_factor_restorations_preserve_unselected_request_group(self):
+        from round15_bisect import restored_flags
+        safety=restored_flags(['S'])
+        self.assertEqual(safety['CARE_REQUEST_INVARIANT'],'true')
+        self.assertEqual(safety['CARE_UNIFIED_MARGIN'],'false')
+        planning=restored_flags(['delta','epsilon','zeta'])
+        self.assertEqual(planning['CARE_REQUEST_INVARIANT'],'false')
+        self.assertEqual(planning['CARE_SOLVER_MARGIN_CONSISTENT'],'true')
+        self.assertNotIn('CARE_UNIFIED_MARGIN',planning)
+        with self.assertRaises(ValueError):restored_flags(['unregistered'])
