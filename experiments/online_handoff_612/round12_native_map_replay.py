@@ -14,7 +14,7 @@ from round11_layer_probe import Processes, STUDY, default_runtime, setup_env
 from round12_sensor_preflight import wait_for
 
 
-def replay(workspace, out, bag_path, old, new, limit, *, no_return_free=False, independent_diagnostics=False):
+def replay(workspace, out, bag_path, old, new, limit, *, no_return_free=False, independent_diagnostics=False, immutable_snapshot=False):
     rt = default_runtime(workspace)
     port = 13281
     env = setup_env(rt,out,"hardware",port)
@@ -79,14 +79,18 @@ def replay(workspace, out, bag_path, old, new, limit, *, no_return_free=False, i
             subscribers.append(rospy.Subscriber('/replay/'+mode+'/e3_summary',String,
                 lambda msg,key:counts.update({key:dict(v.split('=',1) for v in msg.data.split() if '=' in v)}),callback_args=mode,queue_size=4))
             mgr.env['CARE_TRACKING_GRID_DIAGNOSTICS']=str(independent_diagnostics and mode=='new').lower()
+            mgr.env['CARE_IMMUTABLE_MAP_SNAPSHOT']=str(immutable_snapshot and mode=='new').lower()
             mgr.add(mode,[str(binary),"__name:="+name]+[p+":=/replay/"+mode+"/"+p.rsplit("/",1)[1] for p in pubs])
         clock=rospy.Publisher("/clock",Clock,queue_size=2,latch=True)
         packet=rospy.Publisher("/replay/validated",PointCloud2,queue_size=4)
         wait_for(lambda: packet.get_num_connections()==2 and clock.get_num_connections()>=2,20,
                  "Both native map inputs must be online")
         queries={k:rospy.ServiceProxy('/replay/'+k+'/query_snapshot',QueryConfidenceSnapshot) for k in ('old','new')}
+        query_times={'old':[],'new':[]}
         def query_result(k):
+            begin=time.monotonic_ns()
             reply=queries[k](points=[Point(x/10.,y/10.,z/10.) for x in range(-5,6,2) for y in range(-5,6,2) for z in range(0,10,2)],horizon_s=.05,minimum_confidence=.5)
+            query_times[k].append((time.monotonic_ns()-begin)/1e6)
             return {name:getattr(reply,name) for name in reply.__slots__ if name!='instance'}
         def compare(now):
             old_map,new_map=(states[k][now] for k in ("old","new"))
@@ -133,6 +137,7 @@ def replay(workspace, out, bag_path, old, new, limit, *, no_return_free=False, i
             raise ValueError('Byte equality without successful sensor updates is not a valid replay')
         if independent_diagnostics and not diagnostic_frames:raise ValueError('Independent grid publisher never emitted a frame')
         save(out/"byte_replay.json",dict(count=len(evidence),results=evidence,no_return_free=no_return_free,
+            immutable_snapshot=immutable_snapshot,query_wall_ms=query_times,
             independent_diagnostics=independent_diagnostics,diagnostic_frames=len(diagnostic_frames),
             packet_counters={k:int(counts[k]['ray_packet_count']) for k in counts},
             decode_failures={k:int(counts[k]['ray_decode_failure_count']) for k in counts}))
@@ -148,6 +153,7 @@ if __name__=="__main__":
     cli.add_argument("--limit",type=int,default=25)
     cli.add_argument('--no-return-free',action='store_true')
     cli.add_argument('--independent-diagnostics',action='store_true')
+    cli.add_argument('--immutable-snapshot',action='store_true')
     args=cli.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
-    replay(args.workspace,args.out,args.bag,args.old,args.new,args.limit,no_return_free=args.no_return_free,independent_diagnostics=args.independent_diagnostics)
+    replay(args.workspace,args.out,args.bag,args.old,args.new,args.limit,no_return_free=args.no_return_free,independent_diagnostics=args.independent_diagnostics,immutable_snapshot=args.immutable_snapshot)

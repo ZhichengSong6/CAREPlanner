@@ -14,6 +14,8 @@
 #include <ros/callback_queue.h>
 #include <mutex>
 #include <memory>
+#include <atomic>
+#include <functional>
 
 #include <XmlRpcValue.h>
 
@@ -131,6 +133,18 @@ class MapPipelineTrace {
 class ConfidenceMapNode
 {
 public:
+  struct ImmutableQueryView {
+    std::vector<GridPoint> cells;
+    std::string instance;
+    uint64_t epoch=0, revision=0;
+    ros::Time update_stamp, clock_stamp;
+    bool clock_fault=false, evidence_fault=false, prior_active=false;
+  };
+  struct QueryViewCommit {
+    ConfidenceMapNode* node;
+    explicit QueryViewCommit(ConfidenceMapNode* n):node(n) {}
+    ~QueryViewCommit() { node->publishImmutableQueryView(); }
+  };
   ConfidenceMapNode()
     : nh_()
     , pnh_("~")
@@ -174,6 +188,10 @@ public:
           tracking_diagnostic_only_ ? "/care_planner/diagnostics/tracking_strict_shadow" : "/care_planner/confidence_map/tracking_strict_shadow", 1, false);
     }
     ROS_INFO_STREAM("[NO_RETURN_FREE] map=" << no_return_free_);
+    const char* immutable_query=std::getenv("CARE_IMMUTABLE_MAP_SNAPSHOT");
+    immutable_query_enabled_=immutable_query && std::string(immutable_query)=="true";
+    ROS_INFO_STREAM("[IMMUTABLE_MAP_SNAPSHOT] enabled="<<immutable_query_enabled_);
+
     if (!loadConfidenceMapParams())
     {
       ROS_ERROR("[confidence_map_node] Failed to load confidence_map params.");
@@ -1550,6 +1568,7 @@ private:
     MapPipelineTrace pipeline(map_pipeline_diagnostics_, "ray_write",msg ? msg->header.stamp : ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
     pipeline.acquired();
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     if (!msg || observation_mode_ != "tof_ray")
     {
@@ -2415,10 +2434,107 @@ private:
     snapshot_update_stamp_ = now;
   }
 
+  void publishImmutableQueryView() noexcept {
+    if(!immutable_query_enabled_)return;
+    try {
+      auto next=std::make_shared<ImmutableQueryView>();
+      next->cells=grid_points_;
+      next->instance=snapshot_instance_;next->epoch=snapshot_epoch_;next->revision=snapshot_revision_;
+      next->update_stamp=snapshot_update_stamp_;next->clock_stamp=snapshot_clock_stamp_;
+      next->clock_fault=snapshot_clock_fault_;next->evidence_fault=snapshot_evidence_fault_;
+      next->prior_active=current_body_prior_active_;
+      std::shared_ptr<const ImmutableQueryView> frozen=next;
+      std::atomic_store(&immutable_query_view_,frozen);
+    } catch(const std::exception& error) {
+      // No stale-success fallback after a failed publication. The legacy
+      // synchronized path remains the authoritative fail-closed fallback.
+      std::atomic_store(&immutable_query_view_,std::shared_ptr<const ImmutableQueryView>());
+      ROS_ERROR_STREAM("[IMMUTABLE_MAP_SNAPSHOT] publication_failed="<<error.what());
+    }
+  }
+
+  bool handleImmutableQuerySnapshot(
+      care_confidence_map::QueryConfidenceSnapshot::Request& req,
+      care_confidence_map::QueryConfidenceSnapshot::Response& res) {
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_,"snapshot_query_immutable",ros::Time());
+    const auto view=std::atomic_load(&immutable_query_view_);
+    if(!view)return false;
+    ros::Time now;
+    {
+      // Readers serialize only their clock observation, never against map
+      // integration. A rewind uses the existing sticky-fault implementation.
+      std::lock_guard<std::mutex> clock_lock(immutable_query_clock_mutex_);
+      now=ros::Time::now();
+      if(now<immutable_query_last_clock_ || now<view->clock_stamp)return false;
+      immutable_query_last_clock_=now;
+    }
+    pipeline.acquired();
+    res.instance = view->instance; res.epoch = view->epoch;
+    res.revision = view->revision; res.snapshot_stamp = now;
+    res.map_update_stamp = view->update_stamp; res.frame = map_frame_;
+    res.resolution = resolution_;
+    res.map_min.x = x_min_; res.map_min.y = y_min_; res.map_min.z = z_min_;
+    res.map_max.x = x_max_; res.map_max.y = y_max_; res.map_max.z = z_max_;
+    res.grid_size[0] = nx_; res.grid_size[1] = ny_; res.grid_size[2] = nz_;
+    res.observation_mode = observation_mode_; res.clock_fault = view->clock_fault;
+    res.future_free_space_guaranteed = false;
+    res.horizon_s = req.horizon_s; res.temporal_decay_time = temporal_decay_time_;
+    const auto n = req.points.size();
+    res.inside_map.assign(n, 0); res.confidence_now.assign(n, 0.);
+    res.confidence_at_horizon.assign(n, 0.); res.occupancy.assign(n, 0.);
+    res.last_seen_s.assign(n, -1.); res.provenance.assign(n, 0);
+    res.model_free_at_horizon.assign(n, 0);
+    res.valid = false;
+    if (!std::isfinite(req.horizon_s) || req.horizon_s < 0. ||
+        !std::isfinite(now.toSec() + req.horizon_s) ||
+        !std::isfinite(req.minimum_confidence) || req.minimum_confidence <= 0. ||
+        req.minimum_confidence > 1.) { res.reason = "invalid_request"; return true; }
+    if (now.isZero() || view->clock_fault || view->evidence_fault ||
+        !std::isfinite(temporal_decay_time_) || temporal_decay_time_ <= 0.) {
+      res.reason = "invalid_evidence_time_restart_required"; return true;
+    }
+    if (!req.expected_instance.empty() &&
+        (req.expected_instance != res.instance || req.expected_epoch != res.epoch ||
+         req.expected_revision != res.revision)) {
+      res.reason = "version_mismatch"; return true;
+    }
+    for (size_t i=0; i<n; ++i) {
+      const auto& p = req.points[i];
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      // Bound finite coordinates before llround/integer conversion. This API
+      // treats the configured map bounds strictly; never certify a clipped box.
+      if (p.x < x_min_ || p.x > x_max_ || p.y < y_min_ || p.y > y_max_ ||
+          p.z < z_min_ || p.z > z_max_) continue;
+      int index = -1;
+      if (!positionToGridIndex(tf2::Vector3(p.x,p.y,p.z), index)) continue;
+      const auto& v = view->cells[index];
+      res.inside_map[i] = 1; res.occupancy[i] = effectiveOccupancy(v);
+      const double last_seen=effectiveLastSeen(v);
+      res.last_seen_s[i] = last_seen;
+      // Recompute decay at the query time, even if cached visibility is stale.
+      const bool sensor = last_seen >= 0. && last_seen <= now.toSec();
+      const double age = sensor ? now.toSec()-last_seen : 0.;
+      const double sensor_now = sensor ? std::exp(-age/temporal_decay_time_) : 0.;
+      const double sensor_end = sensor ? std::exp(-(age+req.horizon_s)/temporal_decay_time_) : 0.;
+      const double bootstrap = view->prior_active ? v.bootstrap_confidence : 0.;
+      const double prior = std::max(bootstrap, static_cast<double>(v.test_known_free_confidence));
+      res.provenance[i] = (sensor ? 1 : 0) | (bootstrap > 0. ? 2 : 0) |
+                          (v.test_known_free_confidence > 0. ? 4 : 0);
+      res.confidence_now[i] = std::max(sensor_now, prior);
+      res.confidence_at_horizon[i] = std::max(sensor_end, prior);
+      res.model_free_at_horizon[i] = effectiveOccupancy(v) <= .5f &&
+          std::max(sensor_end, prior) >= req.minimum_confidence;
+    }
+    res.valid = true;
+    res.reason = "conditional_projection_no_future_lease";
+    return true;
+  }
+
   bool handleQuerySnapshot(
       care_confidence_map::QueryConfidenceSnapshot::Request& req,
       care_confidence_map::QueryConfidenceSnapshot::Response& res)
   {
+    if(immutable_query_enabled_ && handleImmutableQuerySnapshot(req,res))return true;
     MapPipelineTrace pipeline(map_pipeline_diagnostics_, "snapshot_query",ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
     pipeline.acquired();
@@ -2695,6 +2811,7 @@ private:
       std_srvs::Trigger::Response& res)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     std::string message;
     const bool ok = refreshCurrentBodyPrior(
@@ -2710,6 +2827,7 @@ private:
       std_srvs::Trigger::Response& res)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     std::size_t cleared_cells = 0;
     std::size_t preserved_sensor_cells = 0;
@@ -3367,6 +3485,7 @@ private:
   void updateTimerCallback(const ros::TimerEvent&)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     const ros::Time now = ros::Time::now();
 
@@ -3509,6 +3628,10 @@ private:
   bool map_pipeline_diagnostics_ = false;
   bool tracking_diagnostic_only_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
+  bool immutable_query_enabled_=false;
+  std::shared_ptr<const ImmutableQueryView> immutable_query_view_;
+  std::mutex immutable_query_clock_mutex_;
+  ros::Time immutable_query_last_clock_;
   std::mutex map_query_mutex_;
 
   tf2_ros::Buffer tf_buffer_;
