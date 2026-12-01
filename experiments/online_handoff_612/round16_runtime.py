@@ -25,3 +25,6 @@ def install(runtime,row,controls):
     if not row.get('diagnostic') or row.get('physics_rate_hz'):
         raise ValueError('Round16 task windows are diagnostic and naturally paced')
     controls['environment'].update(flags(row))
+    if row.get('host_probe'):
+        controls['environment'].update(CARE_DIAGNOSTIC_HOST_PROBE='true',
+            CARE_DIAGNOSTIC_AFFINITY=row.get('affinity_variant','a'),CARE_MAP_PIPELINE_DIAGNOSTICS='true')

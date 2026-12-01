@@ -567,7 +567,7 @@ def install_science(workspace, runtime, tree, row, native):
         if text.count(anchor)!=1:raise ValueError('Unknown smoke duration hook')
         put(runtime,helper,text.replace(anchor,anchor+'    args.timeout_s = 20.0  # Registered smoke, excluded from task results.\n').encode(),0o755)
         changes.append(helper)
-    if row.get('round')==15 and row.get('host_probe'):
+    if row.get('round') in (15,16) and row.get('host_probe'):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
