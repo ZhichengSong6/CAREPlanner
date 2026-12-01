@@ -3,6 +3,7 @@
 
 import os
 import threading
+import time
 import numpy as np
 import rospy
 from geometry_msgs.msg import PoseStamped
@@ -62,6 +63,21 @@ class Node:
             Header if self.recovery_enabled else Bool,
             queue_size=2,
         )
+        if os.getenv('CARE_REQUEST_TRANSPORT_FIX') == 'true':
+            if not self.recovery_enabled:
+                raise RuntimeError('Header recovery transport requires CARE_REQUEST_INVARIANT_RECOVERY=true')
+            expected=rospy.resolve_name(topic+'/invariant')
+            deadline=time.monotonic()+2.
+            owners=[]
+            while time.monotonic()<deadline:
+                code,_,graph=rospy.get_master().getSystemState()
+                owners=dict(graph[0]).get(expected,[]) if code==1 else []
+                if owners==[rospy.get_name()]:break
+                time.sleep(.01)
+            if owners!=[rospy.get_name()]:
+                raise RuntimeError('Header recovery topic requires exactly this one publisher: '+repr(owners))
+            rospy.loginfo('[REQUEST_TRANSPORT_FIX] topic=%s type=std_msgs/Header publishers=1 node=%s',
+                          expected,rospy.get_name())
         self.record = rospy.Publisher(
             TOPIC + "/request_invariant", String, queue_size=100
         )
