@@ -263,6 +263,19 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
         W / "src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py"
     )
     config = W / "src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml"
+    diagnostic_config = design_data.get("diagnostic_tracking_config")
+    if diagnostic_config:
+        if (os.environ.get("CARE_DIAG_FROZEN_ACCEL") != "true" or
+                os.environ.get("CARE_DIAGNOSTIC_RUN") != "true"):
+            raise RuntimeError("Frozen acceleration calibration is diagnostic and defaults off")
+        config = Path(diagnostic_config)
+        if sha(config) != design_data.get("diagnostic_tracking_config_sha256"):
+            raise ValueError("Frozen calibration configuration changed after enrollment")
+        import yaml
+        from unified_margin import JOINTS
+        actual = yaml.safe_load(config.read_text())["mpc"]["joint_acceleration_limits"]
+        if [actual[j] for j in JOINTS] != [3., 3., 4., 4., 6., 6., 6.]:
+            raise ValueError("Unexpected frozen acceleration vector")
     lib = root / "devel/lib/libcare_velocity_controller.so"
     hard_plant = None
     if design_data.get("schema") == "care_j5_gazebo_hard_brake_v1":
@@ -302,6 +315,11 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
                    ROS_PACKAGE_PATH=str(hard_plant/"share")+":"+env["ROS_PACKAGE_PATH"])
     else:
         env.pop("CARE_HARD_BRAKE",None)
+    if diagnostic_config:
+        # Resolve the declared task actuator through its actual catkin prefix,
+        # independently of whichever shell originally invoked calibration.
+        env['CMAKE_PREFIX_PATH']=str(root/'devel')+':'+env.get('CMAKE_PREFIX_PATH','')
+        env['LD_LIBRARY_PATH']=str(root/'devel/lib')+':'+env.get('LD_LIBRARY_PATH','')
     env.pop("ROS_HOSTNAME", None)
     # This plant removes all rendering observers. Gazebo can run ODE headless
     # even if a shared desktop GLX drawable expires before the trial starts.
@@ -421,6 +439,16 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
             if c != 1:
                 raise RuntimeError("ROS refused calibration parameters")
         inside = W / "src/arm_description/launch/gazebo_velocity_control.launch"
+        if diagnostic_config:
+            # A source checkout and its actuator catkin prefix can coexist.
+            # Pin launch includes to the declared checkout, not rospack's older
+            # root-workspace arm_description package with different arguments.
+            private_inside=session/'gazebo_velocity_control.launch'
+            private_inside.write_text(inside.read_text().replace(
+                '$(find arm_description)',str(W/'src/arm_description')))
+            stamp['private_launch_sha256']=sha(private_inside)
+            save_json(session/'provenance.json',stamp)
+            inside=private_inside
         spawn(
             "gazebo",
             [
