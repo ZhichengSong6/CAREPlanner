@@ -58,6 +58,13 @@ def number(r, k, default=None):
         return default
 
 
+def execution_prefix(verdict):
+    view=verdict.get('verification_view')
+    if view=='repair_prefix_brake_hold':return number(verdict,'cycle_recovery_prefix_s')
+    if view=='probe_prefix_brake_hold':return number(verdict,'probe_effective_prefix_s')
+    return number(verdict,'task_execution_prefix_s')
+
+
 def tracker_duration(line, start, seq, previous):
     """A shutdown line can interrupt stdout in the middle of a decimal."""
     value = re.match(r"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+s\b", line[start:])
@@ -468,11 +475,7 @@ def load(name):
         a = acc[st]
         v = c["v"]
         m = commitdata[st]
-        pre = (
-            number(v, "cycle_recovery_prefix_s")
-            if v["verification_view"] == "repair_prefix_brake_hold"
-            else number(v, "task_execution_prefix_s")
-        )
+        pre = execution_prefix(v)
         assert pre is not None and abs(m[-1, 21] * 1e-9 - a["dur"]) < 1e-6
         ct = dict(
             st=st,
