@@ -38,6 +38,18 @@ def commands(z):
     return result
 
 
+def legacy_publications(z):
+    track=sorted(((int(x.get('sample_ros_ns',t)),x) for t,x in messages(z,'tracker_summary')),key=lambda v:v[0]);ticks=[x[0] for x in track];result=[]
+    for r in rows(z,'actuator_command'):
+        at=int(r['%time']);j=bisect_right(ticks,at)-1
+        if j<0 or not 0<=at-ticks[j]<=50_000_000:continue
+        _,state=track[j];speed=max(abs(float(r['field.data'+str(k)])) for k in range(7))
+        result.append(dict(applied_ns=None,command_ns=at,sequence=None,owner=int(state.get('execution_stamp_ns',0)),tracker_sample_ns=ticks[j],
+            state=state.get('execution_state'),source=state.get('source'),applied_max_rad_s=None,requested_max_rad_s=speed,
+            scope='Unstamped actuator-topic publication; receiver application is unavailable'))
+    return result
+
+
 def screen_window(root,tag):
     """Stop subsequent online windows only for continued nominal motion, not braking."""
     runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(runtime.glob('*live_'+tag+'.zip'))
@@ -66,16 +78,21 @@ def screen_window(root,tag):
 
 def analyze(root):
     before=root/STUDY/'612_round14';out=root/STUDY/'612_round15/s3';all_rows=[];counts={}
-    for f in sorted(before.glob('*/metrics/*/review_latency_and_reasons.json')):
+    sources=sorted(before.glob('*/metrics/*/review_latency_and_reasons.json'))+sorted((root/STUDY/'612_round15').glob('*/metrics/*/review_latency_and_reasons.json'))
+    unavailable=[]
+    for f in sources:
+        if not (f.parent/'metrics.json').exists():continue
         tag=f.parent.name;metrics=load(f.parent/'metrics.json');interval=metrics['clock']['arm_clock_ns'];end=interval+60_000_000_000
+        if metrics.get('controller_scope'):
+            unavailable.append(dict(tag=tag,reason=metrics['controller_scope']))
         native=load(f)['conditions']['execution']['rows'];runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
         archive=next(runtime.glob('*live_'+tag+'.zip'))
-        with ZipFile(archive) as z:applied=commands(z)
+        with ZipFile(archive) as z:applied=legacy_publications(z) if metrics.get('controller_scope') else commands(z)
         classified=[]
         for event in native:
             owners=set(event['execution_owners']);at=event['ros_ns']
             after=[x for x in applied if at<x['command_ns']<=end and x['owner'] in owners]
-            nonzero=[x for x in after if x['applied_max_rad_s']>1e-6 and x['requested_max_rad_s']>1e-6]
+            nonzero=[x for x in after if (x['applied_max_rad_s'] is None or x['applied_max_rad_s']>1e-6) and x['requested_max_rad_s']>1e-6]
             first=min(nonzero,key=lambda x:x['command_ns']) if nonzero else None
             geometry=event['geometry'];kind=classify(event['condition'] or 'unresolved')
             current=[x for x in applied if x['command_ns']<=at]
@@ -88,6 +105,7 @@ def analyze(root):
                 raw_clearance_m=geometry.get('unified_distance_lower_m'),
                 predicted_clearance_m=geometry.get('unified_predicted_min_m'),
                 reserve_m=geometry.get('unified_planning_reserve_m'),
+                command_scope='Unstamped publication, not proven receiver application' if metrics.get('controller_scope') else 'Stamped receiver application',
                 global_online_stop=(kind=='predicted_below_h' and any(
                     x['state']=='EXECUTING' and x['source']=='active_trajectory' for x in nonzero)))
             classified.append(row);all_rows.append(row)
@@ -95,6 +113,7 @@ def analyze(root):
         print(tag,len(classified),'post-negative nonzero',sum(x['first_subsequent_nonzero'] is not None for x in classified),flush=True)
     stop=[x for x in all_rows if x['global_online_stop']]
     result=dict(total=len(all_rows),counts=counts,rows=all_rows,online_stop=bool(stop),
+        unavailable_transports=unavailable,
         stop_events=len(stop),first_stop=min(stop,key=lambda x:(x['tag'],x['ros_ns'])) if stop else None,
         scope='Exact request stamp+sequence joined to Gazebo applied status and recent tracker owner; nonzero STOPPING commands are retained and labelled, not silently excluded.',
         interpretation='User clarification: controlled braking is permitted; only continued nominal EXECUTING/active_trajectory after a predicted<h rejection stops online windows.')
