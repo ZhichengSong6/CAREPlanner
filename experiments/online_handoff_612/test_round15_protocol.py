@@ -1,0 +1,30 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from round15_runtime import paced_world, install
+from round15_execution_negatives import classify
+
+
+class Round15Protocol(TestCase):
+    def test_pacing_changes_only_update_rate_not_geometry_or_step(self):
+        old='<world><physics><real_time_update_rate>1000.0</real_time_update_rate><max_step_size>0.001</max_step_size></physics><model>body</model></world>'
+        self.assertEqual(paced_world(old,700),old.replace('1000.0','700'))
+        with self.assertRaises(ValueError):paced_world(old.replace('.001','.002'),700)
+
+    def test_diagnostic_guard_precedes_mutations(self):
+        with TemporaryDirectory() as d:
+            p=Path(d)
+            with self.assertRaises(ValueError):install(p,p/'scenes.json',{},dict(diagnostic=False),{})
+            self.assertEqual(list(p.iterdir()),[])
+
+    def test_absent_pacing_does_not_mutate_scene_or_call_service(self):
+        with TemporaryDirectory() as d:
+            p=Path(d);controls={'environment':{}}
+            install(p,p/'scenes.json',{},dict(diagnostic=True),controls)
+            self.assertEqual(list(p.iterdir()),[])
+            self.assertEqual(controls['environment'],{'CARE_ROUND15_DIAGNOSTICS':'true'})
+
+    def test_explicit_failure_classification(self):
+        self.assertEqual(classify('stop_sweep_below_h'),'predicted_below_h')
+        self.assertEqual(classify('joint_state_future'),'freshness_or_map_version')
+        self.assertEqual(classify('unrecognised'),'other:unrecognised')
