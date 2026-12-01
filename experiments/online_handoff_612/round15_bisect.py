@@ -33,6 +33,15 @@ def restored_flags(groups):
     return flags
 
 
+def scalar_differences(frozen,current):
+    # Explicit behavioral scalars must not disappear merely because the
+    # environment inventory also contains many per-trial filesystem paths.
+    groups={'VBC_SWEPT_VOLUME_MARGIN_M':'S','CARE_UNKNOWN_HARD_FLOOR_M':'S'}
+    return [dict(factor=k,group=g,frozen=frozen.get(k),current=current.get(k),
+        restoration='Not restored in completed trials; diagnostic shared-activation rollback is not a complete frozen safety restoration')
+        for k,g in groups.items() if frozen.get(k)!=current.get(k)]
+
+
 def inventory(root):
     out=root/STUDY/'612_round15/b';a=root/'.runtime_tmp/c625xf1n014e1retry1/baseline';b=root/'.runtime_tmp/c625m1s014e1/baseline'
     x=load(a/'runs/c625xf1n014e1retry1.json')['actual_environment'];y=load(b/'runs/c625m1s014e1.json')['actual_environment']
@@ -44,9 +53,11 @@ def inventory(root):
         rows.append(dict(factor=name,group=group,frozen=x.get(name),current=y.get(name),
             restoration='registered flag' if group in GROUPS else 'retained measurement or explicitly declared controller transport'))
     for name,v in ACCEL.items():rows.append(dict(factor='mpc.joint_acceleration_limits.'+name,group='epsilon',frozen=v,current=.5,restoration='registered configuration and deployment-fingerprint overlay'))
+    rows.extend(scalar_differences(x,y))
     save(out/'factors.json',dict(groups=GROUPS,factors=rows,
         safety_group='alpha/beta/gamma merged as S before running B; shared production activation cannot be independently restored by existing switches',
-        limitation='612 native implementation is retained. Flags and numeric values are restored; this is not a claim of byte-identical frozen binaries.'))
+        limitation='612 native implementation is retained. Only registered flags and acceleration values were restored. VBC 20mm vs 0.75mm was not restored. Completed B is a partial factor screen, not a complete frozen implementation restoration.',
+        post_trial_gap='Scalar omission discovered after 17 armed B windows; no retrospective registration change and no causal factor conclusion.'))
 
 
 def prepare(root):

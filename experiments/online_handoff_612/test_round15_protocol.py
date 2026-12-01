@@ -44,3 +44,11 @@ class Round15Protocol(TestCase):
         self.assertEqual(planning['CARE_SOLVER_MARGIN_CONSISTENT'],'true')
         self.assertNotIn('CARE_UNIFIED_MARGIN',planning)
         with self.assertRaises(ValueError):restored_flags(['unregistered'])
+
+    def test_non_care_numeric_safety_difference_is_reported(self):
+        from round15_bisect import scalar_differences
+        rows=scalar_differences({'VBC_SWEPT_VOLUME_MARGIN_M':'0.020'},
+                                {'VBC_SWEPT_VOLUME_MARGIN_M':'0.00075'})
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['factor'],'VBC_SWEPT_VOLUME_MARGIN_M')
+        self.assertIn('Not restored',rows[0]['restoration'])
