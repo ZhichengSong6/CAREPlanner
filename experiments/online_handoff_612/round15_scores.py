@@ -53,12 +53,20 @@ def all_scores(root,series):
         if len(matches)>1:raise ValueError('Choose a single complete diagnostic attempt explicitly')
         for entry in matches:
             tag=entry['tag'];dest=folder/'metrics'/tag/'metrics.json'
-            if not dest.exists():
+            if not dest.exists() and not (dest.parent/'missing_geometry.json').exists():
                 try:score(root,folder,entry,allow_diagnostic=True)
                 except ValueError as error:
                     if str(error)!='Missing native maps or physical joint samples':raise
                     save(dest.parent/'missing_geometry.json',dict(tag=tag,reason=str(error),
                         scope='The restored map process did not publish tracking grids. No historical geometry minimum is invented.'))
+            if not dest.exists() and not (dest.parent/'partial_liveness.json').exists():
+                from audit_final_failure_recovery import score as liveness
+                from round11_review_metrics import receipt_delays_and_conditions
+                rt=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(rt.glob('*live_'+tag+'.zip'))
+                clock=load(folder/'timing'/tag/'task_clock.json');live=liveness(root,dest.parent,tag,dest.parent/'liveness')
+                delays,conditions=receipt_delays_and_conditions(archive,live,clock,rt,tag)
+                save(dest.parent/'partial_liveness.json',dict(tag=tag,clock=clock,L1_L2=live,L2_simulation=delays,S7=conditions,
+                    missing_geometry=True,scope='Independent liveness calculation only. This file is not a completed geometry or safety score.'))
             book=out/'ledger'/tag/'summary.json'
             if not book.exists():ledger(root,folder,entry)
             print(tag,'scored',load(book)['near_static_s'],flush=True)
