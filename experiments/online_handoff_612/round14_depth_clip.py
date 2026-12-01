@@ -10,7 +10,7 @@ from round12_sensor_preflight import wait_for
 from run_round8_regression import STUDY,load,save
 
 
-def capture(root,out,near,port):
+def capture(root,out,near,port,world_override=None):
     rt=default_runtime(root);out.mkdir(exist_ok=True,parents=True);env=setup_env(rt,out,'hardware',port);os.environ.update(env)
     before=snapshot(out/'before.json',env,'hardware')
     if before['competing_simulators']:raise RuntimeError('Gazebo host is occupied')
@@ -20,7 +20,7 @@ def capture(root,out,near,port):
     sensors=ET.fromstring(robot.read_bytes()).findall('.//sensor[@type="depth"]')
     clip=[dict(name=s.get('name'),near_m=float(s.findtext('camera/clip/near')),cutoff_m=float(s.findtext('plugin/pointCloudCutoff')),far_m=float(s.findtext('camera/clip/far'))) for s in sensors]
     if len(clip)!=8 or any(s['near_m']!=near or s['cutoff_m']!=near or s['far_m']!=.75 for s in clip):raise RuntimeError('Eight clip settings differ')
-    world=rt/'src/arm_description/worlds/maixsense_empty.world'
+    world=world_override or rt/'src/arm_description/worlds/maixsense_empty.world'
     save(out/'inputs.json',dict(robot_sha256=sha(robot),world_sha256=sha(world),render_near_m=near,
         private_ros_home=env['ROS_HOME']))
     mgr=Processes(out,env,rt)

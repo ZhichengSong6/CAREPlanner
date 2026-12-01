@@ -25,7 +25,7 @@ def wait_for(condition, timeout, message):
     raise RuntimeError(message)
 
 
-def map_guard_probe(root,output,mgr,rt,env,label,pose,frame,native):
+def map_guard_probe(root,output,mgr,rt,env,label,pose,frame,native,fixture_setup=None,expected_prior=None):
     """Replay an actual post-box fused packet into a fresh native prior map."""
     import rospy,yaml,tf2_ros
     from std_srvs.srv import Trigger
@@ -55,6 +55,9 @@ def map_guard_probe(root,output,mgr,rt,env,label,pose,frame,native):
     prior_cells=int(re.search(r'updated_cells=(\d+)',response.message).group(1))
     wait_for(lambda:all(values and int((values[-1][1]==1).sum())==prior_cells for values in snapshots.values()) and publisher.get_num_connections(),10,'Native near-guard mapper unavailable')
     before={key:values[-1][1].copy() for key,values in snapshots.items()}
+    if expected_prior is not None and any(not np.array_equal(values==1,expected_prior) for values in before.values()):
+        raise ValueError('Fixture prior differs cell-by-cell from the registered 291-cell mainline')
+    if fixture_setup is not None:fixture_setup()
     # Take a new source packet after map initialization. No synthetic depth rays.
     raw=rospy.wait_for_message('/care_planner/perception/tof_ray_observations',PointCloud2,timeout=8)
     values=array(raw);axes=np.zeros((len(values),3));cache={}
