@@ -1,3 +1,4 @@
+#include <egocentric_arm_planner/kinematic_feasible_bounds.hpp>
 #include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/request_invariant_state.hpp"
 #include "egocentric_arm_planner/solver_margin_bounds.hpp"
@@ -8493,6 +8494,14 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
   Eigen::VectorXd x_u =
       Eigen::VectorXd::Constant(n, PIQP_INF);
 
+  const char* feasible_flag=std::getenv("CARE_KINEMATIC_FEASIBLE_BOUNDS");
+  const bool feasible_enabled=feasible_flag && std::string(feasible_flag)=="true";
+  KinematicBrakeBounds feasible_brake;
+  if(feasible_enabled)feasible_brake=kinematicBrakeBounds(q_bar.col(0),previous_command,
+      acceleration_limits_,velocity_limits_,q_min_.array()+joint_position_margin_,
+      q_max_.array()-joint_position_margin_,dt_,num_intervals_,nodal_motion);
+  if(feasible_enabled && !feasible_brake.valid)ROS_WARN_STREAM("[KINEMATIC_FEASIBLE_BOUNDS] query_ns="
+      <<batch.header.stamp.toNSec()<<" reason="<<feasible_brake.reason<<" bounds_unchanged=1");
   const double task_scale =
       repair_mode && !frontier.observation_wait.raw ? repair_task_tracking_scale_ : 1.0;
   const bool selected_view_cost = repair_motion && frontier.active &&
@@ -8553,7 +8562,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       const double hi = std::min(
           q_max_[j] - joint_position_margin_,
           q_bar(j, k) + trust_radius);
-      if (lo > hi) {
+      if (lo > hi && !(feasible_enabled && feasible_brake.valid)) {
         out.status = "trust_region_joint_limit_empty";
         return out;
       }
@@ -9313,6 +9322,14 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
   P.makeCompressed();
   A.makeCompressed();
   G.makeCompressed();
+
+  if(feasible_enabled) {
+    const int changed=includeKinematicBrake(feasible_brake,n_q,x_l,x_u,
+        acceleration_constraints ? num_intervals_*dof_ : -1,h_l,h_u);
+    ROS_INFO_STREAM("[KINEMATIC_FEASIBLE_BOUNDS] query_ns="<<batch.header.stamp.toNSec()
+        <<" reason="<<feasible_brake.reason<<" changed_variables="<<changed
+        <<" material_speed_and_geometry_rows_unchanged=1");
+  }
 
   constexpr double fixed_recheck_tolerance=1e-7;
   if (executable_recheck_only) {
