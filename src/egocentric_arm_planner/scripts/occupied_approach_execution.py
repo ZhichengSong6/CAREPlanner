@@ -32,6 +32,9 @@ def approaches_veto(body, measured, sweep, cells, contact_margin, near_distance,
 
 
 def approaching_wrist_cells(body, measured, swept, grid, tree, margin):
+    if os.getenv('CARE_WRIST_AUDIT_SPARSE')=='true':
+        from wrist_sparse import approaching_cells
+        return approaching_cells(body,measured,swept,grid,tree,margin)
     from batched_body import _primitive_distances
 
     poses = np.vstack((measured, np.unique(swept, axis=0)))
