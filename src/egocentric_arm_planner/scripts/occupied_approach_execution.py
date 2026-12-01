@@ -3,6 +3,7 @@ from threading import Lock
 from types import SimpleNamespace
 import json
 import time
+import os
 
 import numpy as np
 import rospy
@@ -94,6 +95,11 @@ class OccupiedApproach(OccupiedVeto):
         valid = (reply.valid and not reply.clock_fault and reply.frame == 'base_link' and reply.instance
                  and reply.observation_mode == 'tof_ray')
         checked = rospy.Time.now() if valid or detail is not None else None
+        if checked is not None and os.getenv('CARE_SOURCE_CLOCK_BARRIER')=='true' and not rospy.rostime.is_wallclock():
+            from source_clock_barrier import ordered_clock
+            ns,status=ordered_clock(reply.snapshot_stamp.to_nsec(),lambda:rospy.Time.now().to_nsec())
+            checked=rospy.Time(ns//10**9,ns%10**9)
+            if detail is not None:detail['snapshot_clock_barrier']=status
         age = (checked-reply.snapshot_stamp).to_sec() if checked is not None else None
         arrays_valid = len(reply.inside_map)==len(points) and len(reply.occupancy)==len(points)
         if not valid or not 0. <= age <= .1 or not arrays_valid:
@@ -144,6 +150,21 @@ class OccupiedApproach(OccupiedVeto):
     def _sweep(self, trajectory, phase, now, detail=None):
         node = self.node
         stamp_ns=node._latest_measured_stamp_ns
+        measured_snapshot=None
+        velocity_snapshot=None
+        if os.getenv('CARE_SOURCE_CLOCK_BARRIER')=='true':
+            # q, dq and source time are one callback-owned snapshot. Capture
+            # the comparison clock afterwards, not before a newer callback.
+            with node._lock:
+                stamp_ns=node._latest_measured_stamp_ns
+                measured_snapshot=dict(node._latest_measured_q_by_name)
+                velocity_snapshot=dict(node._latest_measured_velocity_by_name)
+            now=rospy.Time.now()
+            if not rospy.rostime.is_wallclock():
+                from source_clock_barrier import ordered_clock
+                ns,status=ordered_clock(stamp_ns,lambda:rospy.Time.now().to_nsec())
+                now=rospy.Time(ns//10**9,ns%10**9)
+                if detail is not None:detail['measured_clock_barrier']=status
         age_ns=now.to_nsec()-stamp_ns
         if detail is not None:
             detail.update(measured_stamp_ns=stamp_ns,check_ros_ns=now.to_nsec(),measured_age_s=age_ns*1e-9,
@@ -159,8 +180,8 @@ class OccupiedApproach(OccupiedVeto):
             return None
         order = [names.index(n) for n in self.names]
         try:
-            measured = np.asarray([node._latest_measured_q_by_name[n] for n in self.names])
-            speed = np.asarray([node._latest_measured_velocity_by_name[n] for n in self.names])
+            measured = np.asarray([(node._latest_measured_q_by_name if measured_snapshot is None else measured_snapshot)[n] for n in self.names])
+            speed = np.asarray([(node._latest_measured_velocity_by_name if velocity_snapshot is None else velocity_snapshot)[n] for n in self.names])
         except KeyError as exc:
             if detail is not None: detail.update(reason='measured_state_missing_joint',missing_joint=str(exc.args[0]))
             return None

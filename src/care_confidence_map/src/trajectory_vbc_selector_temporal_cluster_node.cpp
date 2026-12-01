@@ -1,4 +1,5 @@
 #include <care_confidence_map/tracking_safety.hpp>
+#include <care_confidence_map/evidence_clock_barrier.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
 #include <care_confidence_map/unified_margin.hpp>
 #include <care_confidence_map/unified_reference_audit.hpp>
@@ -3172,7 +3173,18 @@ private:
     { std::lock_guard<std::mutex> lock(mutex_);cloud=unified_grid_;measured=latest_measured_; }
     VbcGrid grid;
     issued_input_={};
-    const auto now=ros::Time::now();
+    auto now=ros::Time::now();
+    const char* ordered_clock=std::getenv("CARE_SOURCE_CLOCK_BARRIER");
+    if(ordered_clock && std::string(ordered_clock)=="true" && ros::Time::isSimTime()) {
+      const auto required=std::max(cloud?cloud->header.stamp.toNSec():0ULL,
+                                   measured?measured->header.stamp.toNSec():0ULL);
+      const auto before=now.toNSec();
+      now.fromNSec(care_confidence_map::orderedEvidenceClock(required,
+          []{return ros::Time::now().toNSec();},[]{return ros::WallTime::now().toSec();},
+          []{ros::WallDuration(.0002).sleep();}));
+      if(before<required)ROS_INFO_STREAM("[SOURCE_CLOCK_BARRIER] required_ns="<<required
+          <<" before_ns="<<before<<" after_ns="<<now.toNSec()<<" ready="<<(now.toNSec()>=required));
+    }
     issued_source_ns_=measured?measured->header.stamp.toNSec():0;
     issued_checked_ns_=now.toNSec();
     const auto missing=[this](const char* reason) {
