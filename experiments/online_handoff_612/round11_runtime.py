@@ -506,6 +506,8 @@ def install_science(workspace, runtime, tree, row, native):
         lines=recorder.splitlines(keepends=True)
         index,=[i for i,line in enumerate(lines) if 'exec rosbag record ' in line and 'geometry_observations.bag' in line]
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
+        if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
+        if row.get('diagnostic_grid'):extra.extend(['/care_planner/diagnostics/tracking_evidence','/care_planner/diagnostics/tracking_strict_shadow'])
         missing=[topic for topic in extra if topic not in lines[index].split()]
         lines[index]=lines[index].replace(' __name:=phase_e_record_geometry',' '+' '.join(missing)+' __name:=phase_e_record_geometry',1)
         recorder=''.join(lines)

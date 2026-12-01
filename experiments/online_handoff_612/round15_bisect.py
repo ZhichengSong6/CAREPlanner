@@ -87,16 +87,41 @@ def prepare(root):
         if any(r.get('armed') for f in (out/'b/attempts').glob('*.json') for r in load(f)):raise ValueError('Cannot amend an armed comparison')
         path.rename(out/'b/preregistration_preflight_v1.json')
     immutable(path,protocol)
+    confirmation=[dict(r,series='b_confirm',group='SConfirm',record_map_points=True) for r in rows if r['group']=='MinusS']
+    immutable(out/'b_confirm/preregistration.json',dict(rows=confirmation,scope='Three confirmation windows for coupled safety activation S; passive full map recording is added explicitly'))
+    extra=[dict(r,series='b_confirm_extra',group='SMore') for r in confirmation[:2]]
+    immutable(out/'b_confirm_extra/preregistration.json',dict(rows=extra,scope='Triggered only by S confirmation 1/3; complete the prescribed five-window decision'))
     inventory(root)
 
 
+def prepare_grid(root):
+    from round15_grid_diagnostics import prepare as build_grids
+    out=root/STUDY/'612_round15';native=build_grids(root)
+    rows=[]
+    for original in load(out/'b/preregistration.json')['rows']:
+        key='s' if original['group']=='MinusS' else 'p'
+        rows.append(dict(original,series='b_grid',group='SGrid' if key=='s' else 'PGrid',
+            pipeline=native[key]['pipeline'],native_record='native_grid_'+key+'.json',diagnostic_grid=True))
+    immutable(out/'b_grid/preregistration.json',dict(rows=rows,maximum_b_windows=18,
+        scope='Complete paired first split with independent passive grids, after 11 retained B windows. Total 17; no additional complete split fits budget.'))
+
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--group',choices=['MinusS','MinusP'],required=True);p.add_argument('--repeat',type=int,required=True);a=p.parse_args();prepare(a.workspace)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--group',choices=['MinusS','MinusP','SConfirm','SMore','SGrid','PGrid'],required=True);p.add_argument('--repeat',type=int,required=True);a=p.parse_args();prepare(a.workspace)
+    if a.group in ('SGrid','PGrid'):prepare_grid(a.workspace)
     with (a.workspace/STUDY/'612_round11/gazebo_series.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);result=run(a.workspace,('b',a.group,'014','baseline',a.repeat),study_number=15)
+        series={'SConfirm':'b_confirm','SMore':'b_confirm_extra','SGrid':'b_grid','PGrid':'b_grid'}.get(a.group,'b')
+        if a.group=='SMore':
+            original=[]
+            for p in (a.workspace/STUDY/'612_round15/b_confirm/attempts').glob('*.json'):
+                for r in load(p):
+                    if r.get('armed') and r.get('archive_sha256'):
+                        data=load(a.workspace/'.runtime_tmp'/r['tag']/'baseline/runs'/(r['tag']+'.json'));original.append(bool(data['result'].get('strict_success')))
+            if len(original)!=3 or sum(original)!=1:raise ValueError('SMore requires the registered 1/3 confirmation trigger')
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);result=run(a.workspace,(series,a.group,'014','baseline',a.repeat),study_number=15)
         print(json.dumps({k:result.get(k) for k in ['tag','armed','reason','rtf','strict_success','moving_contact_frames','native_locked_prior_cells']}),flush=True)
         if result.get('moving_contact_frames',0)>0:raise RuntimeError('Contact: stop online windows')
         if result.get('native_locked_prior_cells')!=[1227]:raise RuntimeError('Void B window: wrong prior')
-        if a.group!='MinusS':
+        if a.group in ('MinusP','PGrid'):
             from round15_execution_negatives import screen_window
             if screen_window(a.workspace,result['tag'])['online_stop']:raise RuntimeError('Nominal continuation after floor rejection: stop online windows')

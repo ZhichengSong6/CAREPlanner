@@ -16,6 +16,7 @@ def install(runtime,configurations,scenes,row,controls):
     from pathlib import Path
     if not row.get('diagnostic'):raise ValueError('Every Round15 window must be diagnostic')
     controls['environment']['CARE_ROUND15_DIAGNOSTICS']='true'
+    if row.get('diagnostic_grid'):controls['environment']['CARE_TRACKING_GRID_DIAGNOSTICS']='true'
     if row.get('host_probe'):
         controls['environment'].update(CARE_DIAGNOSTIC_HOST_PROBE='true',CARE_DIAGNOSTIC_IDLE=str(bool(row.get('idle'))).lower(),CARE_REQUEST_INVARIANT='true',CARE_GCDF_REVIEW_PRIORITY='true',CARE_SOLVER_MARGIN_CONSISTENT='true')
     if row.get('restore_groups'):

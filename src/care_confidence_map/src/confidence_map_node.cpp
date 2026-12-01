@@ -152,6 +152,11 @@ public:
 
   bool initialize()
   {
+    const char* diagnostic_grid=std::getenv("CARE_TRACKING_GRID_DIAGNOSTICS");
+    const char* safety_grid=std::getenv("CARE_TRACKING_SAFETY_MARGIN");
+    tracking_diagnostic_only_ = diagnostic_grid && std::string(diagnostic_grid)=="true" &&
+        !(safety_grid && std::string(safety_grid)=="true");
+    ROS_INFO_STREAM("[TRACKING_GRID_DIAGNOSTICS] independent="<<tracking_diagnostic_only_);
     const char* pipeline_trace=std::getenv("CARE_MAP_PIPELINE_DIAGNOSTICS");
     map_pipeline_diagnostics_=pipeline_trace && std::string(pipeline_trace)=="true";
     const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
@@ -166,7 +171,7 @@ public:
         return false;
       }
       strict_grid_pub_ = nh_.advertise<sensor_msgs::PointCloud2>(
-          "/care_planner/confidence_map/tracking_strict_shadow", 1, false);
+          tracking_diagnostic_only_ ? "/care_planner/diagnostics/tracking_strict_shadow" : "/care_planner/confidence_map/tracking_strict_shadow", 1, false);
     }
     ROS_INFO_STREAM("[NO_RETURN_FREE] map=" << no_return_free_);
     if (!loadConfidenceMapParams())
@@ -239,10 +244,10 @@ public:
       view_watch_sub_=nh_.subscribe("/care_planner/viewpoint/request",8,&ConfidenceMapNode::viewWatch,this);
     }
     const char* tracking = std::getenv("CARE_TRACKING_SAFETY_MARGIN");
-    if (tracking && std::string(tracking)=="true") {
+    if ((tracking && std::string(tracking)=="true") || tracking_diagnostic_only_) {
       tracking_grid_ = care_confidence_map::TrackingEvidenceGrid::make(
           nx_,ny_,nz_,{{x_min_,y_min_,z_min_}},resolution_);
-      tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(care_confidence_map::tracking_grid_topic,1);
+      tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(tracking_diagnostic_only_ ? "/care_planner/diagnostics/tracking_evidence" : care_confidence_map::tracking_grid_topic,1);
       tracking_nh_.setCallbackQueue(&tracking_queue_);
       if (care_confidence_map::behavior_clock::simulationEnabled()) {
         tracking_timer_sim = tracking_nh_.createTimer(ros::Duration(.015), [this](const ros::TimerEvent&) { publishTrackingGrid(); });
@@ -3318,7 +3323,7 @@ private:
     std::lock_guard<std::mutex> lock(map_query_mutex_);
     const auto acquired=trace?ros::SteadyTime::now():ros::SteadyTime();
     const ros::Time now=ros::Time::now();
-    observeSnapshotClock(now);
+    if (!tracking_diagnostic_only_) observeSnapshotClock(now);
     if (now.isZero() || snapshot_clock_fault_ || snapshot_evidence_fault_ ||
         observation_mode_!="tof_ray" || !(temporal_decay_time_>0.)) return;
     tracking_grid_.header.stamp=now;
@@ -3502,6 +3507,7 @@ private:
   std::vector<uint64_t> prior_first_main_,prior_first_strict_;
   bool near_guard_ = false;
   bool map_pipeline_diagnostics_ = false;
+  bool tracking_diagnostic_only_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
   std::mutex map_query_mutex_;
 
