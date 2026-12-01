@@ -388,6 +388,11 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
+    if row.get('round')==16 and row.get('intervention')=='F':
+        for rel in native['round16_f_sources']:
+            source=tree/rel
+            put(runtime,rel,source.read_bytes(),source.stat().st_mode)
+            changes.append(Path(rel))
     if phase:
         # The archive's Bash wrapper is invoked under nounset after the
         # launcher removes the inherited Conda environment.

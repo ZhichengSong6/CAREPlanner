@@ -15,7 +15,9 @@ def flags(row):
                   CARE_REQUEST_TRANSPORT_FIX='false')
     if group=='F':
         values.update(CARE_REQUEST_TRANSPORT_FIX='true',CARE_REQUEST_INVARIANT_RECOVERY='true',
-                      CARE_REQUEST_INVARIANT='true',CARE_NAMED_FAILURE_TERMINAL='true',CARE_IMMUTABLE_MAP_SNAPSHOT='true')
+                      CARE_REQUEST_INVARIANT='true',CARE_NAMED_FAILURE_TERMINAL='true',CARE_IMMUTABLE_MAP_SNAPSHOT='true',
+                      CARE_SOURCE_CLOCK_BARRIER='true',CARE_WRIST_AUDIT_SPARSE='true',
+                      CARE_PLAN_PHASE_TRACE='true',CARE_CONSTRAINT_MULTIPLIERS='true')
     return values
 
 

@@ -5807,6 +5807,10 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   }
   plan_requested_ = true;
   plan_request_reason_ = reason;
+  const char* phase_trace=std::getenv("CARE_PLAN_PHASE_TRACE");
+  if(phase_trace && std::string(phase_trace)=="true")ROS_INFO_STREAM("[PLAN_PHASE] phase=trigger"
+      <<" reason="<<reason<<" next_plan_hint="<<(plan_sequence_+1)<<" epoch="<<mode_epoch_
+      <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
   if (liveness_diagnostics_enabled_) liveness_.interrupt();
   refreshPlanBlockLocked();
 }
@@ -6511,6 +6515,10 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_probe_mode_ = probe;
     plan_prefix_selection_=start_prefix_selection;
     plan_initialization_mode_ = initialization_mode;
+    const char* phase_trace=std::getenv("CARE_PLAN_PHASE_TRACE");
+    if(phase_trace && std::string(phase_trace)=="true")ROS_INFO_STREAM("[PLAN_PHASE] phase=route_ready"
+        <<" plan="<<plan_sequence_<<" mode_epoch="<<mode_epoch_<<" init="<<initialization_mode
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
     plan_mode_epoch_ = mode_epoch_;
     plan_probe_feasibility_restore_attempts_ = 0;
     plan_probe_restore_pending_hard_recheck_ = false;
@@ -6831,6 +6839,10 @@ void LocalSparseSCPPlanner::workerLoop() {
     }
 
     publishSummary("sparse_qp_started");
+    const char* phase_trace=std::getenv("CARE_PLAN_PHASE_TRACE");
+    if(phase_trace && std::string(phase_trace)=="true")ROS_INFO_STREAM("[PLAN_PHASE] phase=scp_start"
+        <<" plan="<<solve_plan_sequence<<" iteration="<<iteration
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
 
     ObservationDecisionPolicy decision_policy;
     decision_policy.repair=repair;decision_policy.probe=probe;
@@ -9712,6 +9724,31 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
   for (int k = 0; k < num_intervals_; ++k)
     for (int j = 0; j < dof_; ++j)
       out.u(j, k) = result.x[uIndex(k, j)];
+
+  const char* all_duals=std::getenv("CARE_CONSTRAINT_MULTIPLIERS");
+  if(all_duals && std::string(all_duals)=="true" && !preview && !force_diagnostic_slack) {
+    const Eigen::VectorXd activity=G*result.x;
+    std::ostringstream trace;trace<<std::setprecision(17)<<"[QP_ACTIVE_MULTIPLIERS] query_stamp_ns="
+      <<batch.header.stamp.toNSec()<<" ros_ns="<<ros::Time::now().toNSec()
+      <<" wall_ns="<<ros::WallTime::now().toNSec()<<" rows=";
+    for(int i=0;i<G.rows();++i) {
+      const char* family=i<dof_*num_intervals_?"acceleration":i<n_acc?"terminal_brake":
+        i<n_acc+n_cdf_rows?"cdf":i<material_row_offset?"geometry_or_executable": "unified_r_speed";
+      if(result.z_l[i]>1e-6)trace<<i<<":lower:"<<family<<":"<<result.z_l[i]<<":"<<(activity[i]-h_l[i])<<",";
+      if(result.z_u[i]>1e-6)trace<<i<<":upper:"<<family<<":"<<result.z_u[i]<<":"<<(h_u[i]-activity[i])<<",";
+    }
+    trace<<" boxes=";
+    for(int i=0;i<n;++i) {
+      const bool terminal=normal_motion && i>=uIndex(num_intervals_-1,0) && i<=uIndex(num_intervals_-1,dof_-1) &&
+                          std::abs(x_l[i])<1e-12 && std::abs(x_u[i])<1e-12;
+      const char* family=terminal?"terminal_stop":i<n_q?"position_box":i<n_q+n_u?"velocity_box":"auxiliary_box";
+      if(result.z_bl[i]>1e-6)trace<<i<<":lower:"<<family<<":"<<result.z_bl[i]<<":"<<(result.x[i]-x_l[i])<<",";
+      if(result.z_bu[i]>1e-6)trace<<i<<":upper:"<<family<<":"<<result.z_bu[i]<<":"<<(x_u[i]-result.x[i])<<",";
+    }
+    trace<<" equalities=";
+    for(int i=0;i<result.y.size();++i)if(std::abs(result.y[i])>1e-6)trace<<i<<":"<<result.y[i]<<",";
+    ROS_INFO_STREAM(trace.str());
+  }
 
   if (viewpoint_enabled_ && unknown_cdf_soft && slack_enabled && !preview && !force_diagnostic_slack && !probe_mode) {
     const Eigen::VectorXd activity=G*result.x;
