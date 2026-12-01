@@ -1536,6 +1536,12 @@ private:
     ViewRay view_free,view_hit;
     const bool view_unknown=view_index_>=0 && effectiveConfidence(grid_points_[view_index_])<=.5f &&
         effectiveOccupancy(grid_points_[view_index_])<=.5f;
+    const char* prior_trace_flag=std::getenv("CARE_PRIOR_DEPENDENCY_TRACE");
+    const bool prior_trace=prior_trace_flag && std::string(prior_trace_flag)=="true";
+    std::vector<int> prior_main_updates,prior_strict_updates;
+    if(prior_trace && prior_first_main_.size()!=grid_points_.size()) {
+      prior_first_main_.assign(grid_points_.size(),0);prior_first_strict_.assign(grid_points_.size(),0);
+    }
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
     std::vector<uint8_t> strict_free_mask(near_guard_ ? grid_points_.size() : 0, 0);
     std::array<double,8> unseen;unseen.fill(-1.);
@@ -2021,6 +2027,12 @@ private:
         gp.current_visibility = 1.0f;
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
+        if(prior_trace && gp.occupancy<=.5f) {
+          if(!prior_first_main_[i]) {prior_first_main_[i]=stamp.toNSec();prior_main_updates.push_back(i);}
+          const bool finite=(free_mask[i]&care_confidence_map::RayFreeProvenance::finite) &&
+              (!near_guard_ || strict_free_mask[i]);
+          if(finite && !prior_first_strict_[i]) {prior_first_strict_[i]=stamp.toNSec();prior_strict_updates.push_back(i);}
+        }
         ++free_cells;
       }
     }
@@ -2244,6 +2256,13 @@ private:
 
     applyTemporalDecay(stamp);
 
+    if(prior_trace) {
+      std::ostringstream record;record<<"[PRIOR_FIRST_FREE] source_ns="<<stamp.toNSec()<<" main=";
+      for(size_t j=0;j<prior_main_updates.size();++j){if(j)record<<',';record<<prior_main_updates[j];}
+      record<<" strict=";
+      for(size_t j=0;j<prior_strict_updates.size();++j){if(j)record<<',';record<<prior_strict_updates[j];}
+      ROS_INFO_STREAM(record.str());
+    }
     last_ray_observation_received_ = ros::Time::now();
     last_ray_observation_stamp_ = stamp;
     ++ray_packet_count_;
@@ -3433,6 +3452,7 @@ private:
   ros::Publisher tracking_pub_;
   ros::Publisher strict_grid_pub_;
   bool no_return_free_ = false;
+  std::vector<uint64_t> prior_first_main_,prior_first_strict_;
   bool near_guard_ = false;
   bool map_pipeline_diagnostics_ = false;
   sensor_msgs::PointCloud2 tracking_grid_;
