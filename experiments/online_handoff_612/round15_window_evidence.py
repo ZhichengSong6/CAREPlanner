@@ -33,7 +33,9 @@ def analyze(root):
             strict=None;scope=None
             try:
                 directory=out/'strict'/tag;existing=directory/(tag+'_summary.json')
-                strict=load(existing) if existing.exists() else floor(root,tag,directory,grid_topic=shadow_topic,interval_ns=(lo,lo+60_000_000_000))
+                strict=load(existing) if existing.exists() else floor(root,tag,directory,grid_topic=shadow_topic,
+                    mask_path=root/STUDY/'612_round13/frozen_mount_voxels.json' if row['pipeline']=='phase_e' else None,
+                    interval_ns=(lo,lo+60_000_000_000))
             except ValueError as error:
                 if str(error)!='Missing native maps or physical joint samples':raise
                 scope='The restored/frozen process did not publish a strict tracking grid; no value is inferred.'
