@@ -101,6 +101,11 @@ def analyze(root):
                 audited_owner_active_at_rejection=bool(active and active['owner'] in owners),
                 tracker_at_rejection=active,subsequent_command_samples=len(after),
                 subsequent_nonzero_samples=len(nonzero),first_subsequent_nonzero=first,
+                post_negative_segments=[dict(owner=owner,
+                    first_command_relative_s=(min(x['command_ns'] for x in nonzero if x['owner']==owner)-interval)/1e9,
+                    last_command_relative_s=(max(x['command_ns'] for x in nonzero if x['owner']==owner)-interval)/1e9,
+                    states=dict(Counter(x['state']+'/'+str(x['source']) for x in nonzero if x['owner']==owner)))
+                    for owner in sorted(set(x['owner'] for x in nonzero))],
                 subsequent_nonzero_by_tracker_state=dict(Counter(x['state']+'/'+str(x['source']) for x in nonzero)),
                 raw_clearance_m=geometry.get('unified_distance_lower_m'),
                 predicted_clearance_m=geometry.get('unified_predicted_min_m'),
