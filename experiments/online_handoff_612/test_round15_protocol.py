@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from round15_runtime import paced_world, install
 from round15_execution_negatives import classify
+from round11_runtime import source_mode
 
 
 class Round15Protocol(TestCase):
@@ -28,3 +29,7 @@ class Round15Protocol(TestCase):
         self.assertEqual(classify('stop_sweep_below_h'),'predicted_below_h')
         self.assertEqual(classify('joint_state_future'),'freshness_or_map_version')
         self.assertEqual(classify('unrecognised'),'other:unrecognised')
+
+    def test_frozen_cross_stack_does_not_override_diagnostic_prior(self):
+        row=dict(round=15,pipeline='phase_e',cross_current_map=True,diagnostic_prior=True)
+        self.assertEqual(source_mode(Path('/unused'),row),'round12_1227_postarm')

@@ -39,3 +39,4 @@ if __name__=='__main__':
         result=run(a.workspace,('x',a.group,'014','baseline',a.repeat),study_number=15)
         print(json.dumps(result),flush=True)
         if result.get('moving_contact_frames',0)>0:raise RuntimeError('Contact: stop all online windows')
+        if result.get('native_locked_prior_cells')!=[1227]:raise RuntimeError('Void X window: expected native 1227-cell prior')

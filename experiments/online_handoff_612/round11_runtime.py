@@ -161,7 +161,7 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
-    if row.get('round') == 13 and row.get('diagnostic_prior'):
+    if row.get('round') in (13,15) and row.get('diagnostic_prior'):
         return 'round12_1227_postarm'
     if row.get('cross_current_map'):
         return 'common_291'
