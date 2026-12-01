@@ -14,11 +14,11 @@ from round11_layer_probe import Processes, STUDY, default_runtime, setup_env
 from round12_sensor_preflight import wait_for
 
 
-def replay(workspace, out, bag_path, old, new, limit):
+def replay(workspace, out, bag_path, old, new, limit, *, no_return_free=False):
     rt = default_runtime(workspace)
     port = 13281
     env = setup_env(rt,out,"hardware",port)
-    env.update(CARE_NO_RETURN_FREE="false",CARE_TRACKING_SAFETY_MARGIN="true",
+    env.update(CARE_NO_RETURN_FREE=str(no_return_free).lower(),CARE_TRACKING_SAFETY_MARGIN="true",
                CARE_SIM_CLOCK_DEADLINES="true",CARE_ANALYTIC_GROUND_APPLY="false")
     os.environ.update(env)
     save(out/"inputs.json",dict(bag=str(bag_path),old_sha256=sha(old),new_sha256=sha(new)))
@@ -35,6 +35,8 @@ def replay(workspace, out, bag_path, old, new, limit):
         from geometry_msgs.msg import TransformStamped
         from rosgraph_msgs.msg import Clock
         from sensor_msgs.msg import PointCloud2
+        from std_msgs.msg import String
+        from score_hard_floor import states_from_point_grid
         rospy.init_node("care_round12_native_replay",disable_signals=True)
         rospy.set_param("/use_sim_time",True)
         config=yaml.safe_load((workspace/STUDY/"graduated_initial_prior_100mm_map.yaml").read_text())
@@ -56,7 +58,8 @@ def replay(workspace, out, bag_path, old, new, limit):
         pubs=["/care_planner/confidence_map/points","/care_planner/confidence_map/tracking_evidence",
               "/care_planner/confidence_map/query","/care_planner/confidence_map/query_snapshot",
               "/care_planner/confidence_map/refresh_body_prior","/care_planner/confidence_map/deactivate_body_prior"]
-        states = {mode: {} for mode in ("old","new")}
+        states = {mode: {} for mode in ("old","new")};counts={}
+        pubs.append('/care_planner/confidence_map/e3_summary')
         subscribers = []
         for mode,binary in (("old",old),("new",new)):
             name=mode+"_native_map"
@@ -66,6 +69,8 @@ def replay(workspace, out, bag_path, old, new, limit):
                     states[key][cloud.header.stamp.to_nsec()]=cloud
             subscribers.append(rospy.Subscriber("/replay/"+mode+"/points",PointCloud2,receive,
                                                 callback_args=mode,queue_size=4,buff_size=2**23))
+            subscribers.append(rospy.Subscriber('/replay/'+mode+'/e3_summary',String,
+                lambda msg,key:counts.update({key:dict(v.split('=',1) for v in msg.data.split() if '=' in v)}),callback_args=mode,queue_size=4))
             mgr.add(mode,[str(binary),"__name:="+name]+[p+":=/replay/"+mode+"/"+p.rsplit("/",1)[1] for p in pubs])
         clock=rospy.Publisher("/clock",Clock,queue_size=2,latch=True)
         packet=rospy.Publisher("/replay/validated",PointCloud2,queue_size=4)
@@ -77,6 +82,7 @@ def replay(workspace, out, bag_path, old, new, limit):
                              [(f.name,f.offset,f.datatype,f.count) for f in m.fields])
             return dict(clock_ns=now,bytes=len(old_map.data),
                         same=layout(old_map)==layout(new_map) and old_map.data==new_map.data,
+                        native_free_cells=int((states_from_point_grid(new_map)==1).sum()),
                         previous=hashlib.sha256(old_map.data).hexdigest(),
                         revised=hashlib.sha256(new_map.data).hexdigest())
         evidence=[]
@@ -89,6 +95,8 @@ def replay(workspace, out, bag_path, old, new, limit):
                 if index%28 or data.header.stamp.to_nsec() < last+250_000_000:
                     continue
                 t=data.header.stamp
+                if not no_return_free and any(f.name=='evidence_kind' for f in data.fields):
+                    raise ValueError('Strict replay must use recorded strict/legacy packets without evidence_kind')
                 clock.publish(Clock(clock=t))
                 time.sleep(.08)
                 packet.publish(data)
@@ -103,7 +111,14 @@ def replay(workspace, out, bag_path, old, new, limit):
                 if len(evidence)>=limit: break
         if not evidence or any(not r["same"] for r in evidence):
             raise ValueError("Strict mapper changed bytes or did not publish")
-        save(out/"byte_replay.json",dict(count=len(evidence),results=evidence))
+        clock.publish(Clock(clock=future+rospy.Duration(1.2)))
+        wait_for(lambda:all(int(counts.get(k,{}).get('ray_packet_count',-1))==len(evidence) for k in ('old','new')),5,
+                 'Native packet counters must acknowledge every replayed packet')
+        if any(int(counts[k].get('ray_decode_failure_count',-1)) for k in ('old','new')) or not any(r['native_free_cells'] for r in evidence):
+            raise ValueError('Byte equality without successful sensor updates is not a valid replay')
+        save(out/"byte_replay.json",dict(count=len(evidence),results=evidence,no_return_free=no_return_free,
+            packet_counters={k:int(counts[k]['ray_packet_count']) for k in counts},
+            decode_failures={k:int(counts[k]['ray_decode_failure_count']) for k in counts}))
     finally:
         mgr.close()
         save(out/"cleanup.json",dict(children={name:p.returncode for name,p in mgr.children}))
@@ -114,6 +129,7 @@ if __name__=="__main__":
     for name in ("workspace","out","bag","old","new"):
         cli.add_argument(name,type=Path)
     cli.add_argument("--limit",type=int,default=25)
+    cli.add_argument('--no-return-free',action='store_true')
     args=cli.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
-    replay(args.workspace,args.out,args.bag,args.old,args.new,args.limit)
+    replay(args.workspace,args.out,args.bag,args.old,args.new,args.limit,no_return_free=args.no_return_free)

@@ -149,9 +149,15 @@ def finish_request_counters(requests, counted, last_snapshot, window_end):
             )
 
 
-def counter_dispositions(headers, new_accepted, new_busy, busy_execution_stamps):
-    if len(headers) != new_accepted + new_busy or min(new_accepted, new_busy) < 0:
+def counter_dispositions(headers, new_accepted, new_busy, busy_execution_stamps, new_suppressed=0):
+    if len(headers) != new_accepted + new_busy + new_suppressed or min(new_accepted, new_busy, new_suppressed) < 0:
         raise ValueError("Invalid request counter transition")
+    if new_suppressed:
+        # The third native counter also covers NORMAL reference refreshes,
+        # without entering PROBE. Do not shift every subsequent request ID.
+        # A mixed snapshot does not identify which request was suppressed.
+        return (["suppressed"]*len(headers) if not new_accepted and not new_busy
+                else ["ambiguous_counter_receipt"]*len(headers))
     if not new_busy or not new_accepted:
         return ["busy" if new_busy else "accepted"] * len(headers)
     choices = [
@@ -307,7 +313,7 @@ def load(name):
             if duration is not None:
                 acc[st] = dict(seq=seq, t=rt, w=w, dur=duration)
     local = list(rows(p, "local_planner_summary"))
-    counters = (0, 0)
+    counters = (0, 0, 0)
     ordinal = 0
     ok_order = []
     pubs = []
@@ -317,11 +323,12 @@ def load(name):
         cs = (
             int(d["smooth_handoff_replan_count"]),
             int(d["smooth_handoff_replan_suppressed_busy_count"]),
+            int(d.get("smooth_handoff_replan_suppressed_probe_count",0)),
         )
         dif = [c - old for c, old in zip(cs, counters)]
         ids = range(ordinal + 1, ordinal + sum(dif) + 1)
         dispositions = counter_dispositions(
-            [req[i]["st"] for i in ids], *dif, busy_stamps
+            [req[i]["st"] for i in ids], *dif[:2], busy_stamps, new_suppressed=dif[2]
         )
         for i, kind in zip(ids, dispositions):
             req[i].update(kind=kind, seen=t, seenplan=ii, seenevent=ev)

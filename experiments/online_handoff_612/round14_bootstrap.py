@@ -114,9 +114,10 @@ class Model:
             inside=(p[:,2]>0)&(p[:,2]<.15)&(abs(p[:,0])<=p[:,2]*np.max(abs(self.opt.pixels[:,0])))&(abs(p[:,1])<=p[:,2]*np.max(abs(self.opt.pixels[:,1])))
             cone|=inside
         values['Pcone']=cone
+        original_counts={name:int(value.sum()) for name,value in values.items()}
         if not self.retain_evidenced_mount:
             for v in values.values():v[self.mask]=False
-        save(self.out/'variants.json',{k:dict(cells=int(v.sum()),cell_rule='exact native P291/P1227; interpolated primitive centre membership; cone centre in sampled camera frustum') for k,v in values.items()})
+        save(self.out/'variants.json',{k:dict(prior_cells=original_counts[k],effective_cells_after_mask=int(v.sum()),cell_rule='exact native P291/P1227; interpolated primitive centre membership; cone centre in sampled camera frustum') for k,v in values.items()})
         np.savez_compressed(self.out/'variants.npz',**values)
         return values
 

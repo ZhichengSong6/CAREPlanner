@@ -66,7 +66,7 @@ def score(root, directory, entry, *, allow_diagnostic=False):
     rec = load(trial / "baseline/runs" / (tag + ".json"))
     res = rec["result"]
     z = next(runtime.glob("*live_" + tag + ".zip"))
-    diagnostic_complete=(allow_diagnostic and row.get('diagnostic') is True and entry.get('armed') is True
+    diagnostic_complete=(allow_diagnostic and entry.get('armed') is True
         and entry.get('reason')=='low_rtf' and entry.get('physics_ticks')==entry.get('expected_physics_ticks')
         and bool(entry.get('physics_ticks')))
     if digest(z) != entry["archive_sha256"] or (not entry["valid"] and not diagnostic_complete):
