@@ -1,6 +1,7 @@
 #include <egocentric_arm_planner/kinematic_feasible_bounds.hpp>
 #include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/request_invariant_state.hpp"
+#include "egocentric_arm_planner/named_failure_terminal.hpp"
 #include "egocentric_arm_planner/solver_margin_bounds.hpp"
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
@@ -2127,6 +2128,8 @@ void LocalSparseSCPPlanner::terminalGoalCallback(const geometry_msgs::PoseStampe
     final_failure_recovery_.resetGoal();
   }
   terminal_goal_=goal;terminal_goal_valid_=true;++terminal_goal_revision_;
+  if(namedFailureTerminalEnabled() && isNamedFailureTerminal(liveness_.terminal_reason))
+    liveness_.terminal_reason="none";
   if(viewpoint_.id)finishViewpointLocked("task_goal_changed");
   if(observation_chain_.active())finishChainLocked("task_goal_changed");
   if (replacement_contract_enabled_ || replacement_budget_v3_) {
@@ -5558,6 +5561,7 @@ void LocalSparseSCPPlanner::scheduleLadderStageLocked(const std::string& reason)
   }
   publishLadderStateLocked(reason);
   if (replan_ladder_.stage==ReplanLadder::Exhausted) {
+    if(namedFailureTerminalLocked("replan_exhausted"))return;
     plan_requested_=false;plan_request_reason_="replan_exhausted";
     recordPlanBlockLocked("replan_exhausted");
     // Exhaustion is a reversible handoff to a certified global path or
@@ -5636,11 +5640,29 @@ bool LocalSparseSCPPlanner::qpReplacementRetryCurrentLocked() const {
           latest_observation_token_, mode_epoch_, repair_no_progress_.active.progress);
 }
 
+bool LocalSparseSCPPlanner::namedFailureTerminalLocked(const std::string& cause) {
+  if(!namedFailureTerminalEnabled())return false;
+  const auto terminal=namedFailureTerminal(cause);
+  if(terminal.empty())return false;
+  plan_requested_=false;
+  plan_request_reason_=terminal;
+  liveness_.terminal_reason=terminal;
+  recordPlanBlockLocked(terminal.c_str());
+  ROS_WARN_STREAM("[NAMED_FAILURE_TERMINAL] cause="<<cause<<" state="<<terminal
+      <<" queued="<<plan_requested_<<" running="<<plan_running_
+      <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+  return true;
+}
+
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  if(namedFailureTerminalEnabled() && isNamedFailureTerminal(liveness_.terminal_reason)) {
+    plan_requested_=false;plan_request_reason_=liveness_.terminal_reason;return;
+  }
   const bool ladder=ladderSolverLocked();
   if ((replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
       replan_ladder_.goal==finalFailureGoalLocked() && replan_ladder_.stage==ReplanLadder::Exhausted) {
+    if(namedFailureTerminalLocked("replan_exhausted"))return;
     plan_requested_=false;plan_request_reason_="replan_exhausted";return;
   }
   if(unified_monitor_enabled_) {
@@ -7055,6 +7077,13 @@ void LocalSparseSCPPlanner::workerLoop() {
             <<plan_observation_token_<<" rejoining="<<result.recovery_rejoining
             <<" clearance_q_proxy="<<result.recovery_start_clearance
             <<" failed_directions="<<frontier.failed_directions.size());
+      }
+      if(!result.solved && result.status=="normal_executable_limit_model_error" &&
+          namedFailureTerminalEnabled()) {
+        ++solve_failure_count_;plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();
+        last_plan_finish_time_=ros::Time::now();
+        namedFailureTerminalLocked(result.status);
+        continue;
       }
       if (!result.solved && frontier.ladder_revision && frontier.ladder_revision==replan_ladder_.revision &&
           solve_plan_sequence==replan_ladder_.plan) {

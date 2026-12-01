@@ -288,6 +288,7 @@ private:
       Eigen::MatrixXd& q_init,
       Eigen::MatrixXd& u_init) const;
 
+  bool namedFailureTerminalLocked(const std::string& cause);
   void requestPlanLocked(const std::string& reason);
   std::string repairTargetKeyLocked() const;
   void selectRepairTargetLocked();
