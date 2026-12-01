@@ -43,6 +43,7 @@ def prepare(root,target):
     safety=folder/'safety'
     if not safety.exists():safety.symlink_to((Path(base['source_tree']).parent/'safety').resolve(strict=True),target_is_directory=True)
     manifest=load(tree/'round3_sources.json')
+    manifest['native_sha256']=native['binaries']['devel/lib/egocentric_arm_planner/'+PLANNER]['sha256']
     manifest['files'].update(native['changed_sources']);save(tree/'round3_sources.json',manifest)
     save(root/STUDY/'612_round16/c/native_f.json',native)
     return native

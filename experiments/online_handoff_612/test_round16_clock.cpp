@@ -1,6 +1,7 @@
 #include <care_confidence_map/evidence_clock_barrier.hpp>
 #include <cassert>
 #include <cmath>
+#include <initializer_list>
 int main() {
   for(double rtf:{.5,1.}) {
     double wall=0.;

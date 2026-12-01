@@ -50,7 +50,7 @@ def legacy_publications(z):
     return result
 
 
-def screen_window(root,tag):
+def screen_window(root,tag,study_number=15):
     """Stop subsequent online windows only for continued nominal motion, not braking."""
     runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(runtime.glob('*live_'+tag+'.zip'))
     with ZipFile(archive) as z:
@@ -72,7 +72,7 @@ def screen_window(root,tag):
             if following:violations.append(item)
     out=dict(tag=tag,predicted_below_h_negatives=negatives,nominal_after_negative=violations,
         online_stop=bool(violations),rule='Controlled braking is permitted by user clarification')
-    save(root/STUDY/'612_round15/s3/new_windows'/(tag+'.json'),out)
+    save(root/STUDY/('612_round'+str(study_number))/'s3/new_windows'/(tag+'.json'),out)
     return out
 
 

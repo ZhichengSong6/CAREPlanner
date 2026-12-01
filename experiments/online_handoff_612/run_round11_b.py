@@ -231,13 +231,16 @@ def trial_score(root, directory, row, tag):
         )
     timing = directory / "timing" / tag
     clock = load(timing / "task_clock.json")
-    if clock["clock_domain"] != "sim" or round(clock["target_sim_duration_s"] * 1e9) != 60_000_000_000:
+    target_duration=float(row.get('smoke_sim_s',60.))
+    if target_duration!=60. and not (row.get('round')==16 and row.get('diagnostic') and target_duration==20.):
+        raise ValueError('Only a preregistered Round16 diagnostic smoke may change task duration')
+    if clock["clock_domain"] != "sim" or round(clock["target_sim_duration_s"] * 1e9) != round(target_duration*1e9):
         raise ValueError("This is not the registered 60 s simulation clock")
     lo = clock["arm_clock_ns"]
-    end = lo + 60000000000
+    end = lo + round(target_duration*1e9)
     from round11_dual_clock import ClockPairs, registered_cutoff
 
-    cutoff = registered_cutoff(clock)
+    cutoff = registered_cutoff(clock,target_duration)
     try:
         centered_clock = ClockPairs.load(timing / "clock_pairs.csv").interval(lo, end)
     except ValueError as error:
@@ -254,7 +257,7 @@ def trial_score(root, directory, row, tag):
     reason = []
     if not clock["renderer_matches"]:
         reason.append("renderer_not_nvidia")
-    if clock["elapsed_sim_s"] < 60 or clock["completion_clock_ns"] < end:
+    if clock["elapsed_sim_s"] < target_duration or clock["completion_clock_ns"] < end:
         reason.append("truncated_sim_time")
     if cutoff is None:
         reason.append("missing_exact_cutoff_bounds")

@@ -529,7 +529,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 raise ValueError("Unregistered scientific executable selection")
             additions, relays = install_science(workspace, runtime, checkout, registered, report)
             changed.extend(additions)
-            if registered["stage"] == "c5" or (registered.get('round')==15 and registered['pipeline'] not in ('phase_e','611')):
+            if registered["stage"] == "c5" or (registered.get('round',0)>=15 and registered['pipeline'] not in ('phase_e','611')):
                 register_review_client(deployment, runtime, report)
             deployment["round11_source_lineage"] = dict(
                 registered=registered, native_build_sha256=digest(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"])),

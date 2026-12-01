@@ -267,6 +267,9 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 15:
         from round15_runtime import install as install_round15
         install_round15(runtime,configurations,scenes,row,controls)
+    if row.get('round') == 16:
+        from round16_runtime import install as install_round16
+        install_round16(runtime,row,controls)
     if row["stage"] == "d":
         from round11_directed_build import HANDOFF
 
@@ -554,6 +557,11 @@ def install_science(workspace, runtime, tree, row, native):
         put(runtime,helper,(Path(__file__).resolve().parents[2]/helper).read_bytes(),0o755)
         changes.append(helper)
     importer = Path(__file__).with_name("round11_preflight_import.py")
+    if row.get('round')==16 and row.get('smoke_sim_s'):
+        helper=Path('scripts/wait_for_phase_d_goal.py');text=(runtime/helper).read_text();anchor='    args = ap.parse_args()\n'
+        if text.count(anchor)!=1:raise ValueError('Unknown smoke duration hook')
+        put(runtime,helper,text.replace(anchor,anchor+'    args.timeout_s = 20.0  # Registered smoke, excluded from task results.\n').encode(),0o755)
+        changes.append(helper)
     if row.get('round')==15 and row.get('host_probe'):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))
