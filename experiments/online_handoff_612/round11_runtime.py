@@ -371,7 +371,7 @@ def install_science(workspace, runtime, tree, row, native):
         verified = check_finite_routes(runtime)
         save(runtime / "round12_route_guard.json", dict(require_hit=True, files=verified))
         print("[NO_RETURN_FREE] finite route gates verified: " + ", ".join(verified), flush=True)
-    if old:
+    if old or (row.get('round')==15 and 'S' in row.get('restore_groups',[])):
         for namespace in ("src", "scripts"):
             for src in (tree / namespace).rglob("*"):
                 if (
@@ -500,6 +500,15 @@ def install_science(workspace, runtime, tree, row, native):
         row["stage"],
         legacy_maps=old,
     )
+    if row.get('round')==15:
+        # Diagnostic audit restorations may use the P0 control stage. Retain
+        # the same passive native-map and request observations in that stage.
+        lines=recorder.splitlines(keepends=True)
+        index,=[i for i,line in enumerate(lines) if 'exec rosbag record ' in line and 'geometry_observations.bag' in line]
+        extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
+        missing=[topic for topic in extra if topic not in lines[index].split()]
+        lines[index]=lines[index].replace(' __name:=phase_e_record_geometry',' '+' '.join(missing)+' __name:=phase_e_record_geometry',1)
+        recorder=''.join(lines)
     if row.get('cross_current_map'):
         # The registered evidence gate deliberately forwards no rays before
         # arm. Waiting for nonempty map rays here would deadlock that gate.
@@ -543,6 +552,9 @@ def install_science(workspace, runtime, tree, row, native):
         put(runtime,helper,(Path(__file__).resolve().parents[2]/helper).read_bytes(),0o755)
         changes.append(helper)
     importer = Path(__file__).with_name("round11_preflight_import.py")
+    if row.get('round')==15 and row.get('host_probe'):
+        from round15_host_install import install as install_host_probe
+        changes.extend(install_host_probe(runtime,row))
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     environment.update(controls["environment"])

@@ -134,7 +134,7 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
     diagnostic_legacy=(row.get('round')==15 and row.get('diagnostic') and 'S' in row.get('restore_groups',[]))
     env["CARE_CALIBRATION_CONTROLLER"] = str(not legacy and not diagnostic_legacy).lower()
     stage = (
-        "p0" if legacy else "speed_margin" if pipeline == "F1_F2" else "unified_margin"
+        "p0" if legacy or diagnostic_legacy else "speed_margin" if pipeline == "F1_F2" else "unified_margin"
     )
     cmd = [
         sys.executable,

@@ -70,15 +70,23 @@ def prepare(root):
         path=folder/name;target=root/'.runtime_tmp/c624_build'/base['pipeline']/name
         if not path.exists() and not path.is_symlink():path.symlink_to(target.resolve(strict=True),target_is_directory=True)
     old=load(out/'x/preregistration.json')['rows'];rows=[]
+    matched=load(root/'.runtime_tmp/c625m1s014e1/baseline/runs/c625m1s014e1.json')['actual_environment']
+    matched={k:v for k,v in matched.items() if k.startswith('CARE_') and v in ('true','false') and k not in ('CARE_CALIBRATION_CONTROLLER',)}
     for group,restore in [('MinusS',['S']),('MinusP',['delta','epsilon','zeta'])]:
         for repeat in (1,2,3):
             row=dict(next(r for r in old if r['group']=='M1s' and r['repeat']==repeat),
-                series='b',stage='b',group=group,restore_groups=restore)
+                series='b',stage='b',group=group,restore_groups=restore,matched_baseline_flags=matched)
             row.pop('physics_rate_hz',None) # X branch 1: run unpaced current host as specified.
             if group=='MinusP':
                 row.update(pipeline=pipeline,native_record='native_bp.json',diagnostic_envelope=str(out/'b/diagnostic_control_fingerprint_envelope.json'))
             rows.append(row)
-    immutable(out/'b/preregistration.json',dict(rows=rows,scope='Diagnostic factor restorations only; S merged before trials',maximum_b_windows=18))
+    protocol=dict(rows=rows,scope='Diagnostic factor restorations only; S merged before trials',maximum_b_windows=18)
+    path=out/'b/preregistration.json'
+    if path.exists() and load(path)!=protocol:
+        if (out/'b/preregistration_preflight_v1.json').exists():raise ValueError('Protocol already amended; inspect before changing it')
+        if any(r.get('armed') for f in (out/'b/attempts').glob('*.json') for r in load(f)):raise ValueError('Cannot amend an armed comparison')
+        path.rename(out/'b/preregistration_preflight_v1.json')
+    immutable(path,protocol)
     inventory(root)
 
 

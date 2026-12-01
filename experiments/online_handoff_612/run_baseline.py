@@ -404,6 +404,8 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
             else Path(__file__).resolve().parents[2]
         )
         release_sources = [r for r in SOURCES if (checkout / r).is_file()] if registered else SOURCES
+        if registered and registered.get('round')==15 and 'epsilon' in registered.get('restore_groups',[]):
+            release_sources=[*release_sources,Path('src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml')]
         install(runtime, checkout, native.resolve(), release_sources)
         binaries = [
             Path(subdir) / entry
@@ -527,7 +529,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
                 raise ValueError("Unregistered scientific executable selection")
             additions, relays = install_science(workspace, runtime, checkout, registered, report)
             changed.extend(additions)
-            if registered["stage"] == "c5":
+            if registered["stage"] == "c5" or (registered.get('round')==15 and registered['pipeline'] not in ('phase_e','611')):
                 register_review_client(deployment, runtime, report)
             deployment["round11_source_lineage"] = dict(
                 registered=registered, native_build_sha256=digest(Path(os.environ["CARE_ROUND11_NATIVE_BUILD"])),
