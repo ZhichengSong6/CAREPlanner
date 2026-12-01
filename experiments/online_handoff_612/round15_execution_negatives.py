@@ -38,6 +38,32 @@ def commands(z):
     return result
 
 
+def screen_window(root,tag):
+    """Stop subsequent online windows only for continued nominal motion, not braking."""
+    runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(runtime.glob('*live_'+tag+'.zip'))
+    with ZipFile(archive) as z:
+        owners={}
+        for _,r in messages(z,'execution_audit_identity'):
+            owners.setdefault(r.get('audit_trajectory_stamp_ns'),set()).add(int(r.get('execution_stamp_ns',0)))
+        applied=commands(z);violations=[];negatives=[]
+        for at,r in messages(z,'execution_vbc_summary'):
+            try:predicted=float(r.get('unified_predicted_min_m','nan'))
+            except ValueError:continue
+            if not predicted<.005:continue
+            belonging=owners.get(r.get('trajectory_stamp_ns'),set())
+            following=[x for x in applied if x['command_ns']>at and x['owner'] in belonging and
+                x['state']=='EXECUTING' and x['source']=='active_trajectory' and
+                min(x['applied_max_rad_s'],x['requested_max_rad_s'])>1e-6]
+            item=dict(negative_ros_ns=at,audit=r.get('trajectory_stamp_ns'),predicted_m=predicted,
+                owners=sorted(belonging),first_nominal_after=min(following,key=lambda x:x['command_ns']) if following else None)
+            negatives.append(item)
+            if following:violations.append(item)
+    out=dict(tag=tag,predicted_below_h_negatives=negatives,nominal_after_negative=violations,
+        online_stop=bool(violations),rule='Controlled braking is permitted by user clarification')
+    save(root/STUDY/'612_round15/s3/new_windows'/(tag+'.json'),out)
+    return out
+
+
 def analyze(root):
     before=root/STUDY/'612_round14';out=root/STUDY/'612_round15/s3';all_rows=[];counts={}
     for f in sorted(before.glob('*/metrics/*/review_latency_and_reasons.json')):

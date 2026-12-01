@@ -40,3 +40,6 @@ if __name__=='__main__':
         print(json.dumps(result),flush=True)
         if result.get('moving_contact_frames',0)>0:raise RuntimeError('Contact: stop all online windows')
         if result.get('native_locked_prior_cells')!=[1227]:raise RuntimeError('Void X window: expected native 1227-cell prior')
+        if a.group!='XF1n':
+            from round15_execution_negatives import screen_window
+            if screen_window(a.workspace,result['tag'])['online_stop']:raise RuntimeError('Nominal motion after predicted<h negative: stop online windows')
