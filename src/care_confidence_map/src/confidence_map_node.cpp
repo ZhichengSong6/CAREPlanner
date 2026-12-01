@@ -1291,6 +1291,37 @@ private:
     }
     }
 
+    // Diagnostic matched-prior experiment: retain only cells already proven by
+    // the ordinary geometric bootstrap. This can remove numerical boundary
+    // cells, but can never add FREE evidence or alter sensor provenance.
+    const char* matched_prior = std::getenv("CARE_DIAGNOSTIC_PRIOR_CELL_FILTER");
+    if (matched_prior && *matched_prior && last_body_prior_skipped_samples_ == 0)
+    {
+      const char* diagnostic = std::getenv("CARE_DIAGNOSTIC_RUN");
+      if (!diagnostic || std::string(diagnostic) != "true")
+        throw std::runtime_error("Matched bootstrap cell filter is diagnostic-only");
+      boost::property_tree::ptree input;
+      boost::property_tree::read_json(matched_prior, input);
+      if (input.get<int>("grid_cells") != static_cast<int>(grid_points_.size()) ||
+          input.get<double>("resolution_m") != resolution_)
+        throw std::runtime_error("Matched bootstrap filter grid mismatch");
+      std::vector<bool> keep(grid_points_.size(), false);
+      int count = 0;
+      for (const auto& entry : input.get_child("cells"))
+      {
+        const int id = entry.second.get_value<int>();
+        if (id < 0 || id >= static_cast<int>(keep.size()) || keep[id] ||
+            grid_points_[id].bootstrap_confidence == 0.0f)
+          throw std::runtime_error("Matched prior must be a distinct subset of geometric bootstrap");
+        keep[id] = true;
+        ++count;
+      }
+      for (std::size_t id=0; id<keep.size(); ++id)
+        if (!keep[id]) grid_points_[id].bootstrap_confidence = 0.0f;
+      last_body_prior_updated_cells_ = count;
+      ROS_WARN_STREAM("[DIAGNOSTIC_PRIOR_FILTER] file=" << matched_prior << " retained_cells=" << count);
+    }
+
     std::ostringstream oss;
     oss << "reason=" << reason
         << ", geometry_backend=" << current_body_prior_geometry_backend_

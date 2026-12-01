@@ -244,11 +244,22 @@ def install_registration(workspace, folder, window, row):
             receipt=workspace/STUDY/'612_round13/xf_optics/optics_receipt.json'
             if not receipt.exists():raise ValueError('Frozen camera optics have not been measured')
             controls['environment']['CARE_NO_RETURN_OPTICS_RECEIPT']=str(receipt)
-        if row.get("round") == 13:
-            controls["environment"].update(CARE_DIAGNOSTIC_RUN="true", CARE_ROUTE_DIAGNOSTICS="true",
+        if row.get("round",11) >= 13:
+            controls["environment"].update(CARE_DIAGNOSTIC_RUN=str(row.get('diagnostic',True)).lower(), CARE_ROUTE_DIAGNOSTICS="true",
                 CARE_ROUTE_HINTS_ALL_FREE=str(row.get('all_free_hints',False)).lower(),
                 CARE_REQUEST_INVARIANT_RECOVERY=str(row.get('request_recovery',False)).lower(), CARE_QP_ITER_FALLBACK="false",
                 CARE_DIAGNOSTIC_PREARM_RAYS=str(row.get('prearm_accumulation',False)).lower())
+        if row.get('round') == 14:
+            controls['environment'].update(CARE_KINEMATIC_FEASIBLE_BOUNDS=str(row.get('kinematic_bounds',False)).lower(),
+                CARE_TOF_NEAR_GUARD=str(row.get('near_guard',False)).lower(),
+                CARE_TOF_RENDER_NEAR='0.02' if row.get('near_guard',False) else '0.15',
+                CARE_MAP_PIPELINE_DIAGNOSTICS=str(row.get('pipeline_trace',False)).lower(),
+                CARE_PRIOR_DEPENDENCY_TRACE='false')
+            if row.get('near_guard',False):
+                controls['environment']['CARE_NO_RETURN_OPTICS_RECEIPT']=str(workspace/STUDY/'612_round14/g/near_fixture/optics_receipt.json')
+            if row.get('matched_prior_file'):
+                if not row.get('diagnostic',True):raise ValueError('Matched prior filter is diagnostic-only')
+                controls['environment']['CARE_DIAGNOSTIC_PRIOR_CELL_FILTER']=row['matched_prior_file']
         if mode == "round12_1227_postarm":
             from round12_runtime import install_diagnostic_prior
 
