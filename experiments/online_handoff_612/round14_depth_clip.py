@@ -46,6 +46,7 @@ def capture(root,out,near,port,world_override=None):
         subscriptions=[rospy.Subscriber('/'+name+'/tof/depth_raw',Image,image,callback_args=name,queue_size=1,buff_size=2**23) for name in NAMES]
         subscriptions.append(rospy.Subscriber('/care_arm/joint_states',JointState,joints,queue_size=2))
         rospy.wait_for_service('/gazebo/set_model_configuration',timeout=50);set_q=rospy.ServiceProxy('/gazebo/set_model_configuration',SetModelConfiguration)
+        wait_for(lambda:state and len(images)==8,45,'Robot and all eight depth cameras must exist before setting a pose')
         wrist=load(root/STUDY/'612_round11/a/equivalence/wrist_supplement/hardware_depth/pose_00.json')['pose']['q']
         q0=np.zeros(7);targets=[q0,np.asarray(wrist)]
         records=[]

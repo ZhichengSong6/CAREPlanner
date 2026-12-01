@@ -10,19 +10,27 @@ from compute_fixed_mount_mask import RobotGeometry
 from run_round8_regression import STUDY,save,digest
 
 
-def world(root,out):
+def world(root,out,near_board=False):
     rt=default_runtime(root);source=rt/'src/arm_description/worlds/maixsense_empty.world';scene=ET.parse(source);w=scene.find('.//world')
     robot=RobotGeometry(rt/'src/arm_description/urdf/Arm.urdf');head=robot.poses(['link4_sensor2_tof_link'],np.zeros(7))['link4_sensor2_tof_link'][0]
     center=head[:3,3]+.45*head[:3,2];rpy=Rotation.from_matrix(head[:3,:3]).as_euler('xyz')
     model=ET.SubElement(w,'model',name='round15_equivalence_board');ET.SubElement(model,'static').text='true';ET.SubElement(model,'pose').text=' '.join(map(str,np.r_[center,rpy]));link=ET.SubElement(model,'link',name='board')
     for kind in ('collision','visual'):
         part=ET.SubElement(link,kind,name='board');geom=ET.SubElement(part,'geometry');box=ET.SubElement(geom,'box');ET.SubElement(box,'size').text='.45 .45 .02'
+    if near_board:
+        H=robot.poses(['link4_sensor1_tof_link'],np.zeros(7))['link4_sensor1_tof_link'][0]
+        model=ET.SubElement(w,'model',name='round15_near_equivalence_board');ET.SubElement(model,'static').text='true'
+        ET.SubElement(model,'pose').text=' '.join(map(str,np.r_[H[:3,3]+.1*H[:3,2],Rotation.from_matrix(H[:3,:3]).as_euler('xyz')]))
+        link=ET.SubElement(model,'link',name='near_board')
+        for kind in ('collision','visual'):
+            part=ET.SubElement(link,kind,name='near_board');geom=ET.SubElement(part,'geometry');box=ET.SubElement(geom,'box');ET.SubElement(box,'size').text='.06 .06 .02'
     out.mkdir(exist_ok=True,parents=True);target=out/'board.world';scene.write(target);save(out/'board.json',dict(world_sha256=digest(target),source_sha256=digest(source),center_m=center.tolist(),rpy_rad=rpy.tolist(),size_m=[.45,.45,.02]));return target
 
 
 def compare(root):
-    out=root/STUDY/'612_round15/g2';base=root/STUDY/'612_round14/g/depth';sets=[base]
-    if (out/'clip015/pose0.npz').exists() and (out/'clip002/pose0.npz').exists():sets.append(out)
+    out=root/STUDY/'612_round15/g2';sets=[out]
+    extra=out/'near_supplement'
+    if (extra/'clip015/capture.json').exists() and (extra/'clip002/capture.json').exists():sets.append(extra)
     report=[]
     for h,name in enumerate(NAMES):
         count=good=near=far=nan=other=0;maximum=0.;pose_delta=0.
@@ -42,8 +50,14 @@ def compare(root):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--near',type=float,choices=[.15,.02]);a=p.parse_args();out=a.workspace/STUDY/'612_round15/g2'
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--near',type=float,choices=[.15,.02]);p.add_argument('--near-board',action='store_true');a=p.parse_args();out=a.workspace/STUDY/'612_round15/g2'
     if a.near is None:compare(a.workspace)
     else:
+        if a.near_board:out=out/'near_supplement'
         with (a.workspace/STUDY/'612_round11/gazebo_series.lock').open('a') as f:
-            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);capture(a.workspace,out/('clip015' if a.near==.15 else 'clip002'),a.near,13541,world(a.workspace,out))
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);dest=out/('clip015' if a.near==.15 else 'clip002')
+            if dest.exists() and not (dest/'capture.json').exists():
+                number=1
+                while dest.with_name(dest.name+'_startup'+str(number)).exists():number+=1
+                dest.rename(dest.with_name(dest.name+'_startup'+str(number)))
+            capture(a.workspace,dest,a.near,13541,world(a.workspace,out,near_board=a.near_board))

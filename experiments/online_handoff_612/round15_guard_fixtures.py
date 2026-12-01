@@ -34,6 +34,7 @@ def run(root):
         rospy.init_node('round15_guard_fixtures',disable_signals=True)
         cfg=yaml.safe_load((w/'src/care_confidence_map/config/tof_fusion_self_filter.yaml').read_text());rospy.set_param('/tof_fusion_self_filter',cfg);rospy.set_param('/tof_fusion_self_filter/self_filter_urdf_file',str(rt/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'));rospy.set_param('/tof_fusion_self_filter/ray_no_return_intrinsics','gazebo_square');mgr.add('fusion',[str(fusion)])
         rospy.wait_for_service('/gazebo/spawn_sdf_model',timeout=40);spawn=rospy.ServiceProxy('/gazebo/spawn_sdf_model',SpawnModel);remove=rospy.ServiceProxy('/gazebo/delete_model',DeleteModel);set_q=rospy.ServiceProxy('/gazebo/set_model_configuration',SetModelConfiguration)
+        rospy.wait_for_message('/care_arm/joint_states',JointState,timeout=45)
         from round14_prior_inputs import TAGS
         buffer=tf2_ros.Buffer();listener=tf2_ros.TransformListener(buffer);expected=np.load(root/STUDY/'612_round14/p1'/TAGS[0]/'native_priors.npz')['small']
         if int(expected.sum())!=291:raise ValueError('Expected full prior has changed')
