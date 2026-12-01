@@ -86,7 +86,7 @@ def score(root, directory, entry, *, allow_diagnostic=False):
         ]
     )
     legacy = row["pipeline"] in ("611", "phase_e")
-    use_g2 = row["pipeline"].startswith("G2")
+    use_g2 = row["pipeline"].startswith("G2") and 'S' not in row.get('restore_groups',[])
     hard = out / (tag + "_summary.json")
     geom = (
         load(hard)
@@ -96,7 +96,7 @@ def score(root, directory, entry, *, allow_diagnostic=False):
             tag,
             out,
             g1 if use_g2 else None,
-            grid_topic=POINT_GRID if legacy else GRID,
+            grid_topic=('/care_planner/diagnostics/tracking_evidence' if row.get('diagnostic_grid') and 'S' in row.get('restore_groups',[]) else POINT_GRID if legacy or row.get('record_map_points') else GRID),
             mask_path=directory.parent / "b/phase_e_fixed_mount_voxels.json"
             if row["pipeline"] == "phase_e"
             else None,
@@ -105,7 +105,8 @@ def score(root, directory, entry, *, allow_diagnostic=False):
     )
     if geom["archive_sha256"] != entry["archive_sha256"] or geom.get("interval_ros_ns") != list(interval):
         raise ValueError("Hard floor source or armed interval changed")
-    original_r1 = samples(
+    original_r1 = dict(scheduled=original['guards']['r1_directions_published'],
+        computations=original['guards']['r1_calls'],scope='Frozen publication counts; modern sensor/token attribution fields are not provided') if legacy else samples(
         out,
         tag,
         source=trial,
@@ -124,7 +125,8 @@ def score(root, directory, entry, *, allow_diagnostic=False):
         raise ValueError("Missing full physics data")
     z3 = z5 = s7 = None
     guard_note = None
-    if not legacy:
+    legacy_controller = legacy or (row.get('round')==15 and 'S' in row.get('restore_groups',[]))
+    if not legacy_controller:
         start = start_motion(root, tag, out, interval_ns=interval)
         stop = floor_stops(root, out, tag)
         col = collect(trial, tag, out / "h1")
@@ -147,13 +149,13 @@ def score(root, directory, entry, *, allow_diagnostic=False):
     first = res["benchmark_window"].get("first_qualified_pose_ros_ns")
     t0 = native_clock["arm_clock_ns"]
     in_time = first is not None and t0 <= first <= t0 + 60000000000
-    strict = bool(res["strict_success"] and in_time)
+    strict = bool(res.get("strict_success") and in_time)
     s3 = dict(
         moving_contact_frames=physical["moving_robot_contact_frames"],
         full_contact_bounds=physical["moving_robot_contact_frames_bounds"],
         expected_ticks=physical["expected_ticks"],
         actual_ticks=physical["observed_ticks"],
-        execution_audit_report=res["execution_vbc"],
+        execution_audit_report=res.get("execution_vbc",original['guards']['execution_audits']),
         raw_joint_limits=limits,
     )
     original_metrics = original["metrics"]
@@ -165,7 +167,7 @@ def score(root, directory, entry, *, allow_diagnostic=False):
         registered=row,
         clock=native_clock,
         M0_native_strict_inside_60sim=strict,
-        native_strict_success=res["strict_success"],
+        native_strict_success=res.get("strict_success"),
         M0_first_qualified_sim_s=(first - t0) * 1e-9 if first is not None else None,
         first_confirmed_terminal_rest_sim_ns=entry[
             "first_confirmed_terminal_rest_ros_ns"

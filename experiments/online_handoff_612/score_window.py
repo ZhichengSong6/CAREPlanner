@@ -142,6 +142,15 @@ def score(
     summary, out = dd(d, tag)
     info = json.loads((folder / "baseline/runs" / (tag + ".json")).read_text())
     result = info["result"]
+    if os.getenv('CARE_DIAGNOSTIC_SCORE_UNRESOLVED')=='true' and 'strict_success' not in result:
+        result=dict(result,strict_success=None)
+    native_strict_success=result.get('strict_success')
+    if 'execution_vbc' not in result and os.getenv('CARE_DIAGNOSTIC_SCORE_UNRESOLVED')=='true':
+        from slow_motion_attribution import messages
+        with ZipFile(next((folder/'baseline/fixed/runtime').glob('*live_'+tag+'.zip'))) as z:
+            audits=list(messages(z,'execution_vbc_summary'))
+        if audits:raise ValueError('Execution audit result is absent despite a nonempty stream')
+        result=dict(result,execution_vbc=dict(samples=0,records=0,safe=0,unsafe=0,scope='Verified empty recorded execution audit stream'))
     committed = out["trajectories"]
     children = [
         r
@@ -204,7 +213,10 @@ def score(
                 break
         elapsed = d["wall"](finish) - d["wall"](t)
         if exact and elapsed > 0.7:
-            raise ValueError("Ambiguous close after the state evidence deadline")
+            if os.getenv('CARE_DIAGNOSTIC_SCORE_UNRESOLVED')!='true':
+                raise ValueError("Ambiguous close after the state evidence deadline")
+            exact=False
+            reason='ambiguous_late_close/'+reason
         wait_events.append(
             dict(
                 start_ros_s=t,
@@ -545,7 +557,7 @@ def score(
         result,
         workspace,
         audit_root,
-        info["result"]["strict_success"],
+        native_strict_success,
         d["stat"].get("success_elapsed_wall_s"),
     )
     path = output / (tag + ".json")
