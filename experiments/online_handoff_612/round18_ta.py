@@ -22,13 +22,15 @@ def run(root,tag):
     folder=matches[0].parent
     metrics=load(folder/'metrics.json');clock=metrics['clock'];lo=clock['arm_clock_ns'];hi=lo+round(clock['target_sim_duration_s']*1e9)
     retain(root,tag);events=[__import__('json').loads(s) for s in (out/'retained'/tag/'native_events.jsonl').open()]
-    timeline=load(folder/'window_scores'/(tag+'.json'))['timeline'];plans={int(r['plan']):r for r in timeline['plans']};cycle={};attempts=[];live=[];proposals=[];requests={};scp_ends={};phase_records={}
+    timeline=load(folder/'window_scores'/(tag+'.json'))['timeline'];plans={int(r['plan']):r for r in timeline['plans']};cycle={};attempts=[];live=[];proposals=[];requests={};scp_ends={};phase_records={};publish_refusals={}
     for event in events:
         text=event['text'];at=event['header_ns']
         if not lo<=at<=hi:continue
         f=fields(text)
         if '[TASK_REQUEST_BEGIN]' in text:requests.setdefault(f['request_id'],{})['begin']=f
         if '[TASK_REQUEST_END]' in text:requests.setdefault(f['request_id'],{})['end']=f
+        if '[MONITOR_REFUSAL]' in text and f.get('action')=='raw_not_resubmitted' and f.get('plan'):
+            publish_refusals[int(f['plan'])]=dict(at_ns=at,fields=f)
         if '[PLAN_PHASE]' in text and f.get('plan'):
             phase_records.setdefault(int(f['plan']),[]).append(f)
         if '[PLAN_PHASE]' in text and f.get('phase')=='scp_end':
@@ -116,12 +118,14 @@ def run(root,tag):
         c.update(timeline=p,latest_summary=status,hard_qp_certificates=qp_by_plan[n],scp_end_records=scp_ends.get(n,[]),phase_records=phase_records.get(n,[]),active_families=dict(mult[n]),generated_reference=bool(reference),
                  signed=n in actual_signed,selected_initialization=route.get('initialization','unrecorded'))
         c['phase_records']=phases
+        c['native_publish_refusal']=publish_refusals.get(n)
         if not reference:continue
         generated+=1;selected+=route.get('initialization')=='task_reference';signed+=n in actual_signed
         if n in actual_signed:reason='signed_cycle'
         elif p.get('gate') not in (None,'none','') and p.get('outcome')!='safe':reason='audit/'+str(p.get('gate'))+'/'+str(p.get('outcome'))
         elif any(x['infeasible'] for x in qp_by_plan[n]):reason='scp/hard_infeasible/'+','.join(sorted({f for x in qp_by_plan[n] for f in x['families']}))
         elif n in failure_events:reason='scp/'+str(failure_events[n][1].get('status','unrecorded'))
+        elif n in publish_refusals:reason='pre_admission/MonitorStartRefusal.offer/'+publish_refusals[n]['fields'].get('reason','unrecorded')
         elif not route:reason='before_reference_horizon_or_route_ready'
         elif p.get('outcome'):reason=str(p['outcome'])
         else:reason='not_signed/unresolved_native_boundary'

@@ -22,11 +22,17 @@ def label(tick,cycle,attempt=None,mode=None):
             return 'e',str(p.get('gate'))+'/'+str(p.get('outcome'))
         ended=[r for r in cycle.get('scp_end_records',[]) if int(r['ros_ns'])<=t]
         if ended and ended[-1].get('solved')=='0':
-            return 'd','native SCP end: '+ended[-1].get('status_full',ended[-1].get('status','unrecorded'))
+            status=ended[-1].get('status_full',ended[-1].get('status','unrecorded'))
+            if any(x in status for x in ('not_fresh','stale','future')):return 'e','native SCP input freshness: '+status
+            return 'd','native SCP end: '+status
         if any(x.get('infeasible') for x in cycle.get('hard_qp_certificates',[])) and finished is not None and t>=finished*1e9:
             return 'd','hard QP: '+','.join(sorted({f for x in cycle['hard_qp_certificates'] for f in x.get('families',[])}))
         if cycle.get('disposition','').startswith('scp/') and finished is not None and t>=finished*1e9:
+            if any(x in cycle['disposition'] for x in ('not_fresh','stale','future')):return 'e',cycle['disposition']
             return 'd',cycle['disposition']
+        withheld=cycle.get('native_publish_refusal')
+        if withheld and t>=withheld['at_ns']:
+            return 'h','LocalSparseSCPPlanner::publishCandidateTrajectory/MonitorStartRefusal::offer: '+withheld['fields'].get('reason','unrecorded')+'; no new admission audit was run'
         phases=[r for r in cycle.get('phase_records',[]) if int(r.get('ros_ns',0))<=t]
         phase=phases[-1].get('phase') if phases else None
         if phase=='scp_start':return 'h','LocalSparseSCPPlanner::workerLoop/solveSparseSubproblem in progress'

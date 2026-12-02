@@ -5,6 +5,25 @@ from pathlib import Path
 from round18_protocol import stage
 from run_round8_regression import load,save
 
+def received_header_tables(root):
+ out=stage(root)/'s0';groups=defaultdict(Counter);outside=0;invalid=[]
+ for file in sorted((out/'full_roles').glob('*.json')):
+  row=load(file)
+  if row['invalid']:
+   invalid.append(dict(cohort=row['cohort_label'],index=row['index'],error=row['error']));continue
+  outside+=bool(row.get('domain'))
+  for cell in row['cells']:
+   if cell['source']!='measured_header/measured':continue
+   counts=groups[cell['link'],cell['bin']];counts['n']+=1
+   if cell['upper_excess_m']<=1e-10:counts['pass']+=1
+   elif cell['lower_excess_m']>1e-10:counts['confirmed']+=1
+   else:counts['unresolved']+=1
+ result=dict(rows=[dict(link=k[0],bin=k[1],**v) for k,v in sorted(groups.items())],
+  outside_domain_trials=outside,invalid=invalid,
+  source='Full original I1 measured_header/measured cells with physical settling tail; no command-origin allowance substituted for physical s.')
+ save(out/'full_received_header_tables.json',result)
+ return result
+
 def run(root):
  out=stage(root)/'s0';groups=defaultdict(Counter);invalid=[]
  for file in sorted((out/'trials').glob('*.json')):
@@ -24,6 +43,7 @@ def run(root):
     g[state]+=1
  result=dict(invalid=invalid,rows=[dict(kind=k[0],link=k[1],bin=k[2],**v) for k,v in sorted(groups.items())])
  save(out/'report_tables.json',result)
+ received_header_tables(root)
  for link in sorted({k[1] for k in groups}):
   print(link)
   for kind in ('physical','tracking','conservative'):

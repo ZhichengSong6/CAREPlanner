@@ -83,7 +83,7 @@ def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
     unavailable=[]
     for f in sources:
         if not (f.parent/'metrics.json').exists():continue
-        tag=f.parent.name;metrics=load(f.parent/'metrics.json');interval=metrics['clock']['arm_clock_ns'];end=interval+60_000_000_000
+        tag=f.parent.name;metrics=load(f.parent/'metrics.json');interval=metrics['clock']['arm_clock_ns'];end=interval+round(metrics['clock'].get('target_sim_duration_s',60.)*1e9)
         if metrics.get('controller_scope'):
             unavailable.append(dict(tag=tag,reason=metrics['controller_scope']))
         native=load(f)['conditions']['execution']['rows'];runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
