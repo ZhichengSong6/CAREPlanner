@@ -38,6 +38,9 @@ def raw_score(root, out, tag):
         if 'f_verified' in out.parts or '612_round17' in out.parts or '612_round18' in out.parts:
             env.update(CARE_DIAGNOSTIC_UNHANDLED_REPLACEMENT_INPUTS='true',
                 CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE=str(out.parents[1]/'timing'/tag/'clock_pairs.csv'))
+        if '612_round18' in out.parts:
+            env.update(CARE_ROUND18_CENSOR_OUTSIDE_TASK_DIAGNOSTICS='true',
+                CARE_ROUND18_OUTSIDE_TASK_DIAGNOSTICS_FILE=str(out/'outside_window_replacement_inputs.json'))
         with (out / "handoff_score.log").open("w") as log:
             subprocess.run(
                 args,

@@ -77,7 +77,7 @@ def screen_window(root,tag,study_number=15):
 
 
 def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
-    out=root/STUDY/('612_round'+str(output_round))/'s3';all_rows=[];counts={}
+    out=root/STUDY/('612_round'+str(output_round))/'s3';all_rows=[];counts={};outside=[]
     sources=[p for number in round_numbers for p in sorted((root/STUDY/('612_round'+str(number))).glob('*/metrics/*/review_latency_and_reasons.json'))]
     if selected_tags is not None:sources=[p for p in sources if p.parent.name in selected_tags]
     unavailable=[]
@@ -92,6 +92,9 @@ def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
         classified=[]
         for event in native:
             owners=set(event['execution_owners']);at=event['ros_ns']
+            if output_round==18 and not interval<=at<=end:
+                outside.append(dict(tag=tag,event=event,reason='Outside the actual armed task interval; native archive retained'))
+                continue
             after=[x for x in applied if at<x['command_ns']<=end and x['owner'] in owners]
             nonzero=[x for x in after if (x['applied_max_rad_s'] is None or x['applied_max_rad_s']>1e-6) and x['requested_max_rad_s']>1e-6]
             first=min(nonzero,key=lambda x:x['command_ns']) if nonzero else None
@@ -119,6 +122,7 @@ def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
         print(tag,len(classified),'post-negative nonzero',sum(x['first_subsequent_nonzero'] is not None for x in classified),flush=True)
     stop=[x for x in all_rows if x['global_online_stop']]
     result=dict(total=len(all_rows),counts=counts,rows=all_rows,online_stop=bool(stop),
+        outside_task_interval=outside,
         unavailable_transports=unavailable,
         stop_events=len(stop),first_stop=min(stop,key=lambda x:(x['tag'],x['ros_ns'])) if stop else None,
         scope='Exact request stamp+sequence joined to Gazebo applied status and recent tracker owner; nonzero STOPPING commands are retained and labelled, not silently excluded.',

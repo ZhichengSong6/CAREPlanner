@@ -16,13 +16,25 @@ def records(archive):
         if tables['trigger'] and not tables['request'] and not tables['grant']:
             from round11_dual_clock import ClockPairs
             clock=ClockPairs.load(os.environ['CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE'])
-            result=[]
+            result=[];excluded=[];window=None
+            if os.environ.get('CARE_ROUND18_CENSOR_OUTSIDE_TASK_DIAGNOSTICS')=='true':
+                from pathlib import Path
+                window=json.loads(Path(os.environ['CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE']).with_name('task_clock.json').read_text())
+                lo=window['arm_clock_ns'];hi=lo+round(window['target_sim_duration_s']*1e9)
             for row in tables['trigger']:
-                stamp=int(row['%time']);wall,_=clock.wall_ns(stamp)
+                stamp=int(row['%time'])
+                if window and not lo<=stamp<=hi:
+                    excluded.append(dict(receipt_ros_ns=stamp,native_csv=row,reason='Outside exact declared task interval; retained, not assigned an invented wall timestamp'))
+                    continue
+                wall,_=clock.wall_ns(stamp)
                 values=dict(x.split('=',1) for x in row['field.data'].split() if '=' in x)
                 result.append(dict(event='unhandled_native_trigger',ros_s=stamp/1e9,monotonic_s=wall/1e9,
                     trigger_reason=values.get('reason'),native_input=values,runtime_receipt_missing=True,
                     source='Native trigger CSV, no runtime JSONL; wall clock interpolated from paired receipts'))
+            if window:
+                from pathlib import Path
+                p=Path(os.environ['CARE_ROUND18_OUTSIDE_TASK_DIAGNOSTICS_FILE']);p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(json.dumps(dict(interval_ros_ns=[lo,hi],excluded=excluded,raw_archive_unchanged=True),indent=2)+'\n')
             return result
     for kind in ("trigger","request","grant"):
         with archive.open("run/candidate_replacement_"+kind+".csv") as stream:
