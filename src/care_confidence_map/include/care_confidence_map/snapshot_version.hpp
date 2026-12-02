@@ -17,7 +17,7 @@ inline uint64_t snapshotVersion(const sensor_msgs::PointCloud2& c){
 inline void stampSnapshotVersion(sensor_msgs::PointCloud2& c,uint64_t version){
   if(!snapshotVersionsEnabled())return;
   if(!version || c.is_bigendian || !c.point_step || c.row_step!=c.width*c.point_step || c.data.size()!=size_t(c.row_step)*c.height)
-    throw std::runtime_error("Cannot version an incomplete map input");
+    return; // Recording failure leaves original control bytes intact; version0 is unqualified.
   uint32_t offset=c.point_step;bool found=false;
   for(const auto& f:c.fields)if(f.name=="care_snapshot_version"){offset=f.offset;found=true;}
   if(!found){

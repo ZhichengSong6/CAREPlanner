@@ -161,7 +161,7 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
-    if row.get('round') in (13,15) and row.get('diagnostic_prior'):
+    if (row.get('round') in (13,15) or (row.get('round')==19 and row.get('pipeline')=='phase_e')) and row.get('diagnostic_prior'):
         return 'round12_1227_postarm'
     if row.get('cross_current_map'):
         return 'common_291'
@@ -276,6 +276,9 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 18:
         from round18_runtime import install as install_round18
         install_round18(workspace,runtime,row,controls)
+    if row.get('round') == 19:
+        from round19_runtime import install as install_round19
+        install_round19(workspace,runtime,row,controls)
     if row["stage"] == "d":
         from round11_directed_build import HANDOFF
 
@@ -394,7 +397,7 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
-    if (row.get('round')==16 and row.get('intervention')=='F') or row.get('round') in (17,18):
+    if (row.get('round')==16 and row.get('intervention')=='F') or row.get('round') in (17,18) or (row.get('round')==19 and not old):
         for rel in native['round16_f_sources']:
             source=tree/rel
             put(runtime,rel,source.read_bytes(),source.stat().st_mode)
@@ -522,7 +525,7 @@ def install_science(workspace, runtime, tree, row, native):
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
         if row.get('round')==16 and row.get('intervention')=='F':
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg'])
-        if row.get('round') in (17,18):
+        if row.get('round') in (17,18,19):
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg',
                 '/care_planner/rolling_task/route_proposal','/care_planner/rolling_task/observed_route'])
         if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
@@ -583,6 +586,9 @@ def install_science(workspace, runtime, tree, row, native):
         changes.extend(install_goal_observer(runtime,row))
     if row.get('round')==18:
         from round18_runtime import install_goal_observer
+        changes.extend(install_goal_observer(runtime,row))
+    if row.get('round')==19:
+        from round19_runtime import install_goal_observer
         changes.extend(install_goal_observer(runtime,row))
     if row.get('round') in (15,16) and row.get('host_probe'):
         from round15_host_install import install as install_host_probe

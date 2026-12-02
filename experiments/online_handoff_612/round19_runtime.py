@@ -1,0 +1,73 @@
+"""Registered diagnostic controls; code bytes are independent of window duration."""
+import os
+import shutil
+from pathlib import Path
+from round16_runtime import flags
+from round19_protocol import W, stage
+from run_round8_regression import load, save
+
+
+def install(root,runtime,row,controls):
+    if row['pipeline'] != 'phase_e':controls['environment'].update(flags(dict(row,intervention='F')))
+    directory=Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).parent.parent
+    tag=Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name
+    out=stage(root)
+    observer=root/'.runtime_tmp/c629_build/observer';observer.mkdir(parents=True,exist_ok=True)
+    shutil.copy2(W/'experiments/online_handoff_612/round17_module_trace.py',observer/'sitecustomize.py')
+    pythonpath=':'.join([str(observer),str(W/'experiments/online_handoff_612'),str(W/'scripts'),
+                         os.environ.get('PYTHONPATH','')])
+    controls['environment'].update(CARE_HOLD_REENTRY='true',CARE_TASK_ATTEMPT_TRACE='true',
+        CARE_PLAN_PHASE_TRACE='true',CARE_CONSTRAINT_MULTIPLIERS='true',
+        CARE_TASK_FAILURE_CAPTURE='true',CARE_LOADED_CODE_TRACE='true',
+        CARE_LOADED_MODULE_DIRECTORY=str(out/'fingerprints'/tag/'python'),
+        CARE_ROUND18_ROOT=str(root),CARE_ROUND18_TAG=tag,CARE_ROUND18_CODE_COHORT=row.get('pipeline','LV2'),CARE_ROUND19_CODE_COHORT=row['pipeline']+'_'+row.get('round19_inventory_revision','legacy'),CARE_LOADED_EXTERNAL_CODE_INVENTORY='true',
+        CARE_ROUND18_ATTESTATION_REVISION=row.get('attestation_revision','legacy'),
+        CARE_WINDOW_TARGET_SIM_S=str(row.get('window_sim_s',row.get('smoke_sim_s',60.))),
+        CARE_ROUND18_SMOKE=str(bool(row.get('smoke_sim_s'))).lower(),PYTHONPATH=pythonpath)
+    # No calibration or margin override is implicit. R0/R require separate,
+    # independently passed tables and explicit registered controls later.
+    if row.get('envelope'):
+        raise RuntimeError('Alternative table requires passed calibration plus T duration gate')
+    controls['environment'].update(CARE_IMMUTABLE_MAP_SNAPSHOT='true',CARE_AUDIT_SNAPSHOT_VERSIONS='true',CARE_LIVENESS_FIX_V2=str(bool(row.get('lv2'))).lower(),CARE_LIVENESS_FIX=str(bool(row.get('liveness_fix'))).lower(),
+        CARE_AUDIT_SNAPSHOT_RECORD='true',
+        CARE_AUDIT_SNAPSHOT_PREFIX=str(out/'snapshots'/tag/'float_map'),
+        CARE_POINTCLOUD_DIRECTION_TABLE='false')
+    (out/'snapshots'/tag).mkdir(parents=True,exist_ok=True)
+    controls['environment']['CARE_TRACKING_GRID_DIAGNOSTICS']='true'
+    controls['environment']['CARE_MONITOR_PREDICTION_FIX']='false'
+    if row['pipeline']=='phase_e':
+        for key in ('CARE_HOLD_REENTRY','CARE_TASK_ATTEMPT_TRACE','CARE_PLAN_PHASE_TRACE','CARE_CONSTRAINT_MULTIPLIERS','CARE_TASK_FAILURE_CAPTURE'):
+            controls['environment'][key]='false'
+    for key in sorted(controls['environment']):
+        if key.startswith('CARE_'):print('[ROUND19_ACTUAL] '+key+'='+str(controls['environment'][key]),flush=True)
+    save(out/'effective_controls'/('%s.json'%tag),controls['environment'])
+
+
+def install_dispatch_receipt(runtime):
+    # Passive transaction identities at the exact protected dispatch point.
+    from round11_runtime import put
+    rel=Path('src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py')
+    text=(runtime/rel).read_text()
+    anchor='        if stage in ("gcdf", "vbc"):\n'
+    assert text.count(anchor)==1
+    hook="        if os.environ.get('CARE_AUDIT_SNAPSHOT_RECORD') == 'true':\n            try:\n                pending = self._gcdf_outstanding if stage == 'gcdf' else self._outstanding\n                record = dict(raw_stamp_ns=entry['raw_stamp'], session=entry['session'],\n                    sequence=entry['sequence'], stage=stage,\n                    audit_stamp_ns=pending.header.stamp.to_nsec() if pending is not None else 0,\n                    ros_ns=rospy.Time.now().to_nsec())\n                with open(os.environ['CARE_AUDIT_SNAPSHOT_PREFIX']+'.dispatch.jsonl','a') as stream:\n                    stream.write(json.dumps(record,separators=(',',':'))+'\\n')\n            except (OSError,KeyError,AttributeError,TypeError) as exc:\n                rospy.logerr('[DR_SNAPSHOT] dispatch identity unavailable: %s',exc)\n"
+    text=text.replace(anchor,hook+anchor)
+    put(runtime,rel,text.encode(),0o755)
+
+
+def install_goal_observer(runtime,row):
+    if row['pipeline'] != 'phase_e':install_dispatch_receipt(runtime)
+    from round11_runtime import put
+    rel=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/rel).read_text()
+    anchor='    args = ap.parse_args()\n'
+    if body.count(anchor)!=1:raise ValueError('Unknown registered duration hook')
+    body=body.replace(anchor,anchor+'    args.timeout_s = float(os.environ["CARE_WINDOW_TARGET_SIM_S"])\n')
+    anchor='            arm_pub = prepare_arm(args.required_recorder'
+    if body.count(anchor)!=1:raise ValueError('Unknown code-attestation prearm hook')
+    hook=('            from round19_fingerprint import prearm\n'
+          '            prearm(os.environ["CARE_ROUND18_ROOT"], os.environ["CARE_ROUND18_TAG"],\n'
+          '                   str(repo), os.environ["CARE_LOADED_MODULE_DIRECTORY"],\n'
+          '                   smoke=os.environ.get("CARE_ROUND18_SMOKE")=="true")\n')
+    body=body.replace(anchor,hook+anchor)
+    put(runtime,rel,body.encode(),0o755)
+    return [rel]
