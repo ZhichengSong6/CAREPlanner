@@ -35,7 +35,7 @@ def raw_score(root, out, tag):
             CARE_TASK_REGION_OBSERVATION_AUDIT="false",
             CARE_OFFLINE_RELATIVE_GUARDS="false",
         )
-        if 'f_verified' in out.parts:
+        if 'f_verified' in out.parts or '612_round17' in out.parts:
             env.update(CARE_DIAGNOSTIC_UNHANDLED_REPLACEMENT_INPUTS='true',
                 CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE=str(out.parents[1]/'timing'/tag/'clock_pairs.csv'))
         with (out / "handoff_score.log").open("w") as log:
@@ -89,7 +89,7 @@ def score(root, directory, entry, *, allow_diagnostic=False):
         ]
     )
     legacy = row["pipeline"] in ("611", "phase_e")
-    use_g2 = row["pipeline"].startswith("G2") and 'S' not in row.get('restore_groups',[])
+    use_g2 = (row["pipeline"].startswith("G2") or row["pipeline"]=="F17") and 'S' not in row.get('restore_groups',[])
     hard = out / (tag + "_summary.json")
     geom = (
         load(hard)

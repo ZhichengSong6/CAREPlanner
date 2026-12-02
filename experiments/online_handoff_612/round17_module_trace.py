@@ -25,7 +25,7 @@ def _start():
                     with open(path,'rb') as f:cache[key]=hashlib.sha256(f.read()).hexdigest()
                 entries[name]=dict(path=path,sha256=cache[key],bytes=stat.st_size)
             value=dict(pid=os.getpid(),argv=sys.argv,wall_ns=time.time_ns(),modules=entries)
-            path=os.path.join(folder,str(os.getpid())+'.json');tmp=path+'.tmp'
+            path=os.path.join(folder,str(os.getpid())+'.json');tmp=path+'.tmp-'+str(threading.get_ident())
             with open(tmp,'w') as f:json.dump(value,f,separators=(',',':'))
             os.replace(tmp,path)
         except Exception:
