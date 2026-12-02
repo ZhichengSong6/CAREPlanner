@@ -1,3 +1,7 @@
+#include <care_confidence_map/snapshot_receipt.hpp>
+#include <lz4.h>
+#include <fstream>
+#include <set>
 #include <cstring>
 #include <cstdlib>
 #include <array>
@@ -135,7 +139,7 @@ class ConfidenceMapNode
 public:
   struct ImmutableQueryView {
     std::vector<GridPoint> cells;
-    std::string instance;
+    std::string instance, receipt_hash;
     uint64_t epoch=0, revision=0;
     ros::Time update_stamp, clock_stamp;
     bool clock_fault=false, evidence_fault=false, prior_active=false;
@@ -2434,6 +2438,75 @@ private:
     snapshot_update_stamp_ = now;
   }
 
+  std::string recordFloatSnapshot(const std::vector<GridPoint>& cells,const std::string& instance,
+      uint64_t epoch,uint64_t revision,bool prior_active) noexcept {
+    try{return recordFloatSnapshotImpl(cells,instance,epoch,revision,prior_active);}
+    catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] recording_failed="<<e.what());return "";}
+  }
+  std::string recordFloatSnapshotImpl(const std::vector<GridPoint>& cells,const std::string& instance,
+      uint64_t epoch,uint64_t revision,bool prior_active) {
+    if(!care_confidence_map::snapshotReceiptEnabled())return "";
+    const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+    if(!prefix || !*prefix){ROS_ERROR_THROTTLE(1.,"[DR_SNAPSHOT] missing output prefix");return "";}
+    std::string bytes;bytes.reserve(cells.size()*64);
+    using care_confidence_map::receiptScalar;
+    receiptScalar(bytes,uint32_t(1));receiptScalar(bytes,resolution_);
+    receiptScalar(bytes,x_min_);receiptScalar(bytes,y_min_);receiptScalar(bytes,z_min_);
+    receiptScalar(bytes,nx_);receiptScalar(bytes,ny_);receiptScalar(bytes,nz_);
+    receiptScalar(bytes,temporal_decay_time_);receiptScalar(bytes,uint8_t(prior_active));
+    for(const auto& v:cells) {
+      receiptScalar(bytes,v.x);receiptScalar(bytes,v.y);receiptScalar(bytes,v.z);
+      receiptScalar(bytes,v.confidence);receiptScalar(bytes,v.bootstrap_confidence);
+      receiptScalar(bytes,v.test_known_free_confidence);receiptScalar(bytes,v.current_visibility);
+      receiptScalar(bytes,v.occupancy);receiptScalar(bytes,v.last_seen_time);
+      receiptScalar(bytes,v.residual_confidence);receiptScalar(bytes,v.residual_visibility);
+      receiptScalar(bytes,v.residual_occupancy);receiptScalar(bytes,v.residual_last_seen);
+      for(double t:v.residual_child_seen)receiptScalar(bytes,t);
+      receiptScalar(bytes,v.residual_seen_mask);receiptScalar(bytes,v.residual_required_mask);
+      receiptScalar(bytes,v.free_provenance.last_finite);receiptScalar(bytes,uint8_t(v.free_provenance.only_no_return));
+    }
+    const auto hash=care_confidence_map::receiptHash(bytes);
+    std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+    if(snapshot_receipt_hashes_.insert(instance+":"+hash).second) {
+      std::string compressed(LZ4_compressBound(bytes.size()),'\0');
+      const int size=LZ4_compress_default(bytes.data(),&compressed[0],bytes.size(),compressed.size());
+      std::ofstream journal(std::string(prefix)+".lz4blocks",std::ios::binary|std::ios::app);
+      const auto offset=journal.tellp();uint64_t raw_size=bytes.size(),packed_size=size>0?size:0;
+      journal.write(reinterpret_cast<const char*>(&raw_size),sizeof(raw_size));
+      journal.write(reinterpret_cast<const char*>(&packed_size),sizeof(packed_size));
+      if(size>0)journal.write(compressed.data(),size);journal.flush();
+      std::ofstream index(std::string(prefix)+".index.jsonl",std::ios::app);
+      index<<"{\"schema\":\"r18_float_snapshot_v1_le\",\"instance\":\""<<instance
+           <<"\",\"epoch\":"<<epoch<<",\"revision\":"<<revision<<",\"sha256\":\""<<hash
+           <<"\",\"offset\":"<<offset<<",\"raw_bytes\":"<<raw_size<<",\"packed_bytes\":"<<packed_size<<"}\n";
+      if(!journal || !index || size<=0)ROS_ERROR("[DR_SNAPSHOT] journal write failed; capture unqualified");
+    }
+    std::ofstream versions(std::string(prefix)+".versions.jsonl",std::ios::app);
+    versions<<"{\"instance\":\""<<instance<<"\",\"epoch\":"<<epoch<<",\"revision\":"<<revision
+      <<",\"sha256\":\""<<hash<<"\",\"ros_ns\":\""<<ros::Time::now().toNSec()<<"\"}\n";
+    return hash;
+  }
+
+  template<class Request,class Response> void recordQueryReceipt(const char* service,
+      const std::string& hash,const Request& req,const Response& res) noexcept {
+    try { recordQueryReceiptImpl(service,hash,req,res); }
+    catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] query_recording_failed="<<e.what());}
+  }
+  template<class Request,class Response> void recordQueryReceiptImpl(const char* service,
+      const std::string& hash,const Request& req,const Response& res) {
+    if(!care_confidence_map::snapshotReceiptEnabled())return;
+    const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");if(!prefix)return;
+    std::vector<uint8_t> in(ros::serialization::serializationLength(req)),out(ros::serialization::serializationLength(res));
+    ros::serialization::OStream si(in.data(),in.size()),so(out.data(),out.size());
+    ros::serialization::serialize(si,req);ros::serialization::serialize(so,res);
+    std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+    std::ofstream f(std::string(prefix)+".queries.jsonl",std::ios::app);
+    f<<"{\"service\":\""<<service<<"\",\"snapshot_sha256\":\""<<hash
+      <<"\",\"request_sha256\":\""<<care_confidence_map::receiptHash(std::string(in.begin(),in.end()))
+      <<"\",\"response_sha256\":\""<<care_confidence_map::receiptHash(std::string(out.begin(),out.end()))
+      <<"\",\"ros_ns\":\""<<ros::Time::now().toNSec()<<"\",\"wall_ns\":\""<<ros::WallTime::now().toNSec()<<"\"}\n";
+  }
+
   void publishImmutableQueryView() noexcept {
     if(!immutable_query_enabled_)return;
     try {
@@ -2443,6 +2516,7 @@ private:
       next->update_stamp=snapshot_update_stamp_;next->clock_stamp=snapshot_clock_stamp_;
       next->clock_fault=snapshot_clock_fault_;next->evidence_fault=snapshot_evidence_fault_;
       next->prior_active=current_body_prior_active_;
+      next->receipt_hash=recordFloatSnapshot(next->cells,next->instance,next->epoch,next->revision,next->prior_active);
       std::shared_ptr<const ImmutableQueryView> frozen=next;
       std::atomic_store(&immutable_query_view_,frozen);
     } catch(const std::exception& error) {
@@ -2459,6 +2533,8 @@ private:
     MapPipelineTrace pipeline(map_pipeline_diagnostics_,"snapshot_query_immutable",ros::Time());
     const auto view=std::atomic_load(&immutable_query_view_);
     if(!view)return false;
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_snapshot_immutable",view->receipt_hash,req,res);}};
     ros::Time now;
     {
       // Readers serialize only their clock observation, never against map
@@ -2538,6 +2614,9 @@ private:
     MapPipelineTrace pipeline(map_pipeline_diagnostics_, "snapshot_query",ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
     pipeline.acquired();
+    const auto receipt_hash=recordFloatSnapshot(grid_points_,snapshot_instance_,snapshot_epoch_,snapshot_revision_,current_body_prior_active_);
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_snapshot_locked",receipt_hash,req,res);}};
     const ros::Time now = ros::Time::now();
     observeSnapshotClock(now);
     res.instance = snapshot_instance_; res.epoch = snapshot_epoch_;
@@ -2607,6 +2686,9 @@ private:
   {
     // One current, coherent map version per response; no cached SAFE answer.
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    const auto receipt_hash=recordFloatSnapshot(grid_points_,snapshot_instance_,snapshot_epoch_,snapshot_revision_,current_body_prior_active_);
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_confidence",receipt_hash,req,res);}};
     res.confidence.clear();
     res.current_visibility.clear();
     res.inside_map.clear();
@@ -3461,6 +3543,18 @@ private:
       }
     }
     const auto send=trace?ros::SteadyTime::now():ros::SteadyTime();
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      const auto hash=recordFloatSnapshot(grid_points_,snapshot_instance_,snapshot_epoch_,snapshot_revision_,current_body_prior_active_);
+      const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+      if(prefix) {
+        std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+        std::ofstream f(std::string(prefix)+".tracking.jsonl",std::ios::app);
+        f<<"{\"instance\":\""<<snapshot_instance_<<"\",\"epoch\":"<<snapshot_epoch_<<",\"revision\":"<<snapshot_revision_
+          <<",\"snapshot_sha256\":\""<<hash<<"\",\"tracking_bytes_sha256\":\""
+          <<care_confidence_map::receiptHash(std::string(tracking_grid_.data.begin(),tracking_grid_.data.end()))
+          <<"\",\"map_stamp_ns\":\""<<now.toNSec()<<"\"}\n";
+      }
+    }
     tracking_pub_.publish(tracking_grid_);
     if (publish_strict) {
       auto shadow = tracking_grid_;
@@ -3525,6 +3619,31 @@ private:
     publishCurrentBodyPriorMarkers();
 
     sensor_msgs::PointCloud2 cloud = makeGridPointCloudMsg();
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      // Preserve the EXACT float-confidence PointCloud2 consumed by GCDF.
+      // Serialization is diagnostic; the original message is published below.
+      try {
+        const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+        if(prefix) {
+          std::vector<uint8_t> wire(ros::serialization::serializationLength(cloud));
+          ros::serialization::OStream stream(wire.data(),wire.size());ros::serialization::serialize(stream,cloud);
+          const std::string bytes(wire.begin(),wire.end());
+          std::string packed(LZ4_compressBound(bytes.size()),'\0');
+          const int n=LZ4_compress_default(bytes.data(),&packed[0],bytes.size(),packed.size());
+          std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+          std::ofstream journal(std::string(prefix)+".clouds.lz4blocks",std::ios::binary|std::ios::app);
+          const auto offset=journal.tellp();uint64_t raw=bytes.size(),stored=n>0?n:0;
+          journal.write(reinterpret_cast<const char*>(&raw),8);journal.write(reinterpret_cast<const char*>(&stored),8);
+          if(n>0)journal.write(packed.data(),n);journal.flush();
+          std::ofstream index(std::string(prefix)+".clouds.jsonl",std::ios::app);
+          index<<"{\"instance\":\""<<snapshot_instance_<<"\",\"epoch\":"<<snapshot_epoch_
+               <<",\"revision\":"<<snapshot_revision_<<",\"map_stamp_ns\":\""<<cloud.header.stamp.toNSec()
+               <<"\",\"sha256\":\""<<care_confidence_map::receiptHash(bytes)<<"\",\"offset\":"<<offset
+               <<",\"raw_bytes\":"<<raw<<",\"packed_bytes\":"<<stored<<"}\n";
+          if(!journal || !index || n<=0)ROS_ERROR("[DR_SNAPSHOT] cloud recording failed; capture unqualified");
+        }
+      }catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] cloud recording failed="<<e.what());}
+    }
     pointcloud_pub_.publish(cloud);
 
     e3_summary_pub_.publish(makeE3SummaryMsg(ros::Time::now()));
@@ -3633,6 +3752,8 @@ private:
   std::mutex immutable_query_clock_mutex_;
   ros::Time immutable_query_last_clock_;
   std::mutex map_query_mutex_;
+  std::mutex snapshot_receipt_mutex_;
+  std::set<std::string> snapshot_receipt_hashes_;
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;

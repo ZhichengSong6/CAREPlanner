@@ -1,3 +1,4 @@
+#include <care_confidence_map/snapshot_receipt.hpp>
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/evidence_clock_barrier.hpp>
 #include <care_confidence_map/speed_tracking_margin.hpp>
@@ -2546,6 +2547,20 @@ private:
       return;
     }
     current_eval_timing_.confidence_query_ms = wallMs(confidence_begin);
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+      if(prefix)try {
+        std::vector<uint8_t> request(ros::serialization::serializationLength(confidence_srv.request)),response(ros::serialization::serializationLength(confidence_srv.response));
+        ros::serialization::OStream a(request.data(),request.size()),b(response.data(),response.size());
+        ros::serialization::serialize(a,confidence_srv.request);ros::serialization::serialize(b,confidence_srv.response);
+        std::string node=ros::this_node::getName();std::replace(node.begin(),node.end(),'/','_');
+        std::ofstream trace(std::string(prefix)+".vbc"+node+".jsonl",std::ios::app);
+        trace<<"{\"trajectory_stamp_ns\":\""<<current_eval_stamp_ns_<<"\",\"instance\":\""<<confidence_srv.response.evidence_instance
+             <<"\",\"revision\":"<<confidence_srv.response.evidence_revision<<",\"query_stamp_ns\":\""<<confidence_srv.response.evidence_stamp.toNSec()
+             <<"\",\"request_sha256\":\""<<care_confidence_map::receiptHash(std::string(request.begin(),request.end()))
+             <<"\",\"response_sha256\":\""<<care_confidence_map::receiptHash(std::string(response.begin(),response.end()))<<"\"}\n";
+      }catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] VBC receipt failed="<<e.what());}
+    }
     const char* evidence_path=std::getenv("CARE_AUDIT_MAP_EVIDENCE");
     std::string evidence_node=ros::this_node::getName();
     std::replace(evidence_node.begin(),evidence_node.end(),'/','_');
