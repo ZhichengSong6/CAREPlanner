@@ -34,7 +34,7 @@ def registration(root, stage, group, case, scene, repeat, *, study_number=11):
 def tag_for(row, attempt):
     scene = {"baseline": "e", "height_clutter": "h", "detour_box": "d"}[row["scene"]]
     group=row["group"].lower()
-    if row.get('round')==18 and row.get('pipeline') in ('F18B','F18C','F18D'):group={'F18B':'a','F18C':'c','F18D':'d'}[row['pipeline']]+group
+    if row.get('round')==18 and row.get('pipeline') in ('F18B','F18C','F18D','F18E'):group={'F18B':'a','F18C':'c','F18D':'d','F18E':'e'}[row['pipeline']]+group
     if row.get('round')==17 and group=='wfprimesmoke':group='wfsmoke'
     stem = ("c6"+str(10+row["round"]) if row.get("round",11)>=12 else "c621") + group + row["case"] + scene + str(row["repeat"])
     return stem + ("retry" + str(attempt - 1) if attempt > 1 else "")

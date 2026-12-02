@@ -37,7 +37,20 @@ def install(root,runtime,row,controls):
     save(out/'effective_controls'/('%s.json'%tag),controls['environment'])
 
 
+def install_dispatch_receipt(runtime):
+    # Passive transaction identities at the exact protected dispatch point.
+    from round11_runtime import put
+    rel=Path('src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py')
+    text=(runtime/rel).read_text()
+    anchor='        if stage in ("gcdf", "vbc"):\n'
+    assert text.count(anchor)==1
+    hook="        if os.environ.get('CARE_AUDIT_SNAPSHOT_RECORD') == 'true':\n            try:\n                pending = self._gcdf_outstanding if stage == 'gcdf' else self._outstanding\n                record = dict(raw_stamp_ns=entry['raw_stamp'], session=entry['session'],\n                    sequence=entry['sequence'], stage=stage,\n                    audit_stamp_ns=pending.header.stamp.to_nsec() if pending is not None else 0,\n                    ros_ns=rospy.Time.now().to_nsec())\n                with open(os.environ['CARE_AUDIT_SNAPSHOT_PREFIX']+'.dispatch.jsonl','a') as stream:\n                    stream.write(json.dumps(record,separators=(',',':'))+'\\n')\n            except (OSError,KeyError,AttributeError,TypeError) as exc:\n                rospy.logerr('[DR_SNAPSHOT] dispatch identity unavailable: %s',exc)\n"
+    text=text.replace(anchor,hook+anchor)
+    put(runtime,rel,text.encode(),0o755)
+
+
 def install_goal_observer(runtime,row):
+    install_dispatch_receipt(runtime)
     from round11_runtime import put
     rel=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/rel).read_text()
     anchor='    args = ap.parse_args()\n'

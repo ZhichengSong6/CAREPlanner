@@ -2555,7 +2555,7 @@ private:
         ros::serialization::serialize(a,confidence_srv.request);ros::serialization::serialize(b,confidence_srv.response);
         std::string node=ros::this_node::getName();std::replace(node.begin(),node.end(),'/','_');
         std::ofstream trace(std::string(prefix)+".vbc"+node+".jsonl",std::ios::app);
-        trace<<"{\"trajectory_stamp_ns\":\""<<current_eval_stamp_ns_<<"\",\"instance\":\""<<confidence_srv.response.evidence_instance
+        trace<<"{\"trajectory_stamp_ns\":\""<<current_eval_stamp_ns_<<"\",\"next_bundle_seq\":"<<(active_set_bundle_seq_+1)<<",\"instance\":\""<<confidence_srv.response.evidence_instance
              <<"\",\"revision\":"<<confidence_srv.response.evidence_revision<<",\"query_stamp_ns\":\""<<confidence_srv.response.evidence_stamp.toNSec()
              <<"\",\"request_sha256\":\""<<care_confidence_map::receiptHash(std::string(request.begin(),request.end()))
              <<"\",\"response_sha256\":\""<<care_confidence_map::receiptHash(std::string(response.begin(),response.end()))<<"\"}\n";
