@@ -76,9 +76,10 @@ def screen_window(root,tag,study_number=15):
     return out
 
 
-def analyze(root):
-    before=root/STUDY/'612_round14';out=root/STUDY/'612_round15/s3';all_rows=[];counts={}
-    sources=sorted(before.glob('*/metrics/*/review_latency_and_reasons.json'))+sorted((root/STUDY/'612_round15').glob('*/metrics/*/review_latency_and_reasons.json'))
+def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
+    out=root/STUDY/('612_round'+str(output_round))/'s3';all_rows=[];counts={}
+    sources=[p for number in round_numbers for p in sorted((root/STUDY/('612_round'+str(number))).glob('*/metrics/*/review_latency_and_reasons.json'))]
+    if selected_tags is not None:sources=[p for p in sources if p.parent.name in selected_tags]
     unavailable=[]
     for f in sources:
         if not (f.parent/'metrics.json').exists():continue

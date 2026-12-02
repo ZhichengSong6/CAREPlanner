@@ -7,8 +7,8 @@ from monitor_grid_replay import GRID,states_from_grid
 from run_round8_regression import STUDY,digest,save
 
 
-def history(root,tag):
-    folder=root/STUDY/'612_round15/cache';folder.mkdir(exist_ok=True,parents=True);file=folder/(tag+'_grids.npz')
+def history(root,tag,cache_round=15):
+    folder=root/STUDY/('612_round'+str(cache_round))/'cache';folder.mkdir(exist_ok=True,parents=True);file=folder/(tag+'_grids.npz')
     if file.exists():return np.load(file)
     rt=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(rt.glob('*live_'+tag+'.zip'))
     found={}

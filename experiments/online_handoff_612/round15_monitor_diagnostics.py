@@ -26,16 +26,17 @@ def proposed_distance(original_m,stop_lower_m,reference_lower_m,e_max_m,enabled=
     return min(stop_lower_m,reference_lower_m)-e_max_m
 
 
-def analyze(root):
-    before=root/STUDY/'612_round14';out=root/STUDY/'612_round15/mf';reports=[]
+def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
+    out=root/STUDY/('612_round'+str(output_round))/'mf';reports=[]
     calibration=load(root/STUDY/'612_round10/j1/i3a/deployment.json')['approved_unified_file'];enabled=os.getenv('CARE_MONITOR_PREDICTION_FIX')=='true'
-    sources=sorted(before.glob('*/metrics/*/metrics.json'))+sorted((root/STUDY/'612_round15').glob('*/metrics/*/metrics.json'))
+    sources=[p for number in round_numbers for p in sorted((root/STUDY/('612_round'+str(number))).glob('*/metrics/*/metrics.json'))]
+    if selected_tags is not None:sources=[p for p in sources if p.parent.name in selected_tags]
     for file in sources:
         m=load(file)
         if m.get('S5_native_stop_replay') is None:continue
         tag=m['tag'];rt=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
         table=UnifiedMargin.load(calibration,rt/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf',JOINTS)
-        physical=np.load(file.parent/(tag+'_physical.npz'));maps=history(root,tag);ts=maps['stamps'];state=maps['states']
+        physical=np.load(file.parent/(tag+'_physical.npz'));maps=history(root,tag,cache_round=output_round);ts=maps['stamps'];state=maps['states']
         lo=m['clock']['arm_clock_ns'];hi=lo+60_000_000_000;in_window=(ts>=lo)&(ts<=hi)
         regressions=np.zeros(state.shape[1],bool);regression_events=0
         for j in np.flatnonzero(in_window):
