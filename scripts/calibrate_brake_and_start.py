@@ -259,6 +259,11 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
     tree.write(physics, encoding="utf-8", xml_declaration=True)
     world = W / "src/arm_description/worlds/maixsense_empty.world"
     tracker = root / ".runtime_tmp/c616_f3_native/trajectory_execution_manager_node"
+    diagnostic_tracker=os.environ.get('CARE_CALIBRATION_TRACKER_FILE')
+    if diagnostic_tracker:
+        if os.environ.get('CARE_DIAGNOSTIC_RUN')!='true':
+            raise RuntimeError('A rebuilt calibration tracker is diagnostic only')
+        tracker=Path(diagnostic_tracker)
     limiter = (
         W / "src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py"
     )
@@ -315,7 +320,7 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
                    ROS_PACKAGE_PATH=str(hard_plant/"share")+":"+env["ROS_PACKAGE_PATH"])
     else:
         env.pop("CARE_HARD_BRAKE",None)
-    if diagnostic_config:
+    if diagnostic_config or diagnostic_tracker:
         # Resolve the declared task actuator through its actual catkin prefix,
         # independently of whichever shell originally invoked calibration.
         env['CMAKE_PREFIX_PATH']=str(root/'devel')+':'+env.get('CMAKE_PREFIX_PATH','')
@@ -439,13 +444,17 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
             if c != 1:
                 raise RuntimeError("ROS refused calibration parameters")
         inside = W / "src/arm_description/launch/gazebo_velocity_control.launch"
-        if diagnostic_config:
+        if diagnostic_config or diagnostic_tracker:
             # A source checkout and its actuator catkin prefix can coexist.
             # Pin launch includes to the declared checkout, not rospack's older
             # root-workspace arm_description package with different arguments.
             private_inside=session/'gazebo_velocity_control.launch'
-            private_inside.write_text(inside.read_text().replace(
+            child=session/'load_robot_description.launch'
+            child.write_text((W/'src/arm_description/launch/load_robot_description.launch').read_text().replace(
                 '$(find arm_description)',str(W/'src/arm_description')))
+            private_inside.write_text(inside.read_text().replace(
+                '$(find arm_description)',str(W/'src/arm_description')).replace(
+                str(W/'src/arm_description/launch/load_robot_description.launch'),str(child)))
             stamp['private_launch_sha256']=sha(private_inside)
             save_json(session/'provenance.json',stamp)
             inside=private_inside
