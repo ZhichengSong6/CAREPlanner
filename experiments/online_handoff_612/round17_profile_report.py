@@ -11,7 +11,8 @@ def subsystem(name):
     if any(x in name for x in ('Camera','Render','Ogre','GL','gl','nvidia')):return 'sensor rendering/readback'
     if any(x in name for x in ('send','epoll','poll','ros::','Transport','serialization')):return 'ROS transport/wait'
     if any(x in name for x in ('atan','cos','sin','memmove','memcpy')):return 'math/memory; caller attribution retained'
-    if 'lock' in name or 'futex' in name:return 'lock/wait'
+    if name=='clock_gettime':return 'time read'
+    if 'lock_wait' in name or 'mutex' in name or 'futex' in name:return 'lock/wait'
     if 'Physics' in name or 'dWorld' in name:return 'physics'
     return 'unresolved/other'
 
