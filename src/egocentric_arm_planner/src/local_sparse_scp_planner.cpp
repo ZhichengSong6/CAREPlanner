@@ -382,7 +382,11 @@ LocalSparseSCPPlanner::~LocalSparseSCPPlanner() {
   ladder_sim_timer_.stop();
   liveness_sim_timer_.stop();
   stopWorker();
-  if (liveness_diagnostics_enabled_ || final_failure_recovery_enabled_) {
+  if(livenessFixEnabled()) {
+    liveness_view_refresh_pub_=nh_.advertise<std_msgs::String>("/care_planner/active_sensing/refresh_stalled_view",4);
+    ROS_WARN("[LV_CONFIG] CARE_LIVENESS_FIX=true task_attempt=1s repair_progress=3s failures=2 blacklist=10s safety_audits=unchanged");
+  }
+  if (liveness_diagnostics_enabled_ || final_failure_recovery_enabled_ || livenessFixEnabled()) {
     liveness_timer_.stop();
     std::lock_guard<std::mutex> lock(mutex_);
     closeEvidenceExhaustionsLocked("censored_shutdown");
@@ -3117,6 +3121,14 @@ void LocalSparseSCPPlanner::closeEvidenceExhaustionsLocked(const char* event) {
   state_evidence_diagnostics_.unpaired.clear();
 }
 
+std::string LocalSparseSCPPlanner::livenessViewKeyLocked() const {
+  if(!repair_mode_ || !has_single_waypoint_q_ || latest_single_waypoint_q_.size()!=7)return "";
+  std::ostringstream key;key<<terminal_goal_revision_<<":";
+  // A repeated target with a new token remains the same physical viewpoint.
+  for(int j=0;j<7;++j)key<<std::llround(latest_single_waypoint_q_[j]/.001)<<",";
+  return key.str();
+}
+
 void LocalSparseSCPPlanner::livenessTimer() {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now=ros::Time::now();
@@ -3132,6 +3144,40 @@ void LocalSparseSCPPlanner::livenessTimer() {
   const double distance=measured ? (pose.translation()-goal.translation()).norm() : -1.;
   const double angle=measured ? Eigen::AngleAxisd(goal.linear().transpose()*pose.linear()).angle() : -1.;
   const bool outside=measured && (distance>.02 || angle>.2);
+  if(livenessFixEnabled()) {
+    bool quiet=measured && latest_joint_state_.velocity.size()==std::size_t(dof_);
+    for(double v:latest_joint_state_.velocity)quiet=quiet && std::isfinite(v) && std::abs(v)<=.01;
+    bool relevant_gain=false;
+    if(repair_mode_ && !latest_vbc_obligation_points_.empty()) {
+      sensor_msgs::PointCloud2ConstPtr grid;
+      {std::lock_guard<std::mutex> map_lock(solver_margin_map_mutex_);grid=solver_margin_map_;}
+      if(grid && care_confidence_map::TrackingEvidenceGrid::valid(*grid) &&
+          (now-grid->header.stamp).toSec()>=0. && (now-grid->header.stamp).toSec()<=.1) {
+        std::array<double,4> meta{};std::memcpy(meta.data(),grid->data.data(),4*sizeof(double));
+        for(const auto& p:latest_vbc_obligation_points_) {
+          int xyz[3];for(int j=0;j<3;++j)xyz[j]=int(std::llround((p[j]-meta[j])/meta[3]));
+          if(care_confidence_map::TrackingEvidenceGrid::state(*grid,xyz[0],xyz[1],xyz[2])!=1)continue;
+          std::ostringstream k;k<<xyz[0]<<","<<xyz[1]<<","<<xyz[2];
+          relevant_gain=liveness_relevant_free_.insert(k.str()).second || relevant_gain;
+        }
+      }
+    }
+    const auto view_key=livenessViewKeyLocked();
+    if(liveness_view_.tick(now.toSec(),view_key,distance,relevant_gain)) {
+      std_msgs::String refresh;refresh.data=latest_observation_token_;liveness_view_refresh_pub_.publish(refresh);
+      ROS_INFO_STREAM("[LV_VIEW_RESELECT] ros_ns="<<now.toNSec()<<" target="<<view_key
+          <<" token="<<refresh.data<<" relevant_free_gain="<<relevant_gain
+          <<" distance_m="<<distance<<" blacklisted="<<liveness_view_.blocked(now.toSec(),view_key));
+    }
+    if(liveness_task_.tick(now.toSec(),quiet,outside)) {
+      requestPlanLocked("liveness_task_reference");
+      ROS_INFO_STREAM("[LV_TASK_REQUEST] producer=stationary_task_watchdog"
+          <<" ros_ns="<<now.toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec()
+          <<" repair="<<repair_mode_<<" probe="<<probe_mode_<<" quiet="<<quiet
+          <<" requested="<<plan_requested_<<" running="<<plan_running_
+          <<" result="<<plan_request_reason_<<" distance_m="<<distance);
+    }
+  }
   if(holdReentryEnabled())holdReentryTickLocked(holding,outside,measured,steady);
   const double duration=liveness_.sample(steady,holding,outside,plan_running_,plan_requested_);
   if(final_failure_recovery_enabled_) {
@@ -5697,8 +5743,42 @@ void LocalSparseSCPPlanner::holdReentryTickLocked(bool held,bool outside,bool me
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  struct RequestTrace {std::function<void()> call;~RequestTrace(){call();}} request_trace{[&] {
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TASK_REQUEST_END] producer="<<reason
+        <<" requested="<<plan_requested_<<" running="<<plan_running_<<" gate="<<plan_request_reason_
+        <<" repair="<<repair_mode_<<" probe="<<probe_mode_
+        <<" replacement_pending="<<candidate_replacement_pending_
+        <<" replacement_trigger="<<candidate_replacement_trigger_pending_
+        <<" monitor_refused="<<monitor_start_refusal_.paused
+        <<" observation_chain="<<observation_chain_.active()
+        <<" state_retry="<<(!state_evidence_retry_pending_.empty())
+        <<" fixed_start="<<fixed_start_clearance_hold_.armed
+        <<" plan="<<plan_sequence_<<" epoch="<<mode_epoch_
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+  }};
   if(namedFailureTerminalEnabled() && !holdReentryEnabled() && isNamedFailureTerminal(liveness_.terminal_reason)) {
     plan_requested_=false;plan_request_reason_=liveness_.terminal_reason;return;
+  }
+  // A task watchdog is a separate scheduling producer. It may supersede a
+  // finite observation budget, never an active audit or a safety refusal.
+  if(livenessFixEnabled() && liveness_task_.pending) {
+    const char* blocked=nullptr;
+    if(unified_monitor_enabled_ && monitor_start_refusal_.paused)blocked="monitor_start_refusal";
+    else if(execution_response_monitor_.blocked)blocked="execution_response_blocked";
+    else if(fixed_start_clearance_hold_.armed)blocked="fixed_start_unknown_clearance_hold";
+    else if(!state_evidence_retry_pending_.empty())blocked="state_evidence_retry_pending";
+    else if(candidate_replacement_pending_)blocked="replacement_audit_pending";
+    else if(observation_chain_.active())blocked="observation_chain_owns_motion";
+    if(blocked) {
+      ROS_INFO_STREAM("[LV_TASK_BLOCKED] producer=stationary_task_watchdog reason="<<blocked
+          <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+    } else {
+      plan_requested_=true;plan_request_reason_="liveness_task_reference";
+      ROS_INFO_STREAM("[PLAN_PHASE] phase=trigger producer=stationary_task_watchdog reason=liveness_task_reference"
+          <<" next_plan_hint="<<(plan_sequence_+1)<<" ros_ns="<<ros::Time::now().toNSec()
+          <<" wall_ns="<<ros::WallTime::now().toNSec());
+      return;
+    }
   }
   const bool ladder=ladderSolverLocked();
   if ((replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
@@ -5882,22 +5962,29 @@ bool LocalSparseSCPPlanner::startPlan() {
       // path receipt releases it through finishViewpointLocked.
       return false;
     }
-    if (replacementTerminalLocked() ||
+    if(livenessFixEnabled() && liveness_view_.blocked(ros::Time::now().toSec(),livenessViewKeyLocked())) {
+      liveness_task_.pending=true;plan_requested_=true;plan_request_reason_="liveness_task_reference";
+    }
+    const bool task_trial=livenessFixEnabled() && liveness_task_.pending;
+    if ((task_trial && observation_chain_.active()) ||
+        (!task_trial && replacementTerminalLocked()) ||
+        (task_trial && unified_monitor_enabled_ && monitor_start_refusal_.paused) ||
+        (task_trial && fixed_start_clearance_hold_.armed) ||
         execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
-        candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !ladderSolverLocked()) ||
+        candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !task_trial && !ladderSolverLocked()) ||
         plan_running_ || !plan_requested_) {
       refreshPlanBlockLocked();
       return false;
     }
-    const bool ladder=ladderSolverLocked();
-    if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
+    const bool ladder=!task_trial && ladderSolverLocked();
+    if (!task_trial && repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
       if (!prefixSelectionCompatible(latest_prefix_selection_)) {
         recordPlanBlockLocked("prefix_selection_incompatible");
         return false;
       }
       start_prefix_selection=latest_prefix_selection_;
     }
-    plan_candidate_replacement_refresh_only_ = candidate_replacement_retry_pending_;
+    plan_candidate_replacement_refresh_only_ = !task_trial && candidate_replacement_retry_pending_;
     candidate_replacement_retry_pending_ = false;
     if (plan_candidate_replacement_refresh_only_) {
       const double age = (ros::Time::now()-latest_joint_state_.header.stamp).toSec();
@@ -5910,8 +5997,8 @@ bool LocalSparseSCPPlanner::startPlan() {
         return false;
       }
     }
-    const bool overlap=observationWaitCurrentLocked(waiting_task_) && observationStillWaitingLocked();
-    if (!ladder && repair_mode_ && (repair_no_progress_.blocked() || (final_vbc_no_progress_.progress.blocked() && !overlap) ||
+    const bool overlap=!task_trial && observationWaitCurrentLocked(waiting_task_) && observationStillWaitingLocked();
+    if (!task_trial && !ladder && repair_mode_ && (repair_no_progress_.blocked() || (final_vbc_no_progress_.progress.blocked() && !overlap) ||
         (safe_frontier_recovery_enabled_ && !probe_mode_ && safe_frontier_recovery_.blocked()))) {
       refreshPlanBlockLocked();
       plan_requested_ = false;
@@ -5982,8 +6069,13 @@ bool LocalSparseSCPPlanner::startPlan() {
       frontier.recovery_target = safe_frontier_recovery_.target;
       frontier.failed_directions = safe_frontier_recovery_.failed_directions;
     }
-    repair = repair_mode_;
-    probe = probe_mode_;
+    repair = !task_trial && repair_mode_;
+    probe = !task_trial && probe_mode_;
+    plan_liveness_task_trial_=task_trial;
+    if(task_trial) {
+      schedule.clear();single_waypoint_active=false;has_single_waypoint_q=false;
+      frontier=FrontierObjective();plan_observation_token_="none";plan_viewpoint_id_=0;start_viewpoint_id=0;
+    }
     start_mode_epoch = mode_epoch_;
     plan_repair_ticket_ = repair_no_progress_.active;
     if (repair && (repair_witness_mode_epoch_ != start_mode_epoch ||
@@ -6007,7 +6099,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       repair_witness_mode_epoch_ = start_mode_epoch;
     }
     plan_repair_mode_ = repair;
-    plan_repair_observation_phase_ = repair_observation_phase_;
+    plan_repair_observation_phase_ = !task_trial && repair_observation_phase_;
     observation_phase = plan_repair_observation_phase_;
     if (repair && !observation_phase) plan_observation_token_ = "none";
     if(observation_chain_.active()) {
@@ -6176,7 +6268,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     bool observed_route = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (observed_task_route_goal_revision_ == terminal_goal_revision_ &&
+      if (!plan_liveness_task_trial_ && observed_task_route_goal_revision_ == terminal_goal_revision_ &&
           observed_task_route_goal_.size() == dof_ &&
           (goal - observed_task_route_goal_).lpNorm<Eigen::Infinity>() < .20) {
         if (observed_task_terminal_.size() == dof_) goal = observed_task_terminal_;
@@ -6227,6 +6319,14 @@ bool LocalSparseSCPPlanner::startPlan() {
     }
     ROS_INFO_STREAM("[ROLLING_TASK_REFERENCE] observed_route=" << observed_route << " goal_revision="<<terminal_goal_revision_
         <<" probe="<<probe<<" duration_s="<<duration<<" measured_stamp_ns="<<joint_state.header.stamp.toNSec());
+    if(livenessFixEnabled()) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      liveness_task_.attempted(ros::Time::now().toSec());
+      ROS_INFO_STREAM("[LV_TASK_ATTEMPT] plan="<<plan_sequence_<<" trial="<<plan_liveness_task_trial_
+          <<" producer="<<(plan_liveness_task_trial_?"stationary_task_watchdog":"normal_task_reference")
+          <<" global_repair="<<repair_mode_<<" epoch="<<mode_epoch_
+          <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+    }
     if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_REFERENCE] plan="<<plan_sequence_
         <<" kind="<<(observed_route?"observed_task_route":"fresh_normal_task_reference")
         <<" generated=1 duration_s="<<duration<<" precision_view="<<observed_precision_view
@@ -6991,6 +7091,9 @@ void LocalSparseSCPPlanner::workerLoop() {
       return freeJointTaskImproves(primary,trial,schedule,frontier,q_ref);
     });
     SparseSolveResult result=std::move(decision.result);
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[PLAN_PHASE] phase=scp_end plan="<<solve_plan_sequence
+        <<" status="<<result.status<<" solved="<<result.solved
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
     const bool free_joint_trial_ran=decision.free_joint_trial_ran;
     const bool free_joint_trial_used=decision.free_joint_trial_used;
     bool margin_cause_proven = false;
@@ -7066,10 +7169,10 @@ void LocalSparseSCPPlanner::workerLoop() {
       // Failure evidence/restoration is as request-sensitive as candidates.
       // An old worker result must not clear a newer plan's running state.
       if (solve_plan_sequence != plan_sequence_) continue;
-      if (solve_mode_epoch != mode_epoch_ || repair != repair_mode_ ||
+      if (solve_mode_epoch != mode_epoch_ || (!plan_liveness_task_trial_ && repair != repair_mode_) ||
           (repair_prefix_binding_enabled_ && repair && !probe &&
            !prefixSelectionCurrentLocked(solve_prefix_selection)) ||
-          probe != probe_mode_ ||
+          (!plan_liveness_task_trial_ && probe != probe_mode_) ||
           (repair && !repair_no_progress_.current(solve_repair_ticket))) {
         plan_running_ = false;
         waiting_for_cdf_ = false;
@@ -7725,8 +7828,8 @@ void LocalSparseSCPPlanner::workerLoop() {
         int failures = 0;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (solve_mode_epoch != mode_epoch_ || solve_plan_sequence != plan_sequence_ || repair != repair_mode_ ||
-              probe != probe_mode_) continue;
+          if (solve_mode_epoch != mode_epoch_ || solve_plan_sequence != plan_sequence_ || (!plan_liveness_task_trial_ && repair != repair_mode_) ||
+              (!plan_liveness_task_trial_ && probe != probe_mode_)) continue;
           Eigen::VectorXd measured;
           if (!extractMeasuredQ(latest_joint_state_, measured)) measured = q_bar.col(0);
           stalled = task_no_progress_.fail(measured);
@@ -7794,8 +7897,8 @@ void LocalSparseSCPPlanner::workerLoop() {
         mode_stale =
             solve_mode_epoch != mode_epoch_ ||
             solve_plan_sequence != plan_sequence_ ||
-            repair != repair_mode_ ||
-            probe != probe_mode_ ||
+            (!plan_liveness_task_trial_ && repair != repair_mode_) ||
+            (!plan_liveness_task_trial_ && probe != probe_mode_) ||
             (repair_prefix_binding_enabled_ && repair && !probe &&
              !prefixSelectionCurrentLocked(solve_prefix_selection)) ||
             (repair && !repair_no_progress_.current(solve_repair_ticket)) ||
@@ -10218,7 +10321,7 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
         (expected_plan_sequence!=plan_sequence_ || expected_mode_epoch!=mode_epoch_ || !plan_running_))
       return ros::Time();
     const bool task_query=expected_repair_ticket==nullptr && (replan_ladder_enabled_ || liveness_watchdog_enabled_) &&
-        !repair_mode_ && !plan_repair_mode_;
+        (!repair_mode_ || plan_liveness_task_trial_) && !plan_repair_mode_;
     if (expected_plan_sequence != 0 && !task_query &&
         (expected_plan_sequence != plan_sequence_ ||
          expected_mode_epoch != mode_epoch_ || expected_mode_epoch != plan_mode_epoch_ ||

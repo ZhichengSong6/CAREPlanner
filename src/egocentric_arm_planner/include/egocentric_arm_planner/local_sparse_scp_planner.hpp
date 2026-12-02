@@ -38,6 +38,7 @@
 #include "egocentric_arm_planner/monitor_start_refusal.hpp"
 #include "egocentric_arm_planner/replan_ladder.hpp"
 #include "egocentric_arm_planner/hold_reentry.hpp"
+#include "egocentric_arm_planner/liveness_task_policy.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
@@ -720,6 +721,12 @@ private:
   sensor_msgs::PointCloud2ConstPtr solver_margin_map_;
   std::atomic<std::uint64_t> hold_free_revision_{0};
   HoldReentry hold_reentry_;
+  LivenessTaskPolicy liveness_task_;
+  RepairViewProgress liveness_view_;
+  ros::Publisher liveness_view_refresh_pub_;
+  std::set<std::string> liveness_relevant_free_;
+  std::string livenessViewKeyLocked() const;
+  bool plan_liveness_task_trial_=false;
   void holdReentryTickLocked(bool held,bool outside,bool measured,double now);
 
   bool monitor_duplicate_replan_=false;
