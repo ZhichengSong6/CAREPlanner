@@ -7,10 +7,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from round17_fingerprint import compare_frozen
+from round17_fingerprint import compare_frozen,logical
 
 
 class Fingerprints(unittest.TestCase):
+    def test_outer_runner_path_is_stable_across_window_directories(self):
+        a=Path('/tmp/trial_a/baseline/fixed/runtime')
+        b=Path('/tmp/trial_b/baseline/fixed/runtime')
+        self.assertEqual(logical(a.parents[2]/'baseline/run_full48.py',a),
+                         logical(b.parents[2]/'baseline/run_full48.py',b))
+        self.assertEqual(logical(a/'scripts/probe.py',a),'runtime/scripts/probe.py')
+
     def test_changed_and_unregistered_loaded_code_are_vetoed(self):
         self.assertEqual(compare_frozen({'a':'1'},{'a':'1'}),[])
         self.assertEqual(compare_frozen({'a':'1'},{'a':'2'})[0]['reason'],'changed_loaded_bytes')
