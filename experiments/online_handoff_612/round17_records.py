@@ -14,7 +14,13 @@ SHADOW='/care_planner/confidence_map/tracking_strict_shadow'
 def run(root,tag):
     out=stage(root);dest=out/'retained'/tag;dest.mkdir(parents=True,exist_ok=True)
     rt=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archive=next(rt.glob('*live_'+tag+'.zip'))
-    clock=load(out/'windows/timing'/tag/'task_clock.json');lo=clock['arm_clock_ns'];hi=lo+round(clock['target_sim_duration_s']*1e9)
+    receipt=dest/'manifest.json'
+    if receipt.exists():
+        old=load(receipt);minimal=dest/'minimal_raw.zip'
+        if old.get('source_archive_sha256')==sha(archive) and minimal.exists() and old.get('minimal_raw_zip_sha256')==sha(minimal):return old
+    clock_files=list(out.glob('*/timing/'+tag+'/task_clock.json'))
+    if len(clock_files)!=1:raise ValueError('Ambiguous registered window clock')
+    clock=load(clock_files[0]);lo=clock['arm_clock_ns'];hi=lo+round(clock['target_sim_duration_s']*1e9)
     grids={GRID:[],SHADOW:[]};events=[]
     with ZipFile(archive) as z:
         with open_bag(z.read('run/geometry_observations.bag')) as bag:
@@ -53,6 +59,14 @@ def run(root,tag):
             for info in z.infolist():
                 if info.filename.startswith('run/') and (info.filename.endswith(('.csv','.json','.jsonl','.tsv','.bag'))):
                     target.writestr(info.filename,z.read(info.filename))
+            evidence=[]
+            for path in sorted((root/'.runtime_tmp'/tag/'receipts').glob('map*.jsonl')):
+                target.write(path,'native_map_query_receipts/'+path.name)
+                evidence.append(dict(name=path.name,sha256=sha(path),bytes=path.stat().st_size))
+            for path in sorted((rt/'outputs/c5_5_vbc_gcdf_regime').glob('*/qp_*.json')):
+                target.write(path,'native_qp/'+path.name)
+                evidence.append(dict(name=path.name,sha256=sha(path),bytes=path.stat().st_size))
+            target.writestr('additional_native_inputs.json',json.dumps(evidence))
             for name in ('maps.npz','maps.json','native_events.jsonl'):target.write(dest/name,name)
             target.writestr('task_clock.json',json.dumps(clock))
         with ZipFile(minimal) as check:

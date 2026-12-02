@@ -14,7 +14,11 @@ from round16_retained import mount
 
 
 def run(root,tag):
-    out=stage(root);folder=out/'windows';entries=[]
+    out=stage(root);folders=[]
+    for p in out.glob('*/attempts/*.json'):
+        if any(r.get('tag')==tag for r in load(p)):folders.append(p.parent.parent)
+    if len(folders)!=1:raise ValueError('No unique registered series for tag')
+    folder=folders[0];entries=[]
     for file in (folder/'attempts').glob('*.json'):entries.extend(r for r in load(file) if r['tag']==tag)
     if len(entries)!=1:raise ValueError('No unique registered exposure')
     entry=entries[0]
