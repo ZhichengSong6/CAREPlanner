@@ -28,6 +28,7 @@ def run(root):
         os.replace(tmp,archive)
         m.update(minimal_raw_zip_sha256=sha(archive),minimal_raw_zip_bytes=archive.stat().st_size,
             extra_native_inputs=[dict(member=n,sha256=sha(p),bytes=p.stat().st_size) for p,n in wanted])
+        m['minimal_raw_total_bytes']=m.get('native_raw_zip_bytes',0)+m['minimal_raw_zip_bytes']
         save(manifest,m);print(tag,'additional files',len(wanted),'minimal bytes',m['minimal_raw_zip_bytes'],flush=True)
 
 if __name__=='__main__':

@@ -56,9 +56,10 @@ def run(root,tag):
         with ZipFile(minimal,'w',ZIP_DEFLATED,compresslevel=6) as target:
             # All textual raw streams plus native map/state/audit bag preserve
             # identities required for new derivations. No source is removed.
-            for info in z.infolist():
-                if info.filename.startswith('run/') and (info.filename.endswith(('.csv','.json','.jsonl','.tsv','.bag'))):
-                    target.writestr(info.filename,z.read(info.filename))
+            # The native archive is itself the retained compressed raw member.
+            # Do not duplicate its large bag/CSV members inside this supplement.
+            from round17_raw_set import link_native
+            native_raw=link_native(archive,dest)
             evidence=[]
             for path in sorted((root/'.runtime_tmp'/tag/'receipts').glob('map*.jsonl')):
                 target.write(path,'native_map_query_receipts/'+path.name)
@@ -75,7 +76,9 @@ def run(root,tag):
         minimal_raw={k:k!='signed_snapshot_hashes_and_deltas' for k in REQUIRED},minimal_raw_verified=True,report_delivered=False,
         required_derivations=['TA','hold_semantics','ledger','physical_main_strict','liveness','delays','signed_audit_map_transaction_join'],
         derived={k:False for k in ('TA','hold_semantics','ledger','physical_main_strict','liveness','delays','signed_audit_map_transaction_join')},
-        raw_deleted=False,retention='Keep originals and this compressed input through inline report; no relocation or cold archive',
+        raw_package_mode='native_plus_supplement',native_raw_zip_name='native_original.zip',native_raw_zip_bytes=archive.stat().st_size,
+        native_raw_zip_sha256=sha(archive),minimal_raw_total_bytes=archive.stat().st_size+minimal.stat().st_size,raw_set_self_contained=True,
+        retained_native_uses_hardlink=True,logical_raw_data_deleted=False,raw_deleted=False,retention='Keep originals and this compressed input through inline report; no relocation or cold archive',
         snapshot_transaction_join_complete=False,retained_published_tracking_map_hashes_and_deltas=True,
         incomplete_required_inputs=['Full exact signing-audit snapshot is not available for every signature; full query receipts and conservative tracking histories are retained.'])
     save(dest/'manifest.json',manifest);print(tag,minimal.stat().st_size,'bytes',len(events),'events',len(signatures),'owners')

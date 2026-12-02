@@ -31,9 +31,10 @@ def run(root):
         rt=case/'baseline/fixed/runtime';archives=list(rt.glob('*live_'+tag+'.zip'))
         if len(archives)!=1:continue
         archive=archives[0]
+        candidates=list((rt/'outputs/c5_5_vbc_gcdf_regime').glob('*/run/geometry_observations.bag'))
+        if not candidates:continue
         if sha(archive)!=result['archive_sha256']:raise ValueError('Source archive differs from native receipt: '+tag)
         member='run/geometry_observations.bag'
-        candidates=list((rt/'outputs/c5_5_vbc_gcdf_regime').glob('*/run/geometry_observations.bag'))
         for file in candidates:
             if str(file) in done:continue
             checked=matching_member(file,archive,member)
