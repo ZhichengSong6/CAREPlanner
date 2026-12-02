@@ -46,8 +46,14 @@ def prepare(root):
     native['changed_sources'].update({rel:sha(tree/rel) for rel in changed});native['round16_f_sources'].extend(changed)
     if not (tree/'round3_sources.json').exists():shutil.copy2(base/'tree/round3_sources.json',tree/'round3_sources.json')
     manifest=load(tree/'round3_sources.json');manifest['files'].update(native['changed_sources']);save(tree/'round3_sources.json',manifest)
-    for name in ('native','safety'):
-        if name=='safety' and not (build/name).exists():(build/name).symlink_to(base/name,target_is_directory=True)
+    safety=build/'safety'
+    if safety.is_symlink():safety.unlink()
+    safety.mkdir(exist_ok=True)
+    safety_meta=load(base/'safety/build.json')
+    safety_meta['sources'].update(native['changed_sources'])
+    for name in safety_meta['binaries']:
+        if not (safety/name).exists():(safety/name).symlink_to(base/'native'/name)
+    save(safety/'build.json',safety_meta)
     save(out/'c/native_g1.json',native)
     save(out/'build/g1_launch_configuration.json',dict(native_python_bytes_unchanged=False,python_bytes_unchanged=True,new_fusion_sha256=meta['sha256'],other_native_bytes_unchanged=True,changed_launch_files={rel:sha(tree/rel) for rel in changed},rendered_urdf_sha256=actual,optics_receipt_matches=True))
     return build
