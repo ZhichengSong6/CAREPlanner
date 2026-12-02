@@ -18,8 +18,7 @@ class ViewMemory:
 
     @staticmethod
     def identity(q, points):
-        return (tuple(np.rint(np.asarray(q)*1000).astype(int)),
-                tuple(sorted(map(tuple, np.rint(np.asarray(points)*10000).astype(int)))))
+        return tuple(np.rint(np.asarray(q)*1000).astype(int))
 
     def allowed(self, key, now):
         return now >= self.blocked.get(key, -1.)
@@ -122,7 +121,7 @@ class RepairRuntime:
         now=rospy.Time.now().to_sec();record=self.snapshot(now)
         if record is None:return
         points=target['points'];key=self.memory.identity(target['q_vis'],points)
-        free=np.flatnonzero(self.free(record,points)).tolist()
+        free=[tuple(p) for p in np.rint(points[self.free(record,points)]*10000).astype(int)]
         mask=np.asarray(target['q_vis_joint_mask'])
         at_target=np.max(abs((np.asarray(state)-target['q_vis'])*mask)) <= .01
         result=self.memory.reached(key,now,free,at_target)

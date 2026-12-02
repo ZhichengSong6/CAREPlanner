@@ -2395,8 +2395,9 @@ class C44VerifiedRegimeManager:
         now = rospy.Time.now()
         with self._lock:
             if (os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and self.state == self.REPAIR
-                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= 10.):
-                rospy.logwarn('[LV2_REPAIR] no_progress_s=10 action=task_retry')
+                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= 9.8):
+                rospy.logwarn('[LV2_REPAIR] no_progress_s=%.6f action=task_retry',
+                              now.to_sec()-self._lv2_last_progress)
                 self._transition_locked(self.NORMAL, 'lv2_repair_no_progress_timeout', now)
             self._pump_qp_retry_locked()
             self._maybe_enter_observation_repair_locked(now, "timer")
