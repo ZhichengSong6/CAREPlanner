@@ -270,6 +270,9 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 16:
         from round16_runtime import install as install_round16
         install_round16(runtime,row,controls)
+    if row.get('round') == 17:
+        from round17_runtime import install as install_round17
+        install_round17(workspace,runtime,row,controls)
     if row["stage"] == "d":
         from round11_directed_build import HANDOFF
 
@@ -388,7 +391,7 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
-    if row.get('round')==16 and row.get('intervention')=='F':
+    if (row.get('round')==16 and row.get('intervention')=='F') or row.get('round')==17:
         for rel in native['round16_f_sources']:
             source=tree/rel
             put(runtime,rel,source.read_bytes(),source.stat().st_mode)
@@ -516,6 +519,9 @@ def install_science(workspace, runtime, tree, row, native):
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
         if row.get('round')==16 and row.get('intervention')=='F':
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg'])
+        if row.get('round')==17:
+            extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg',
+                '/care_planner/rolling_task/route_proposal','/care_planner/rolling_task/observed_route'])
         if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
         if row.get('diagnostic_grid'):extra.extend(['/care_planner/diagnostics/tracking_evidence','/care_planner/diagnostics/tracking_strict_shadow'])
         missing=[topic for topic in extra if topic not in lines[index].split()]
@@ -569,6 +575,9 @@ def install_science(workspace, runtime, tree, row, native):
         if text.count(anchor)!=1:raise ValueError('Unknown smoke duration hook')
         put(runtime,helper,text.replace(anchor,anchor+'    args.timeout_s = 20.0  # Registered smoke, excluded from task results.\n').encode(),0o755)
         changes.append(helper)
+    if row.get('round')==17:
+        from round17_runtime import install_goal_observer
+        changes.extend(install_goal_observer(runtime,row))
     if row.get('round') in (15,16) and row.get('host_probe'):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))

@@ -197,6 +197,11 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
         )
     if row["stage"] == "c5":
         env.update(c5_flags(root))
+    if row.get('round')==17:
+        observer=root/'.runtime_tmp/c627_build/observer'
+        env.update(CARE_LOADED_CODE_TRACE='true',
+            CARE_LOADED_MODULE_DIRECTORY=str(out/'fingerprints'/tag/'python'),
+            PYTHONPATH=str(observer)+':'+str(Path(__file__).resolve().parent)+':'+os.environ.get('PYTHONPATH',''))
     return folder, cmd, env
 
 
@@ -231,8 +236,10 @@ def trial_score(root, directory, row, tag):
         )
     timing = directory / "timing" / tag
     clock = load(timing / "task_clock.json")
-    target_duration=float(row.get('smoke_sim_s',60.))
-    if target_duration!=60. and not (row.get('round')==16 and row.get('diagnostic') and target_duration==20.):
+    target_duration=float(row.get('window_sim_s',row.get('smoke_sim_s',60.)))
+    round17_duration=(row.get('round')==17 and row.get('diagnostic') and
+                      (target_duration in (60.,120.) or (target_duration==20. and row.get('smoke_sim_s')==20.)))
+    if target_duration!=60. and not round17_duration and not (row.get('round')==16 and row.get('diagnostic') and target_duration==20.):
         raise ValueError('Only a preregistered Round16 diagnostic smoke may change task duration')
     if clock["clock_domain"] != "sim" or round(clock["target_sim_duration_s"] * 1e9) != round(target_duration*1e9):
         raise ValueError("This is not the registered 60 s simulation clock")

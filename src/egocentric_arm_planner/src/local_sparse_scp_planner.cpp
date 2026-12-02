@@ -559,6 +559,10 @@ bool LocalSparseSCPPlanner::initialize(
             observed_task_terminal_.resize(0);
           }
           observed_task_route_target_ = target;
+          observed_task_route_source_stamp_ns_ = msg->header.stamp.toNSec();
+          if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_ROUTE_RECEIVED] proposal_ns="<<observed_task_route_source_stamp_ns_
+              <<" frame="<<msg->header.frame_id<<" goal="<<terminal_goal_revision_
+              <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
           observed_task_route_precision_view_ = msg->header.frame_id == "measured_free_task_route/precision_view";
           observed_task_route_goal_ = goal;
           observed_task_route_goal_revision_ = terminal_goal_revision_;
@@ -6160,6 +6164,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   Eigen::VectorXd observed_task_target;
   bool observed_terminal_selected = false;
   bool observed_precision_view = false;
+  std::uint64_t observed_proposal = 0;
   if (rolling_task && !repair && !reference.points.empty()) {
     std::vector<int> goal_mapping;
     if (!buildTrajectoryMapping(reference, goal_mapping)) {
@@ -6183,6 +6188,7 @@ bool LocalSparseSCPPlanner::startPlan() {
           } else {
             goal = observed_task_route_target_;
             observed_route = true;
+            observed_proposal=observed_task_route_source_stamp_ns_;
           }
         }
         if (reference_route_joint_objective_ &&
@@ -6199,6 +6205,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       if (plan_viewpoint_id_ && viewpoint_.id==plan_viewpoint_id_) {
         goal=viewpoint_.q; observed_task_target=goal; observed_terminal_selected=false;
         observed_route=true; observed_precision_view=true;
+        observed_proposal=0;
       }
     }
     double duration=2.;
@@ -6223,6 +6230,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_REFERENCE] plan="<<plan_sequence_
         <<" kind="<<(observed_route?"observed_task_route":"fresh_normal_task_reference")
         <<" generated=1 duration_s="<<duration<<" precision_view="<<observed_precision_view
+        <<" proposal_ns="<<observed_proposal
         <<" terminal_selected="<<observed_terminal_selected
         <<" target_delta_inf_rad="<<(goal-q_current).lpNorm<Eigen::Infinity>()
         <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());

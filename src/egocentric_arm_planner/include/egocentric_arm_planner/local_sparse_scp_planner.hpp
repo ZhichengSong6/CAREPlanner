@@ -633,6 +633,7 @@ private:
   Eigen::VectorXd observed_task_route_target_, observed_task_route_goal_, observed_task_terminal_;
   unsigned long long observed_task_route_goal_revision_ = 0;
   bool observed_task_route_precision_view_ = false;
+  std::uint64_t observed_task_route_source_stamp_ns_ = 0;
   ros::Subscriber visibility_guidance_sub_;
   bool rolling_visibility_guidance_enabled_=false;
   VisibilityGuidanceState latest_visibility_guidance_;

@@ -25,24 +25,37 @@ def run(root, targets):
     base_folder = root / '.runtime_tmp/c626_resume/G2_Round16_F_resume'
     base = load(root / STUDY / '612_round16/c/native_resume.json')
     record(root, reserve=2_000_000_000, label='round17_native_build')
-    if not tree.exists():
-        copy_tree(base_folder / 'tree', tree)
-        if (base_folder / 'compile_headers').exists():
+    patch = subprocess.check_output(['git','diff','f151f35','--',*CHANGED],cwd=W)
+    patchsha=__import__('hashlib').sha256(patch).hexdigest()
+    registered=load(folder/'source_registration.json') if (folder/'source_registration.json').exists() else {}
+    refresh=registered.get('patch_sha256')!=patchsha
+    if refresh and (out/'windows/preregistration.json').exists():
+        raise ValueError('Code cannot change after window enrollment; start a new declared build cohort')
+    if not tree.exists() or refresh:
+        if not tree.exists():copy_tree(base_folder / 'tree', tree)
+        if (base_folder / 'compile_headers').exists() and not (folder/'compile_headers').exists():
             shutil.copytree(base_folder / 'compile_headers', folder / 'compile_headers')
-        patch = subprocess.check_output(['git','diff','f151f35','--',*CHANGED],cwd=W)
+        for rel in CHANGED:
+            dst=tree/rel
+            if dst.is_symlink():dst.unlink()
+            shutil.copy2(base_folder/'tree'/rel,dst)
+        if refresh:
+            # No task exposure yet. Invalidate the superseded compiler receipt,
+            # not a calibration/raw-data file or the shared tracker executable.
+            (folder/'native'/(build.PLANNER+'.json')).unlink(missing_ok=True)
         subprocess.run(['patch','--batch','--fuzz=0','-p1'],input=patch,cwd=tree,check=True)
         for rel in ADDED:
             dst=tree/rel;dst.parent.mkdir(parents=True,exist_ok=True)
             if dst.is_symlink():dst.unlink()
             shutil.copy2(W/rel,dst)
         save(folder/'source_registration.json',dict(baseline='f151f35',
-             patch_sha256=__import__('hashlib').sha256(patch).hexdigest(),
+             patch_sha256=patchsha,
              changed={r:sha(tree/r) for r in CHANGED+ADDED}))
     if not (tree/'round3_sources.json').exists():
         shutil.copy2(base_folder/'tree/round3_sources.json',tree/'round3_sources.json')
     build.TARGETS['tof_fusion_self_filter_node']=build.CMAP
     build.TARGETS['cpp_forbidden_voxel_gpu_shadow_node']='care_collision_cdf'
-    native=copy.deepcopy(base)
+    native=copy.deepcopy(load(out/'build/native.json') if (out/'build/native.json').exists() else base)
     native.update(pipeline='F17',source_tree=str(tree),tracking_base_tree=str(tree))
     native['round16_f_sources']=list(dict.fromkeys([*native['round16_f_sources'],*CHANGED,*ADDED]))
     for name in targets:
