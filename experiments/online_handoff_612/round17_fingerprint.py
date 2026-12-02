@@ -131,6 +131,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
             observed=load(file)
             own=str(Path(__file__).resolve())
             if observed['actual_files'].get(own)!=file_hash(Path(__file__)):continue
+            if any(k in inventory and inventory[k]!=v for k,v in observed['actual_files'].items()):continue
             candidates.append((observed['wall_ns'],observed))
         if not candidates:raise ValueError('No passed smoke of the current attestation version')
         observed=max(candidates,key=lambda item:item[0])[1]
