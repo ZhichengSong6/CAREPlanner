@@ -26,11 +26,14 @@ if __name__=='__main__':
   from score_hard_floor import score
   from round15_execution_negatives import screen_window
   tag=result['tag'];clock=result['clock'];lo=clock['arm_clock_ns']
-  contact=load(out.parent/'contacts'/tag/'window.json')
+  from score_world_contacts import contacts_reader,score as contact_score
+  contact_root=out.parent/'contacts';message,schema=contacts_reader(contact_root)
+  contact=contact_score(a.workspace,contact_root,tag,message,schema,interval_ns=(lo,lo+30_000_000_000))
+  save(contact_root/tag/'window.json',contact)
   negative=screen_window(a.workspace,tag,study_number=16)
   physical=score(a.workspace,tag,out/'floor'/tag,interval_ns=(lo,lo+30_000_000_000))
   reasons=[]
-  if contact.get('moving_contact_frames',0):reasons.append('contact')
+  if contact.get('moving_robot_contact_frames',0):reasons.append('contact')
   if negative['online_stop']:reasons.append('nominal_after_negative_below_h')
   if physical['d_min_m']<.005:reasons.append('measured_floor_violation_current_table')
   if reasons:

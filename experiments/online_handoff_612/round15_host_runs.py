@@ -64,7 +64,7 @@ def run(root,group,refresh=False):
             if '[MAP_PIPELINE]' not in line:continue
             f=dict(re.findall(r'(\w+)=([A-Za-z0-9_]+)',line.split('[MAP_PIPELINE]',1)[1]))
             if not {'received_ros_ns','complete_mono_ns','begin_mono_ns','lock_mono_ns','stage'}<=set(f):continue
-            if f['stage'] not in ('ray_write','snapshot_query') or not int(f['begin_mono_ns'])<=int(f['lock_mono_ns'])<=int(f['complete_mono_ns']):continue
+            if f['stage'] not in ('ray_write','snapshot_query','snapshot_query_immutable') or not int(f['begin_mono_ns'])<=int(f['lock_mono_ns'])<=int(f['complete_mono_ns']):continue
             if start<=int(f['received_ros_ns'])<=end:
                 timings.setdefault(f['stage'],[]).append([(int(f['complete_mono_ns'])-int(f['begin_mono_ns']))/1e6,(int(f['lock_mono_ns'])-int(f['begin_mono_ns']))/1e6])
     timings.setdefault('snapshot_query',[])
