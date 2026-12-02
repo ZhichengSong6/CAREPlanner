@@ -124,6 +124,9 @@ def run(root,tag):
         hold_gaps.extend((b-a)/1e9 for a,b in zip(a,a[1:]))
     result=dict(tag=tag,claimed_cycles=len(cycle),generated_task_references=generated,
         task_reference_selected_initializations=selected,signed_cycles_with_generated_task_reference=signed,
+        signed_cycles_with_selected_task_initialization=sum(bool(c['signed']) and c.get('selected_initialization')=='task_reference' for c in cycle.values()),
+        generated_but_selected_other_initialization=sum(bool(c.get('generated_reference')) and c.get('selected_initialization')!='task_reference' for c in cycle.values()),
+        selected_task_signing_scope='Native final initialization named task_reference and an actual signed owner; generation alone does not count as task-reference signing.',
         refusal_counts=dict(rejected),recorded_refusal_cycle_seconds=dict(seconds),refusals_missing_end_timestamps=dict(unresolved_seconds),cycles=list(cycle.values()),
         task_reference_is_not_the_same_as_final_seed=True,unmatched_dual_records=unmatched_dual_records,proposal_records=proposals,
         movement_by_actual_initialization_s=dict(by_time),progress_by_actual_initialization_cm=dict(by_progress),
