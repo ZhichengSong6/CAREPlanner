@@ -5743,8 +5743,14 @@ void LocalSparseSCPPlanner::holdReentryTickLocked(bool held,bool outside,bool me
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  static std::atomic<std::uint64_t> request_trace_sequence{0};
+  const auto request_trace_id=taskAttemptTraceEnabled()?++request_trace_sequence:0;
+  if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TASK_REQUEST_BEGIN] request_id="<<request_trace_id
+      <<" producer="<<reason<<" plan="<<plan_sequence_<<" epoch="<<mode_epoch_
+      <<" repair="<<repair_mode_<<" probe="<<probe_mode_
+      <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
   struct RequestTrace {std::function<void()> call;~RequestTrace(){call();}} request_trace{[&] {
-    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TASK_REQUEST_END] producer="<<reason
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TASK_REQUEST_END] request_id="<<request_trace_id<<" producer="<<reason
         <<" requested="<<plan_requested_<<" running="<<plan_running_<<" gate="<<plan_request_reason_
         <<" repair="<<repair_mode_<<" probe="<<probe_mode_
         <<" replacement_pending="<<candidate_replacement_pending_
