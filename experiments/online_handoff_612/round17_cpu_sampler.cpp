@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <dlfcn.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <fstream>
 #include <map>
@@ -23,11 +25,30 @@
 // Separate measurement only. Handler records the interrupted instruction pointer;
 // no allocation, locking, symbol lookup, unwinding or Gazebo calls in a signal.
 struct Sample { uint64_t tid,pc; };
-static int output_fd=-1;static std::atomic<unsigned> dropped{0};
-static void sample_handler(int,siginfo_t*,void* context){
+static int output_fd=-1;static std::atomic<unsigned> dropped{0},overruns{0};
+// ROS blocks all signals in its poll thread. Only the reserved diagnostic
+// signal is left unblocked; every application signal keeps its original mask.
+extern "C" int pthread_sigmask(int how,const sigset_t* set,sigset_t* old) noexcept {
+ using Fn=int(*)(int,const sigset_t*,sigset_t*);static Fn real=reinterpret_cast<Fn>(dlsym(RTLD_NEXT,"pthread_sigmask"));
+ const char* enabled=getenv("CARE_DIAG_CPU_PROFILE");
+ if(set&&enabled&&strcmp(enabled,"true")==0&&(how==SIG_BLOCK||how==SIG_SETMASK)){
+  sigset_t adjusted=*set;sigdelset(&adjusted,SIGRTMIN+10);return real(how,&adjusted,old);
+ }
+ return real(how,set,old);
+}
+extern "C" int sigprocmask(int how,const sigset_t* set,sigset_t* old) noexcept {
+ using Fn=int(*)(int,const sigset_t*,sigset_t*);static Fn real=reinterpret_cast<Fn>(dlsym(RTLD_NEXT,"sigprocmask"));
+ const char* enabled=getenv("CARE_DIAG_CPU_PROFILE");
+ if(set&&enabled&&strcmp(enabled,"true")==0&&(how==SIG_BLOCK||how==SIG_SETMASK)){
+  sigset_t adjusted=*set;sigdelset(&adjusted,SIGRTMIN+10);return real(how,&adjusted,old);
+ }
+ return real(how,set,old);
+}
+static void sample_handler(int,siginfo_t* info,void* context){
+ if(info&&info->si_code==SI_TIMER&&info->si_overrun>0)overruns.fetch_add(info->si_overrun,std::memory_order_relaxed);
  auto* u=static_cast<ucontext_t*>(context);
  Sample s{static_cast<uint64_t>(syscall(SYS_gettid)),static_cast<uint64_t>(u->uc_mcontext.gregs[REG_RIP])};
- if(write(output_fd,&s,sizeof(s))!=sizeof(s))dropped.fetch_add(1,std::memory_order_relaxed);
+ if(syscall(SYS_write,output_fd,&s,sizeof(s))!=sizeof(s))dropped.fetch_add(1,std::memory_order_relaxed);
 }
 static std::map<int,long> ticks(){
  std::map<int,long> result;DIR* d=opendir("/proc/self/task");if(!d)return result;
@@ -57,6 +78,7 @@ static void run(){
  struct sigaction before{};int sig=SIGRTMIN+10;sigaction(sig,nullptr,&before);
  if(before.sa_handler!=SIG_DFL){std::ofstream(dir+"/error.txt")<<"signal already owned\n";return;}
  output_fd=open((dir+"/pcs.bin").c_str(),O_CREAT|O_WRONLY|O_TRUNC|O_CLOEXEC,0644);if(output_fd<0)return;
+ syscall(SYS_gettid);syscall(SYS_write,output_fd,"",0);
  struct sigaction action{};sigemptyset(&action.sa_mask);action.sa_flags=SA_SIGINFO|SA_RESTART;action.sa_sigaction=sample_handler;sigaction(sig,&action,nullptr);
  std::vector<timer_t> timers;std::ofstream meta(dir+"/metadata.json");meta<<"{\"pid\":"<<getpid()<<",\"selected\":[";
  for(size_t i=0;i<std::min<size_t>(2,order.size());++i){
@@ -70,6 +92,6 @@ static void run(){
  auto measured=std::chrono::steady_clock::now();std::this_thread::sleep_for(std::chrono::seconds(10));
  for(auto t:timers)timer_delete(t);std::this_thread::sleep_for(std::chrono::milliseconds(20));
  // Do not close a potentially interrupted handler's fd; process owns its lifetime.
- std::ofstream done(dir+"/completed.json");done<<"{\"duration_wall_s\":"<<std::chrono::duration<double>(std::chrono::steady_clock::now()-measured).count()<<",\"dropped\":"<<dropped.load()<<",\"completed\":true}";
+ std::ofstream done(dir+"/completed.json");done<<"{\"duration_wall_s\":"<<std::chrono::duration<double>(std::chrono::steady_clock::now()-measured).count()<<",\"dropped\":"<<dropped.load()<<",\"timer_overruns\":"<<overruns.load()<<",\"completed\":true}";
 }
 __attribute__((constructor)) static void start(){const char* x=getenv("CARE_DIAG_CPU_PROFILE");if(x&&std::string(x)=="true")std::thread(run).detach();}

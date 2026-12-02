@@ -7,6 +7,7 @@ from round17_protocol import stage
 
 
 def subsystem(name):
+    if name.split('@')[0]=='clock_gettime':return 'time read'
     if any(x in name for x in ('Openni','PointCloud','PointCloudHelper')):return 'depth plugin conversion/ROS point cloud'
     if any(x in name for x in ('Camera','Render','Ogre','GL','gl','nvidia')):return 'sensor rendering/readback'
     if any(x in name for x in ('send','epoll','poll','ros::','Transport','serialization')):return 'ROS transport/wait'

@@ -19,7 +19,7 @@ def main():
         root=Path(os.environ['CARE_ROUND17_ROOT']);out=Path(os.environ['CARE_GAZEBO_STACK_DIRECTORY']);out.mkdir(parents=True,exist_ok=True)
         os.environ.update(CARE_DIAG_CPU_PROFILE='true',CARE_DIAG_CPU_PROFILE_OUT=str(out),
             CARE_DIAG_CPU_PROFILE_ARM=str(Path(os.environ['OUT'])/'committed_trajectory.csv'))
-        library=str(root/'.runtime_tmp/c627_build/cpu_profile/sampler.so')
+        library=os.environ.get('CARE_GAZEBO_CPU_PROFILE_LIB',str(root/'.runtime_tmp/c627_build/cpu_profile/sampler_v2.so'))
         os.environ['LD_PRELOAD']=library+(':'+os.environ['LD_PRELOAD'] if os.environ.get('LD_PRELOAD') else '')
     os.execv('/usr/bin/gzserver',['gzserver',*arguments])
 

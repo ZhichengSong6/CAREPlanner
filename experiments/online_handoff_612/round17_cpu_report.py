@@ -7,14 +7,25 @@ from round17_profile_report import subsystem
 
 
 def symbols(file):
-    run=subprocess.run(['nm','-D','-S','-n','--defined-only','--demangle',file],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+    paths=[file]
+    notes=subprocess.run(['readelf','-n',file],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True).stdout
+    match=re.search(r'Build ID: ([0-9a-f]+)',notes)
+    if match:
+        build=match.group(1);debug=Path('/usr/lib/debug/.build-id')/build[:2]/(build[2:]+'.debug')
+        if debug.exists():paths.append(str(debug))
     out=[]
-    for line in run.stdout.splitlines():
-        v=line.split(None,3)
-        if len(v)==4 and v[2] in ('T','t','W','w'):
-            try:out.append((int(v[0],16),int(v[1],16),v[3]))
-            except ValueError:pass
-    return sorted(out)
+    for path in paths:
+        for dynamic in (True,False):
+            args=['nm',*(['-D'] if dynamic else []),'-S','-n','--defined-only','--demangle',path]
+            run=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+            for line in run.stdout.splitlines():
+                v=line.split(None,3)
+                if len(v)==4 and v[2] in ('T','t','W','w'):
+                    try:
+                        entry=(int(v[0],16),int(v[1],16),v[3])
+                        if entry[1]>0:out.append(entry)
+                    except ValueError:pass
+    return sorted(set(out))
 
 
 def elf_address(file,file_offset):
@@ -30,8 +41,8 @@ def elf_address(file,file_offset):
     return file_offset
 
 
-def run(root):
-    folder=stage(root)/'d_profile_cpu';allrows=[]
+def run(root,version2=False):
+    folder=stage(root)/('d_profile_cpu_v2' if version2 else 'd_profile_cpu');allrows=[]
     for directory in sorted((folder/'stacks').glob('*')):
         if not (directory/'completed.json').exists():continue
         done=load(directory/'completed.json');meta=load(directory/'metadata.json');maps=[]
@@ -56,8 +67,8 @@ def run(root):
                 resolved_samples=sum(resolved.values()),unresolved_samples=sum(unresolved.values()),
                 functions_top10=[dict(function=f,samples=n,self_cpu_estimate_ms=n*5.,share_of_all_cpu_samples=n/total,subsystem=subsystem(f)) for f,n in resolved.most_common(10)],
                 unresolved_pc_top10=unresolved.most_common(10),module_samples=modules.most_common()))
-        record=dict(tag=directory.name,method='POSIX thread CPU clocks,200Hz interrupted RIP sampling; no debugger stop or unwinder in handler. Function totals use matching ELF dynamic-symbol ranges; unavailable private driver functions not invented.',
-            completed=done,selection=meta,threads=threads,sampler_sha256=sha(root/'.runtime_tmp/c627_build/cpu_profile/sampler.so'))
+        record=dict(tag=directory.name,method='POSIX thread CPU clocks,200Hz interrupted RIP sampling; no debugger stop or unwinder in handler. Function totals use matching ELF and available build-id debug-symbol ranges; unavailable private driver functions not invented.',
+            completed=done,selection=meta,threads=threads,sampler_sha256=sha(root/'.runtime_tmp/c627_build/cpu_profile'/('sampler_v2.so' if version2 else 'sampler.so')))
         allrows.append(record)
         print(record['tag'],done)
         for t in threads:
@@ -66,4 +77,4 @@ def run(root):
     save(folder/'summary.json',dict(records=allrows))
 
 if __name__=='__main__':
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);run(p.parse_args().workspace)
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--version2',action='store_true');a=p.parse_args();run(a.workspace,a.version2)
