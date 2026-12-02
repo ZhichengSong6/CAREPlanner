@@ -44,7 +44,7 @@ def execute(root,group,repeat=1):
     with (root/STUDY/'612_round11/gazebo_series.lock').open('a') as lock:
       fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);gazebo_gate(root)
       os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
-      result=run(root,('windows_receipted',group,'014','baseline',repeat),study_number=18)
+      result=run(root,(folder.name,group,'014','baseline',repeat),study_number=18)
       save(folder/'last_result.json',result)
       if not result.get('armed') or not result.get('archive_sha256'):raise RuntimeError('Startup or capture incomplete; inspect before retry')
       from round15_execution_negatives import screen_window

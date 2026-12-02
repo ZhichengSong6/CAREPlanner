@@ -42,11 +42,14 @@ def cloud_index_hash(payload):
 
 def run(root,tag):
     out=stage(root);source=out/'snapshots'/tag;prefix=source/'float_map'
+    compact=Path(str(prefix)+'.minimal.json').exists()
+    full_file=str(prefix)+('.retained.lz4blocks' if compact else '.lz4blocks')
+    cloud_file=str(prefix)+('.retained.clouds.lz4blocks' if compact else '.clouds.lz4blocks')
     versions=defaultdict(list)
     for r in records(Path(str(prefix)+'.versions.jsonl')):versions[r['snapshot_key']].append(r)
-    index={r['sha256']:r for r in records(Path(str(prefix)+'.index.jsonl'))}
+    index={r['sha256']:r for r in records(Path(str(prefix)+('.retained.index.jsonl' if compact else '.index.jsonl')))}
     clouds=defaultdict(list)
-    for r in records(Path(str(prefix)+'.clouds.jsonl')):clouds[int(r['map_stamp_ns'])].append(r)
+    for r in records(Path(str(prefix)+('.retained.clouds.jsonl' if compact else '.clouds.jsonl'))):clouds[int(r['map_stamp_ns'])].append(r)
     grids=defaultdict(list)
     for r in records(Path(str(prefix)+'.tracking.jsonl')):grids[int(r['map_stamp_ns'])].append(r)
     query=defaultdict(list)
@@ -69,7 +72,7 @@ def run(root,tag):
     used={};joins=[]
     def float_map(key):
         sha=unique(versions[key],'sha256');record=index[sha]
-        blob(str(prefix)+'.lz4blocks',int(record['offset']),sha);used[sha]=record
+        blob(full_file,int(record['offset']),sha);used[sha]=record
         return dict(snapshot_key=key,full_float_sha256=sha)
     def grid_map(stamp,wire_hash=None):
         candidates=grids[stamp]
@@ -88,7 +91,7 @@ def run(root,tag):
                 entries=gcdf[int(identity)];stamp=unique(entries,'map_stamp_ns');expected=unique(entries,'decoded_float_sha256')
                 cloud=clouds[int(stamp)]
                 sha=unique(cloud,'sha256');record=cloud[0]
-                decoded=cloud_index_hash(blob(str(prefix)+'.clouds.lz4blocks',int(record['offset']),sha))
+                decoded=cloud_index_hash(blob(cloud_file,int(record['offset']),sha))
                 if decoded!=expected:raise ValueError('Actual GCDF decoded floating values differ')
                 value=dict(map_stamp_ns=int(stamp),full_float_cloud_sha256=sha,decoded_float_sha256=decoded)
             elif name=='vbc':
@@ -98,8 +101,8 @@ def run(root,tag):
                 key=unique(receipts,'snapshot_key');value=float_map(key)
                 value.update(request_sha256=unique(entries,'request_sha256'),response_sha256=unique(entries,'response_sha256'))
             elif name=='freshness':
-                value=grid_map(int(f.get('native_grid_stamp_ns',f['map_stamp_ns'])))
-                value['identity_source']='Actual admission unified-review/freshness grid stamp, not nearest-time selection'
+                value=grid_map(int(f['map_stamp_ns']))
+                value['identity_source']='Actual UnifiedVerification.map_issue uses diag.map_stamp_ns from the accepted native summary; not nearest-time selection'
             else:
                 entries=monitors[owner]
                 if not entries:

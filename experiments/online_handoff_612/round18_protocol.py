@@ -56,7 +56,7 @@ def cleanup(root,size_file):
     save(dest/'cleanup_result.json',result);print(result,flush=True);return result
 
 def gazebo_gate(root):
-    out=enroll(root);r=record(root,label='round18_new_gazebo_gate')
+    out=enroll(root);r=record(root,reserve=10_000_000_000,label='round18_new_gazebo_gate_10GB_growth_reserve')
     if not (out/'disk/cleanup_result.json').exists() or not load(out/'disk/cleanup_result.json')['first_task_disk_gate_pass']:
         raise RuntimeError('First-Gazebo85GB cleanup gate not met')
     if not list(out.glob('*/attempts/*.json')) and r['project_bytes']>85_000_000_000:
