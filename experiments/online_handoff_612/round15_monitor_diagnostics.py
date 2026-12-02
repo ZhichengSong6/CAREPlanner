@@ -84,7 +84,8 @@ def analyze(root,round_numbers=(14,15),output_round=15,selected_tags=None):
             if nominal and nominal['sampled_upper_m']<.005 or continued and continued['sampled_upper_m']<.005:category=1;reason='independent_stop_or_unbraked_reference_sample_below_h'
             elif reverted:category=2;reason='signed_free_to_decision_unknown'
             elif nominal and (j<0 or n.get('grid_stamp_ns')!=int(ts[j])):category=3;reason='exact_native_map_version_not_recovered'
-            elif nominal and nominal['lower_m']>=.005 and post is not None and post>=.005 and continued is not None:category=4;reason='scalar_calibrated_sweep_radius_vs_measured_state_brake_curve'
+            elif nominal and nominal['lower_m']>=.005 and post is not None and post>=.005 and continued is not None and event.get('end_reason')=='settled':category=4;reason='scalar_calibrated_sweep_radius_vs_measured_state_brake_curve'
+            elif nominal and event.get('end_reason')!='settled':category=7;reason='physical_stop_censored_before_settlement'
             elif nominal and continued is None:category=7;reason='original_reference_not_reconstructable_at_decision'
             else:category=7;reason=n['reason']
             test=None
