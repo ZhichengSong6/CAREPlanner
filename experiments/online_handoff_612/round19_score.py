@@ -12,6 +12,14 @@ def run(root,tag):
     out=stage(root);entries=[(p.parent.parent,r) for p in out.glob('*/attempts/*.json') for r in load(p) if r.get('tag')==tag]
     if len(entries)!=1:raise ValueError('Missing unique prospective window')
     folder,entry=entries[0];legacy=entry['registered']['pipeline']=='phase_e';adapt_analyses(legacy)
+    clock=load(folder/'timing'/tag/'task_clock.json')
+    from round19_prior_check import run as prior_check
+    check=prior_check(root,tag,entry['registered'],clock)
+    # Preserve original attempt receipt. Only the scorer's hardcoded1227
+    # expectation is corrected against the already registered exact cell set.
+    reasons=set(entry.get('reason','').split(','))
+    if reasons <= {'low_rtf','different_native_locked_prior','wrong_initial_observation_prior'} and check['passed']:
+        entry=dict(entry,reason='low_rtf',round19_prior_scoring_correction=check)
     from round18_records import run as retain
     retain(root,tag);augment(root,tag)
     from round18_base_score import score as base

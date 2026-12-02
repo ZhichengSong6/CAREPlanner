@@ -4,9 +4,25 @@
 #include <map>
 #include <deque>
 #include <set>
+#include <vector>
+#include <cstdint>
+#include <limits>
 
 namespace egocentric_arm_planner {
 inline bool livenessV2Enabled(){const char* v=std::getenv("CARE_LIVENESS_FIX_V2");return v && std::string(v)=="true";}
+// Source-audit annotations are observational. Functional packet identity uses
+// the original ROS header and complete original semantic payload, so toggling
+// audit recording cannot change request deduplication decisions.
+inline std::string semanticTrackingBytes(const std::vector<uint8_t>& data,
+    size_t point_step,size_t annotation_offset=std::numeric_limits<size_t>::max()) {
+  if(annotation_offset==std::numeric_limits<size_t>::max() ||
+      point_step!=annotation_offset+8 || !point_step || data.size()%point_step)
+    return std::string(data.begin(),data.end());
+  std::string result;result.reserve(data.size()/point_step*annotation_offset);
+  for(size_t start=0;start<data.size();start+=point_step)
+    result.append(reinterpret_cast<const char*>(data.data()+start),annotation_offset);
+  return result;
+}
 struct ExactSolveMemo {
   std::deque<std::string> order;
   std::set<std::string> keys;

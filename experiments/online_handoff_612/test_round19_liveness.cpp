@@ -4,6 +4,10 @@
 #include <iostream>
 using namespace egocentric_arm_planner;
 int main(){
+ std::vector<uint8_t> plain{1,2,3,4,5,6}, annotated{1,2,3,0,0,0,0,0,0,0,17,4,5,6,0,0,0,0,0,0,0,18};
+ assert(semanticTrackingBytes(plain,3)==semanticTrackingBytes(annotated,11,3));
+ annotated[4]=99;assert(semanticTrackingBytes(plain,3)==semanticTrackingBytes(annotated,11,3));
+ annotated[12]=42;assert(semanticTrackingBytes(plain,3)!=semanticTrackingBytes(annotated,11,3));
  ExactSolveMemo memo;assert(memo.claim("state1/map1/goal1/init1"));assert(!memo.claim("state1/map1/goal1/init1"));
  assert(memo.claim("state1/map2/goal1/init1"));assert(memo.claim("state2/map2/goal1/init1"));assert(memo.claim("state2/map2/goal1/init2"));
  MonitorStartRefusal m;MonitorStartRefusal::Q q{};std::vector<double> shape{0.,.1,.2};MonitorStartRefusal::Receipt r;

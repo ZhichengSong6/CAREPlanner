@@ -23,19 +23,26 @@ class ViewMemory:
     def allowed(self, key, now):
         return now >= self.blocked.get(key, -1.)
 
+    def prime(self, key, known):
+        # Newly assigned obligation cells that were already FREE are not progress.
+        if key != self.key:
+            self.key, self.arrival, self.seen = key, None, set(known)
+        else:self.seen.update(known)
+
     def reached(self, key, now, known, at_target):
         known = set(known)
         if key != self.key:
             self.key, self.arrival, self.seen = key, None, known
         if known-self.seen:
-            self.arrival, self.seen = now, known
+            self.arrival = now
+            self.seen.update(known)
             return 'progress'
         if not at_target:
             self.arrival = None
             return None
         if self.arrival is None:
             self.arrival = now
-        if now-self.arrival >= 2.:
+        if now-self.arrival >= 1.8:
             self.blocked[key] = now+10.
             self.arrival = None
             return 'stalled'
@@ -109,8 +116,18 @@ class RepairRuntime:
                     observable_ids=hits,candidate_count=1,prediction=result,map_stamp_s=record[0])
 
     def publication(self, ob, target):
+        import rospy
+        points=np.asarray(ob['points']).copy();key=self.memory.identity(target['q_vis'],points)
+        record=self.snapshot(rospy.Time.now().to_sec())
         with self.lock:
-            self.target = dict(target,points=np.asarray(ob['points']).copy())
+            previous=self.target
+            old=set() if previous is None else {tuple(p) for p in np.rint(previous['points']*10000).astype(int)}
+            fresh=[tuple(p) for p in np.rint(points[self.free(record,points)]*10000).astype(int)] if record is not None else []
+            # For an unchanged view, baseline only newly assigned points. A
+            # genuine FREE transition of the existing obligation still counts.
+            baseline=fresh if key!=self.memory.key else [p for p in fresh if p not in old]
+            self.memory.prime(key,baseline)
+            self.target = dict(target,points=points,baseline_unavailable=record is None)
 
     def tick(self, _event):
         import rospy
@@ -124,11 +141,16 @@ class RepairRuntime:
         free=[tuple(p) for p in np.rint(points[self.free(record,points)]*10000).astype(int)]
         mask=np.asarray(target['q_vis_joint_mask'])
         at_target=np.max(abs((np.asarray(state)-target['q_vis'])*mask)) <= .01
-        result=self.memory.reached(key,now,free,at_target)
+        with self.lock:
+            if self.target is not target:return
+            if target.get('baseline_unavailable'):
+                self.memory.prime(key,free);target['baseline_unavailable']=False
+                return
+            result=self.memory.reached(key,now,free,at_target)
         if result=='progress':
             self.progress.publish(String(data='new_free='+str(len(free))))
         elif result=='stalled':
             self.node._trace_observation('lv2_view_no_new_free',observation_token=target['observation_token'],
-                                         blacklist_s=10.,at_target_s=2.,points=points.tolist())
+                                         blacklist_s=10.,at_target_s=1.8,points=points.tolist())
             callback=getattr(self.node,'_stalled_view_cb',None)
             if callback is not None:callback(String(data=target['observation_token']))

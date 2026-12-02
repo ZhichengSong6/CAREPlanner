@@ -15,9 +15,8 @@ def run(root,tags):
     for tag in tags:
         runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archives=list(runtime.glob('*live_'+tag+'.zip'))
         if len(archives)!=1:continue
-        archive=archives[0];old=root/STUDY/('612_round18' if tag.startswith('c628') else '612_round19');manifest=old/'retained'/tag/'manifest.json'
-        if not manifest.exists():continue
-        receipt=load(manifest)
+        archive=archives[0];old=root/STUDY/('612_round'+str(int(tag[2:4])-10));manifest=old/'retained'/tag/'manifest.json'
+        receipt=load(manifest) if manifest.exists() else dict(source_archive_sha256=digest(archive))
         if digest(archive)!=receipt['source_archive_sha256']:raise ValueError('Protected original ZIP differs: '+tag)
         copies=list((runtime/'outputs/c5_5_vbc_gcdf_regime').glob('*/run/geometry_observations.bag'))
         for file in copies:

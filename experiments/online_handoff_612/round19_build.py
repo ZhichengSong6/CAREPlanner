@@ -45,7 +45,15 @@ def prepare(root):
     previous=load(receipt)['files'] if receipt.exists() else {}
     native_changed=any(previous.get(p)!=h and Path(p).suffix in ('.cpp','.h','.hpp','.inc') for p,h in hashes.items())
     if native_changed:
-        for name in TARGETS:
+        changed_native={p for p,h in hashes.items() if previous.get(p)!=h and Path(p).suffix in ('.cpp','.h','.hpp','.inc')}
+        planner_only={'src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp',
+          'src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp',
+          'src/egocentric_arm_planner/include/egocentric_arm_planner/liveness_task_policy.hpp',
+          'src/egocentric_arm_planner/include/egocentric_arm_planner/monitor_start_refusal.hpp'}
+        # Frozen cohorts reuse map/fusion objects. Never overwrite an unrelated
+        # registered executable when only planner-private code changed.
+        affected=[b.PLANNER] if changed_native<=planner_only else TARGETS
+        for name in affected:
             meta=folder/'native'/(name+'.json')
             if meta.exists():meta.unlink()
     save(receipt,dict(baseline='73e8eea',files=hashes,source_tree=str(tree)))

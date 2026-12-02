@@ -6670,8 +6670,13 @@ bool LocalSparseSCPPlanner::startPlan() {
         for(const auto& wp:schedule){input.size(wp.id);input.number(wp.deadline_abs_s);input.size(wp.terminal_objective);}
         input.matrix(velocity_limits_);input.matrix(acceleration_limits_);
         input.number(trust_region_initial_);input.size(max_scp_iterations_);
-        if(map){input.size(map->header.stamp.toNSec());input.size(map->header.seq);input.size(care_confidence_map::snapshotVersion(*map));
-          input.string(care_confidence_map::receiptHash(std::string(map->data.begin(),map->data.end())));}
+        if(map){
+          input.size(map->header.stamp.toNSec());input.size(map->header.seq);
+          input.size(map->height);input.size(map->width);input.size(map->fields[4].count);
+          size_t annotation=std::numeric_limits<size_t>::max();
+          for(const auto& field:map->fields)if(field.name=="care_snapshot_version" && field.count==2)annotation=field.offset;
+          input.string(care_confidence_map::receiptHash(semanticTrackingBytes(map->data,map->point_step,annotation)));
+        }
         const auto key=input.digest();
         const bool accepted=lv2_solve_memo_.claim(key);
         ROS_INFO_STREAM("[LV2_SOLVE_INPUT] plan="<<plan_sequence_<<" key="<<key<<" accepted="<<accepted
