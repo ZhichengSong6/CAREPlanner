@@ -125,7 +125,9 @@ def collect(root, tag, runtime, modules, *, freeze=False):
             if file.is_file():inventory[logical(file,runtime)]=file_hash(file)
     cohort=os.environ.get('CARE_ROUND17_CODE_COHORT','legacy')
     if cohort not in ('legacy','g1'):raise ValueError('Undeclared code cohort')
-    baseline=out/'build'/('loaded_code_freeze_g1.json' if cohort=='g1' else 'loaded_code_freeze_v2.json')
+    native_cohort=os.environ.get('CARE_ROUND18_CODE_COHORT','F18E')
+    if native_cohort not in ('F18E','F18F'):raise ValueError('Unregistered Round18 code correction cohort')
+    baseline=out/'build'/('loaded_code_freeze_F18F.json' if native_cohort=='F18F' else 'loaded_code_freeze_g1.json' if cohort=='g1' else 'loaded_code_freeze_v2.json')
     if freeze and not baseline.exists():
         candidates=[]
         for receipt in out.glob('*/smoke/*.json'):

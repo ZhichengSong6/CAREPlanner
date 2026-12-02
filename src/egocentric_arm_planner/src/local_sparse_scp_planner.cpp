@@ -5953,6 +5953,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   Eigen::VectorXd previous_command;
   FrontierObjective frontier;
   bool repair = false;
+  bool task_trial = false;
   bool observation_phase = true;
   bool probe = false;
   std::string reason;
@@ -5971,7 +5972,7 @@ bool LocalSparseSCPPlanner::startPlan() {
     if(livenessFixEnabled() && liveness_view_.blocked(ros::Time::now().toSec(),livenessViewKeyLocked())) {
       liveness_task_.pending=true;plan_requested_=true;plan_request_reason_="liveness_task_reference";
     }
-    const bool task_trial=livenessFixEnabled() && liveness_task_.pending;
+    task_trial=livenessFixEnabled() && liveness_task_.pending;
     if ((task_trial && observation_chain_.active()) ||
         (!task_trial && replacementTerminalLocked()) ||
         (task_trial && unified_monitor_enabled_ && monitor_start_refusal_.paused) ||
@@ -5983,7 +5984,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       return false;
     }
     const bool ladder=!task_trial && ladderSolverLocked();
-    if (!task_trial && repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
+    if (repair_prefix_binding_enabled_ && repair_mode_ && !probe_mode_) {
       if (!prefixSelectionCompatible(latest_prefix_selection_)) {
         recordPlanBlockLocked("prefix_selection_incompatible");
         return false;
@@ -6075,12 +6076,15 @@ bool LocalSparseSCPPlanner::startPlan() {
       frontier.recovery_target = safe_frontier_recovery_.target;
       frontier.failed_directions = safe_frontier_recovery_.failed_directions;
     }
-    repair = !task_trial && repair_mode_;
-    probe = !task_trial && probe_mode_;
+    // A task objective is independent of the execution regime. Keep the
+    // existing REPAIR prefix owner/epoch and construct its genuine contract;
+    // never relabel an unbound NORMAL payload as a REPAIR candidate.
+    repair = repair_mode_;
+    probe = probe_mode_;
     plan_liveness_task_trial_=task_trial;
     if(task_trial) {
       schedule.clear();single_waypoint_active=false;has_single_waypoint_q=false;
-      frontier=FrontierObjective();plan_observation_token_="none";plan_viewpoint_id_=0;start_viewpoint_id=0;
+      frontier=FrontierObjective();plan_viewpoint_id_=0;start_viewpoint_id=0;
     }
     start_mode_epoch = mode_epoch_;
     plan_repair_ticket_ = repair_no_progress_.active;
@@ -6105,7 +6109,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       repair_witness_mode_epoch_ = start_mode_epoch;
     }
     plan_repair_mode_ = repair;
-    plan_repair_observation_phase_ = !task_trial && repair_observation_phase_;
+    plan_repair_observation_phase_ = repair_observation_phase_;
     observation_phase = plan_repair_observation_phase_;
     if (repair && !observation_phase) plan_observation_token_ = "none";
     if(observation_chain_.active()) {
@@ -6204,7 +6208,10 @@ bool LocalSparseSCPPlanner::startPlan() {
   // selector from falling back to the task trajectory to discover the next
   // blocker. Treat this as a normal waiting state instead: request an immediate
   // task-trajectory bootstrap and publish no candidate until q_vis arrives.
-  if (repair && observation_phase && schedule.empty() && !frontier.observation_wait.raw &&
+  // A watchdog task trial already has a task steering objective. Keep the
+  // REPAIR owner/prefix contract, but do not wait for a visibility objective
+  // which this trial intentionally does not optimize.
+  if (!task_trial && repair && observation_phase && schedule.empty() && !frontier.observation_wait.raw &&
       !frontier.ladder_revision) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -6263,7 +6270,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   bool observed_terminal_selected = false;
   bool observed_precision_view = false;
   std::uint64_t observed_proposal = 0;
-  if (rolling_task && !repair && !reference.points.empty()) {
+  if (rolling_task && (!repair || task_trial) && !reference.points.empty()) {
     std::vector<int> goal_mapping;
     if (!buildTrajectoryMapping(reference, goal_mapping)) {
       recordStartFailure("rolling_task_goal_mapping_failed");
@@ -6501,7 +6508,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       initialization_mode = "probe_measured_route_aligned_prefix";
     }
   }
-  if (repair && repair_hold_initialization_enabled_) {
+  if (repair && !task_trial && repair_hold_initialization_enabled_) {
     for (int k = 0; k <= num_intervals_; ++k) {
       q_init.col(k) = q_current;
     }
@@ -6634,7 +6641,7 @@ bool LocalSparseSCPPlanner::startPlan() {
       return false;
     }
     int warm_iterations = 0;
-    if (!frontier.ladder_revision && !frontier.observation_wait.raw && !frontier.monitor_retry.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
+    if (!task_trial && !frontier.ladder_revision && !frontier.observation_wait.raw && !frontier.monitor_retry.raw && repair && !probe && observation_phase && repair_executable_view_enabled_ &&
         takeRepairWarmStartLocked(q_current, previous_command, q_init, u_init, warm_iterations)) {
       initialization_mode = "repair_progress_shape_rebuilt";
       ROS_INFO_STREAM("[REPAIR_WARM_START] plan_seq=" << plan_sequence_
@@ -7175,10 +7182,10 @@ void LocalSparseSCPPlanner::workerLoop() {
       // Failure evidence/restoration is as request-sensitive as candidates.
       // An old worker result must not clear a newer plan's running state.
       if (solve_plan_sequence != plan_sequence_) continue;
-      if (solve_mode_epoch != mode_epoch_ || (!plan_liveness_task_trial_ && repair != repair_mode_) ||
+      if (solve_mode_epoch != mode_epoch_ || (repair != repair_mode_) ||
           (repair_prefix_binding_enabled_ && repair && !probe &&
            !prefixSelectionCurrentLocked(solve_prefix_selection)) ||
-          (!plan_liveness_task_trial_ && probe != probe_mode_) ||
+          (probe != probe_mode_) ||
           (repair && !repair_no_progress_.current(solve_repair_ticket))) {
         plan_running_ = false;
         waiting_for_cdf_ = false;
@@ -7834,8 +7841,8 @@ void LocalSparseSCPPlanner::workerLoop() {
         int failures = 0;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (solve_mode_epoch != mode_epoch_ || solve_plan_sequence != plan_sequence_ || (!plan_liveness_task_trial_ && repair != repair_mode_) ||
-              (!plan_liveness_task_trial_ && probe != probe_mode_)) continue;
+          if (solve_mode_epoch != mode_epoch_ || solve_plan_sequence != plan_sequence_ || (repair != repair_mode_) ||
+              (probe != probe_mode_)) continue;
           Eigen::VectorXd measured;
           if (!extractMeasuredQ(latest_joint_state_, measured)) measured = q_bar.col(0);
           stalled = task_no_progress_.fail(measured);
@@ -7903,8 +7910,8 @@ void LocalSparseSCPPlanner::workerLoop() {
         mode_stale =
             solve_mode_epoch != mode_epoch_ ||
             solve_plan_sequence != plan_sequence_ ||
-            (!plan_liveness_task_trial_ && repair != repair_mode_) ||
-            (!plan_liveness_task_trial_ && probe != probe_mode_) ||
+            (repair != repair_mode_) ||
+            (probe != probe_mode_) ||
             (repair_prefix_binding_enabled_ && repair && !probe &&
              !prefixSelectionCurrentLocked(solve_prefix_selection)) ||
             (repair && !repair_no_progress_.current(solve_repair_ticket)) ||

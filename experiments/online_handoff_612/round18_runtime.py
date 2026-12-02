@@ -20,7 +20,7 @@ def install(root,runtime,row,controls):
         CARE_PLAN_PHASE_TRACE='true',CARE_CONSTRAINT_MULTIPLIERS='true',
         CARE_TASK_FAILURE_CAPTURE='true',CARE_LOADED_CODE_TRACE='true',
         CARE_LOADED_MODULE_DIRECTORY=str(out/'fingerprints'/tag/'python'),
-        CARE_ROUND18_ROOT=str(root),CARE_ROUND18_TAG=tag,
+        CARE_ROUND18_ROOT=str(root),CARE_ROUND18_TAG=tag,CARE_ROUND18_CODE_COHORT=row.get('pipeline','F18E'),
         CARE_WINDOW_TARGET_SIM_S=str(row.get('window_sim_s',row.get('smoke_sim_s',60.))),
         CARE_ROUND18_SMOKE=str(bool(row.get('smoke_sim_s'))).lower(),PYTHONPATH=pythonpath)
     # No calibration or margin override is implicit. R0/R require separate,
