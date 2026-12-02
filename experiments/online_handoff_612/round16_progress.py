@@ -11,6 +11,7 @@ from slow_motion_attribution import messages, rows
 from compute_fixed_mount_mask import RobotGeometry
 from unknown_distance_tracking import endpoint_transform
 from unified_margin import UnifiedMargin, JOINTS
+from brake_start_trials import kinematics
 
 
 def analyze(root,tag):
@@ -26,6 +27,8 @@ def analyze(root,tag):
     q=np.stack([np.interp(times,physical['t_ns'],physical['q'][:,j]) for j in range(7)],axis=1)
     dq=np.stack([np.interp(times,physical['t_ns'],physical['dq'][:,j]) for j in range(7)],axis=1)
     robot=RobotGeometry(runtime(root,tag)/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf')
+    links,levers=kinematics(robot)
+    material_speed=np.abs(dq)@np.array([levers[link] for link in links]).T
     ee,extrinsic,_=endpoint_transform(robot);poses=robot.poses([ee],q)[ee]@extrinsic
     tt=np.array([int(r['field.header.stamp']) for r in targets]);order=np.argsort(tt);tt=tt[order]
     targetq=Rotation.from_quat([[float(targets[i]['field.pose.orientation.'+c]) for c in 'xyzw'] for i in order])
@@ -33,7 +36,7 @@ def analyze(root,tag):
     ix=np.searchsorted(tt,times,side='right')-1
     if (ix<0).any():
         available=ix>=0
-        times,q,dq,poses,ix=(x[available] for x in (times,q,dq,poses,ix))
+        times,q,dq,poses,ix,material_speed=(x[available] for x in (times,q,dq,poses,ix,material_speed))
     if len(times)<2:raise ValueError('No measured task-goal interval')
     distance=np.linalg.norm(poses[:,:3,3]-targetp[ix],axis=1)
     angle=(targetq[ix].inv()*Rotation.from_matrix(poses[:,:3,:3])).magnitude()
@@ -61,6 +64,7 @@ def analyze(root,tag):
               distance_before_cm=float(distance[a]*100),distance_after_cm=float(distance[b]*100),
               orientation_before_rad=float(angle[a]),orientation_after_rad=float(angle[b]),
               max_joint_speed_rad_s=float(np.abs(dq[a:b+1]).max()),
+              max_material_speed_bound_mps=float(material_speed[a:b+1].max()),
               motion_s=float(dt[a:b][mask].sum()),signed_progress_cm=float(delta[mask].sum()),
               brake_or_hold=any(s in state for s in ('STOPPING','HOLD','stopping','hold'))))
         if a and keys[a][1]!=keys[a-1][1]:switches+=1
