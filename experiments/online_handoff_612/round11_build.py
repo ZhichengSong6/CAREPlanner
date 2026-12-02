@@ -135,6 +135,7 @@ def compile_target(workspace, folder, target):
     if compiled_headers.is_dir():
         includes.insert(0, "-I" + str(compiled_headers))
     includes += ["-I" + str(tree / "src/third_party/piqp/include")]
+    if pkg=='care_collision_cdf':includes.insert(0,'-I'+str(tree/'src/care_collision_cdf/include'))
     status_msg = workspace / "devel/.private/care_velocity_controller/include"
     if not (status_msg / "care_velocity_controller/CommandStatus.h").is_file():
         raise ValueError("Receiver-side controller status header is missing")

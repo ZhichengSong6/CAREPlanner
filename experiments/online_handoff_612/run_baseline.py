@@ -579,6 +579,11 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         refresh_registered_paths(deployment,workspace,runtime,installed["changed"],digest)
         save(folder / "deployment.json", deployment)
     try:
+        if os.getenv('CARE_DIAG_REBIND_RETAINED_MANIFEST')=='true':
+            if not registered or not registered.get('diagnostic'):
+                raise RuntimeError('Historical manifest relocation is diagnostic only')
+            from round16_manifest_rebind import rebind
+            rebind(workspace,folder/'deployment.json')
         receipt = launch_diagnostic(folder, window, changes)
     finally:
         if contact_metadata is not None:
