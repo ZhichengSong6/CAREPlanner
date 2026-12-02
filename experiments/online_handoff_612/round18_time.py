@@ -104,13 +104,14 @@ def solve_group(data,dist,model,group,accel,velocity):
     good=~bad&(cap>1e-12);bounds=np.flatnonzero(np.diff(np.r_[False,good,False]));total=0.;active=np.zeros(3);covered=0.;numerical=[]
     for lo,hi in zip(bounds[::2],bounds[1::2]):
         if hi-lo<2:continue
-        sl=s[lo:hi];length=np.diff(sl)
+        sl=s[lo:hi];length=data['length_weights'][lo:hi-1] if 'length_weights' in data else np.diff(sl)
         try:
-            seconds,v=retime(sl,qs[lo:hi],qss[lo:hi],cap[lo:hi],accel,start_rest=lo==0,end_rest=hi==len(q))
+            clamped=bool(data.get('zero_endpoint_tangents',False))
+            seconds,v=retime(sl,qs[lo:hi],qss[lo:hi],cap[lo:hi],accel,start_rest=lo==0 and not clamped,end_rest=hi==len(q) and not clamped)
         except ValueError as exc:numerical.append(dict(start=int(lo),end=int(hi),reason=str(exc)));continue
         total+=seconds;covered+=float(length.sum());vm=(v[:-1]+v[1:])/2;lim=np.minimum(cap[lo:hi-1],cap[lo+1:hi]);idx=np.where(vm<.999*lim,0,np.where(r_cap[lo:hi-1]<joint[lo:hi-1]+1e-9,2,1))
         for k in range(3):active[k]+=float(length[idx==k].sum())
-    invalid_edges=bad[:-1]|bad[1:];length=np.diff(s);low=allowed_material[:-1]<.05
+    invalid_edges=bad[:-1]|bad[1:];length=data['length_weights'] if 'length_weights' in data else np.diff(s);low=allowed_material[:-1]<.05
     return dict(group=group,strict_time_s=None if bad.any() or numerical else total,
        strict_status='infeasible' if bad.any() else 'numerical_failure' if numerical else 'feasible',feasible_piece_time_s=total,
        infeasible_points=int(bad.sum()),infeasible_length_rad=float(length[invalid_edges].sum()),infeasible_length_fraction=float(length[invalid_edges].sum()/s[-1]),
