@@ -27,7 +27,7 @@ def archive(root, tag):
 
 
 def metric(root, tag):
-    round_no = 14 if tag.startswith('c624') else 15
+    round_no = 14 if tag.startswith('c624') else 16 if tag.startswith('c626') else 15
     files = list((root/STUDY/('612_round'+str(round_no))).glob('*/metrics/'+tag+'/metrics.json'))
     if len(files) != 1:
         raise ValueError('Expected exactly one immutable metrics input: '+tag)
