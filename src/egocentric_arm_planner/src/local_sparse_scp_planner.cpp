@@ -445,6 +445,16 @@ bool LocalSparseSCPPlanner::initialize(
           care_confidence_map::tracking_grid_topic,1,[this](const sensor_msgs::PointCloud2ConstPtr& msg) {
             if (!msg || !care_confidence_map::TrackingEvidenceGrid::valid(*msg) || msg->header.frame_id!="base_link")return;
             std::lock_guard<std::mutex> lock(solver_margin_map_mutex_);
+            if(holdReentryEnabled() && solver_margin_map_ && msg->header.stamp>=solver_margin_map_->header.stamp &&
+                solver_margin_map_->data.size()==msg->data.size()) {
+              bool gained=false;
+              for(unsigned x=0;x<msg->height && !gained;++x)for(unsigned y=0;y<msg->width && !gained;++y)
+                for(unsigned z=0;z<msg->fields[4].count && !gained;++z) {
+                  const auto k=care_confidence_map::TrackingEvidenceGrid::offset(*msg,x,y,z);
+                  gained=msg->data[k]==1 && solver_margin_map_->data[k]!=1;
+                }
+              if(gained)++hold_free_revision_;
+            }
             if (!solver_margin_map_ || msg->header.stamp>=solver_margin_map_->header.stamp)solver_margin_map_=msg;
           });
     } catch(const std::exception& e) {ROS_ERROR_STREAM("Invalid C4 solver margin settings: "<<e.what());return false;}
@@ -3118,6 +3128,7 @@ void LocalSparseSCPPlanner::livenessTimer() {
   const double distance=measured ? (pose.translation()-goal.translation()).norm() : -1.;
   const double angle=measured ? Eigen::AngleAxisd(goal.linear().transpose()*pose.linear()).angle() : -1.;
   const bool outside=measured && (distance>.02 || angle>.2);
+  if(holdReentryEnabled())holdReentryTickLocked(holding,outside,measured,steady);
   const double duration=liveness_.sample(steady,holding,outside,plan_running_,plan_requested_);
   if(final_failure_recovery_enabled_) {
     const bool fresh=steady-liveness_.tracker_received<=.5;
@@ -5646,17 +5657,43 @@ bool LocalSparseSCPPlanner::namedFailureTerminalLocked(const std::string& cause)
   if(terminal.empty())return false;
   plan_requested_=false;
   plan_request_reason_=terminal;
-  liveness_.terminal_reason=terminal;
+  liveness_.terminal_reason=holdReentryEnabled()?"none":terminal;
   recordPlanBlockLocked(terminal.c_str());
-  ROS_WARN_STREAM("[NAMED_FAILURE_TERMINAL] cause="<<cause<<" state="<<terminal
+  ROS_WARN_STREAM((holdReentryEnabled()?"[RECOVERABLE_FAILURE_HOLD]":"[NAMED_FAILURE_TERMINAL]")
+      <<" cause="<<cause<<" state="<<terminal<<" terminal="<<(!holdReentryEnabled())
       <<" queued="<<plan_requested_<<" running="<<plan_running_
       <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
   return true;
 }
 
+void LocalSparseSCPPlanner::holdReentryTickLocked(bool held,bool outside,bool measured,double now) {
+  const bool named=isNamedFailureTerminal(liveness_.terminal_reason) ||
+      plan_request_reason_.find("task_terminal_")==0;
+  const bool wait=held && (!measured || outside) && !plan_running_ && !plan_requested_;
+  const std::string reason=plan_request_reason_.empty()?"held_without_request":plan_request_reason_;
+  if(!hold_reentry_.tick(now,finalFailureGoalLocked(),wait,measured,hold_free_revision_.load(),reason))return;
+  if(named)liveness_.terminal_reason="none";
+  if(replan_ladder_.stage==ReplanLadder::Exhausted)
+    replan_ladder_.set(ReplanLadder::LowerSpeed,now);
+  // A finite sampling/budget failure is not a proof of impossibility. Retain
+  // all budgets and safety witnesses; only release the terminal scheduling bit.
+  if(replacementTerminalLocked()) {
+    replacement_contract_.terminal.clear();
+    replacement_task_state_="task_active";
+    replacement_task_reason_="recoverable_hold_reentry";
+    liveness_.terminal_reason="none";
+  }
+  requestPlanLocked("hold_reentry_retry");
+  ROS_INFO_STREAM("[HOLD_REENTRY] attempt="<<hold_reentry_.attempt<<" cause="<<reason
+      <<" requested="<<plan_requested_<<" running="<<plan_running_
+      <<" result="<<(plan_requested_?"queued":"blocked")<<" result_reason="<<plan_request_reason_
+      <<" free_revision="<<hold_free_revision_.load()<<" next_due_sim_s="<<hold_reentry_.due
+      <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+}
+
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
-  if(namedFailureTerminalEnabled() && isNamedFailureTerminal(liveness_.terminal_reason)) {
+  if(namedFailureTerminalEnabled() && !holdReentryEnabled() && isNamedFailureTerminal(liveness_.terminal_reason)) {
     plan_requested_=false;plan_request_reason_=liveness_.terminal_reason;return;
   }
   const bool ladder=ladderSolverLocked();
@@ -6011,6 +6048,14 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_mode_epoch_ = start_mode_epoch;
     reason = plan_request_reason_;
 
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_PLAN] plan="<<(plan_sequence_+1)
+        <<" trigger="<<reason<<" repair="<<repair<<" probe="<<probe
+        <<" reference_points="<<reference.points.size()<<" schedule_count="<<schedule.size()
+        <<" single_waypoint="<<(single_waypoint_active && has_single_waypoint_q)
+        <<" observation_phase="<<observation_phase<<" frontier_active="<<frontier.active
+        <<" selection_rule=regime_owner_then_measured_route_then_active_viewpoint"
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
+
     recordPlanBlockLocked("");
     if (liveness_diagnostics_enabled_) liveness_.interrupt();
     plan_requested_ = false;
@@ -6175,6 +6220,12 @@ bool LocalSparseSCPPlanner::startPlan() {
     }
     ROS_INFO_STREAM("[ROLLING_TASK_REFERENCE] observed_route=" << observed_route << " goal_revision="<<terminal_goal_revision_
         <<" probe="<<probe<<" duration_s="<<duration<<" measured_stamp_ns="<<joint_state.header.stamp.toNSec());
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_REFERENCE] plan="<<plan_sequence_
+        <<" kind="<<(observed_route?"observed_task_route":"fresh_normal_task_reference")
+        <<" generated=1 duration_s="<<duration<<" precision_view="<<observed_precision_view
+        <<" terminal_selected="<<observed_terminal_selected
+        <<" target_delta_inf_rad="<<(goal-q_current).lpNorm<Eigen::Infinity>()
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
   }
   Eigen::MatrixXd q_ref, u_ref, q_init, u_init;
   if (!buildReferenceHorizon(
@@ -6515,6 +6566,11 @@ bool LocalSparseSCPPlanner::startPlan() {
     plan_probe_mode_ = probe;
     plan_prefix_selection_=start_prefix_selection;
     plan_initialization_mode_ = initialization_mode;
+    if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TA_ROUTE] plan="<<plan_sequence_
+        <<" initialization="<<initialization_mode<<" repair="<<repair<<" probe="<<probe
+        <<" frontier_active="<<frontier.active<<" schedule_count="<<schedule.size()
+        <<" qvis_active="<<(single_waypoint_active && has_single_waypoint_q)
+        <<" ros_ns="<<ros::Time::now().toNSec()<<" wall_ns="<<ros::WallTime::now().toNSec());
     const char* phase_trace=std::getenv("CARE_PLAN_PHASE_TRACE");
     if(phase_trace && std::string(phase_trace)=="true")ROS_INFO_STREAM("[PLAN_PHASE] phase=route_ready"
         <<" plan="<<plan_sequence_<<" mode_epoch="<<mode_epoch_<<" init="<<initialization_mode

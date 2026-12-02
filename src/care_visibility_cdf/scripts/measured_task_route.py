@@ -93,6 +93,8 @@ class TaskRouteComparison(PairedView):
         message.points = [JointTrajectoryPoint(positions=route[key].tolist())
                           for key in ('target', 'goal', 'start')]
         self.publisher.publish(message)
+        from route_provenance import record as record_route_provenance
+        record_route_provenance(self, message, route)
         self.node._trace_observation('task_route_ready_proposed',
             task_target=route['target'].tolist(), pose_cost=route['cost'],
             direct_pose_cost=route['direct_cost'], vbc_identity=route['identity'])

@@ -37,6 +37,7 @@
 #include "egocentric_arm_planner/final_failure_recovery.hpp"
 #include "egocentric_arm_planner/monitor_start_refusal.hpp"
 #include "egocentric_arm_planner/replan_ladder.hpp"
+#include "egocentric_arm_planner/hold_reentry.hpp"
 #include "egocentric_arm_planner/replacement_contract_state.hpp"
 #include "egocentric_arm_planner/replacement_commit_budget.hpp"
 #include "egocentric_arm_planner/plan_block_timing.hpp"
@@ -716,6 +717,9 @@ private:
   ros::Subscriber solver_margin_map_sub_;
   mutable std::mutex solver_margin_map_mutex_;
   sensor_msgs::PointCloud2ConstPtr solver_margin_map_;
+  std::atomic<std::uint64_t> hold_free_revision_{0};
+  HoldReentry hold_reentry_;
+  void holdReentryTickLocked(bool held,bool outside,bool measured,double now);
 
   bool monitor_duplicate_replan_=false;
   bool replan_ladder_enabled_=false, liveness_watchdog_enabled_=false;
