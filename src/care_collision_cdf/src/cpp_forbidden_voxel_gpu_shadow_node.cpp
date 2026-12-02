@@ -1,3 +1,4 @@
+#include <care_confidence_map/snapshot_receipt.hpp>
 #include <care_collision_cdf/QueryCollisionCDFPairs.h>
 #include "gcdf_review_priority.hpp"
 #include "gcdf_review_callback_queue.hpp"
@@ -60,7 +61,7 @@ struct Anchor {
 };
 
 struct MapIndex {
-  std::string frame_id;
+  std::string frame_id, receipt_hash;
   std::vector<uint8_t> present;
   // low now means hard-forbidden: UNKNOWN(low confidence) OR OCCUPIED.
   std::vector<uint8_t> low;
@@ -538,6 +539,15 @@ class CppForbiddenVoxelGpuShadow {
       return;
     }
 
+    // R18_RECEIPT_BEGIN: hash decoded floats actually used by this index.
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      std::string payload;care_confidence_map::receiptVector(payload,index->present);
+      care_confidence_map::receiptVector(payload,index->confidence);
+      care_confidence_map::receiptVector(payload,index->current_visibility);
+      care_confidence_map::receiptVector(payload,index->occupancy);
+      index->receipt_hash=care_confidence_map::receiptHash(payload);
+    }
+    // R18_RECEIPT_END
     index->build_ms = msBetween(t0, Clock::now());
 
     ROS_INFO_STREAM_THROTTLE(
@@ -1583,6 +1593,19 @@ class CppForbiddenVoxelGpuShadow {
     if (!anchor_cloud || !map) {
       return;
     }
+    // R18_RECEIPT_BEGIN: read the latched inputs, never select or alter them.
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+      if(prefix) {
+        static std::ofstream trace(std::string(prefix)+".gcdf.jsonl",std::ios::app);
+        trace<<"{\"stage\":\""<<channelName(channel)<<"\",\"trajectory_stamp_ns\":\""
+          <<anchor_cloud->header.stamp.toNSec()<<"\",\"map_stamp_ns\":\""<<map->stamp.toNSec()
+          <<"\",\"decoded_float_sha256\":\""<<map->receipt_hash
+          <<"\",\"received_ns\":\""<<map->received.toNSec()<<"\",\"ros_ns\":\""<<now.toNSec()<<"\"}\n";
+      }
+    }
+    // R18_RECEIPT_END
+
     const auto rank = channel == Channel::FINAL ? GcdfReviewPriority::FINAL
                     : channel == Channel::EXECUTION ? GcdfReviewPriority::EXECUTION : GcdfReviewPriority::LOCAL;
     auto job = reserveReview(rank, channelName(channel), anchor_cloud->header.stamp.toNSec());

@@ -1,3 +1,5 @@
+#include <care_confidence_map/snapshot_receipt.hpp>
+#include <fstream>
 #include <care_confidence_map/stop_interval_refinement.hpp>
 #include "egocentric_arm_planner/trajectory_execution_manager.hpp"
 #include <care_confidence_map/trajectory_motion.hpp>
@@ -434,6 +436,19 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
   // Timestamp the joined inputs after latching both. A new clock tick while
   // the control timer was waiting for this lock does not make a sample future-dated.
   const ros::Time now=ros::Time::now();
+  // R18_RECEIPT_BEGIN: exact latched monitor bytes, including passing checks.
+  if(care_confidence_map::snapshotReceiptEnabled()) {
+    const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+    if(prefix) {
+      static std::ofstream trace(std::string(prefix)+".monitor_inputs.jsonl",std::ios::app);
+      trace<<"{\"execution_stamp_ns\":\""<<active_execution_stamp_ns_
+        <<"\",\"map_stamp_ns\":\""<<(snapshot?snapshot->header.stamp.toNSec():0)
+        <<"\",\"tracking_bytes_sha256\":\""<<(snapshot?care_confidence_map::receiptHash(std::string(snapshot->data.begin(),snapshot->data.end())):"none")
+        <<"\",\"joint_stamp_ns\":\""<<latest_joint_state_.header.stamp.toNSec()
+        <<"\",\"ros_ns\":\""<<now.toNSec()<<"\"}\n";
+    }
+  }
+  // R18_RECEIPT_END
   const auto steady_start=refine_stop_sweep_?ros::SteadyTime::now():ros::SteadyTime();
   if (trace_tracking_inputs_) {
     std::ostringstream out;
@@ -876,6 +891,19 @@ void TrajectoryExecutionManager::executionTimerCallback(
       std::string reason;
       try { reason=stopSweepReason(); }
       catch(const std::exception& e) { reason=std::string("invalid_stop_sweep ")+e.what(); }
+      // R18_RECEIPT_BEGIN: the stop verdict was already computed above.
+      if(care_confidence_map::snapshotReceiptEnabled()) {
+        const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+        if(prefix) {
+          static std::ofstream trace(std::string(prefix)+".monitor.jsonl",std::ios::app);
+          trace<<"{\"execution_stamp_ns\":\""<<active_execution_stamp_ns_
+            <<"\",\"map_stamp_ns\":\""<<stop_grid_stamp_
+            <<"\",\"joint_stamp_ns\":\""<<latest_joint_state_.header.stamp.toNSec()
+            <<"\",\"ros_ns\":\""<<now.toNSec()<<"\",\"stop\":"<<(reason.empty()?"false":"true")<<"}\n";
+        }
+      }
+      // R18_RECEIPT_END
+
       if(!reason.empty()) {
         execution_vbc_stop_stamp_ns_=active_execution_stamp_ns_;
         external_safety_hold_start_time_=now;

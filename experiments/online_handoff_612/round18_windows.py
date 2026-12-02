@@ -7,28 +7,30 @@ from run_round8_regression import STUDY,load,save,immutable,digest
 from run_round11_b import run,tag_for
 
 def prepare(root):
-    out=enroll(root);folder=out/'windows';template=load(root/STUDY/'612_round17/windows_g1_baseline/preregistration.json')['rows'][1]
+    out=enroll(root);folder=out/'windows_complete';template=load(root/STUDY/'612_round17/windows_g1_baseline/preregistration.json')['rows'][1]
     rows=[]
     for group,fix,count in [('SMOKE0',False,1),('SMOKELV',True,1),('WLV0',False,1),('WLV',True,3)]:
       for repeat in range(1,count+1):
-        row=dict(template,round=18,series='windows',group=group,repeat=repeat,pipeline='F18',native_record='native.json',
+        row=dict(template,round=18,series='windows_complete',group=group,repeat=repeat,pipeline='F18C',native_record='native_complete.json',
             window_sim_s=20. if group.startswith('SMOKE') else 120.,liveness_fix=fix)
         row['matched_baseline_flags']=dict(template['matched_baseline_flags'])
         if group.startswith('SMOKE'):row['smoke_sim_s']=20.
         rows.append(row)
     immutable(folder/'preregistration.json',dict(rows=rows,reason='Tprime selfcheck stopped;120sim s diagnostic windows. All code bytes identical; CARE_LIVENESS_FIX only changes scheduling. Mainline table/acceleration/UNKNOWN guards unchanged.'))
     # Never publish a native manifest pointing to an older binary by omission.
-    native=load(out/'build/native_pending.json');build=root/'.runtime_tmp/c628_build/F18'
-    for name,pkg in [('local_sparse_scp_planner_node','egocentric_arm_planner'),('confidence_map_node','care_confidence_map'),('trajectory_vbc_selector_temporal_cluster_node','care_confidence_map')]:
+    native=load(out/'build/F18C_native_pending.json');build=root/'.runtime_tmp/c628_build/F18C'
+    for name,pkg in [('local_sparse_scp_planner_node','egocentric_arm_planner'),('confidence_map_node','care_confidence_map'),('trajectory_vbc_selector_temporal_cluster_node','care_confidence_map'),('trajectory_execution_manager_node','egocentric_arm_planner'),('cpp_forbidden_voxel_gpu_shadow_node','care_collision_cdf')]:
         record=load(build/'native'/(name+'.json'))
         if any(digest(build/'tree'/p)!=h for p,h in record['sources'].items()):raise ValueError('Staged build changed')
         native['binaries']['devel/lib/'+pkg+'/'+name]=dict(file=str(build/'native'/name),sha256=record['sha256'])
     for rel,v in native['binaries'].items():
         target=build/'native'/Path(v['file']).name
         if not target.exists():target.symlink_to(v['file'])
-    manifest=load(build/'tree/round3_sources.json');manifest['files'].update(native['changed_sources']);save(build/'tree/round3_sources.json',manifest)
+    manifest=load(build/'tree/round3_sources.json');manifest['files'].update(native['changed_sources'])
+    manifest['native_sha256']=digest(build/'native/local_sparse_scp_planner_node')
+    save(build/'tree/round3_sources.json',manifest)
     safety=build/'safety';meta=load(safety/'build.json');meta['sources'].update(native['changed_sources']);meta['binaries']={n:digest(safety/n) for n in meta['binaries']};save(safety/'build.json',meta)
-    save(out/'c/native.json',native)
+    save(out/'c/native_complete.json',native)
     return folder
 
 def execute(root,group,repeat=1):
@@ -37,12 +39,12 @@ def execute(root,group,repeat=1):
     if not smoke and not any(load(p).get('passed') for p in (folder/'smoke').glob('*.json')):raise ValueError('No passed current-code smoke')
     if group=='WLV' and not (out/'lv/policy_replay.json').exists():raise ValueError('Offline LV policy replay required')
     if (out/'online_stop.json').exists():raise RuntimeError('Global online stop')
-    tasks=[r for p in folder.glob('attempts/*.json') for r in load(p) if r.get('armed') and not r.get('registered',{}).get('smoke_sim_s')]
+    tasks=[r for p in out.glob('*/attempts/*.json') for r in load(p) if r.get('armed') and not r.get('registered',{}).get('smoke_sim_s')]
     if len(tasks)>=13:raise RuntimeError('Task exposure cap13')
     with (root/STUDY/'612_round11/gazebo_series.lock').open('a') as lock:
       fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);gazebo_gate(root)
       os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
-      result=run(root,('windows',group,'014','baseline',repeat),study_number=18)
+      result=run(root,('windows_complete',group,'014','baseline',repeat),study_number=18)
       save(folder/'last_result.json',result)
       if not result.get('armed') or not result.get('archive_sha256'):raise RuntimeError('Startup or capture incomplete; inspect before retry')
       from round15_execution_negatives import screen_window
