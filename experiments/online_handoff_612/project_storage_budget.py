@@ -6,7 +6,14 @@ LIMIT=100_000_000_000
 WARNING=90_000_000_000
 
 def project_bytes(root):
-    return int(subprocess.check_output(['du','-sx','-B1',str(root)],text=True).split()[0])
+    scan=subprocess.run(['du','-sx','-B1',str(root)],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    # Atomic observation files may disappear between du's readdir/stat calls.
+    # Keep the completed size rather than killing the storage watcher.
+    errors=scan.stderr.splitlines()
+    benign=all('No such file or directory' in line for line in errors)
+    if scan.returncode and (not benign or not scan.stdout.strip()):
+        raise RuntimeError('Project size scan failed: '+scan.stderr[:500])
+    return int(scan.stdout.split()[0])
 
 def check_room(used,reserve=0,limit=LIMIT):
     if used+reserve>limit:
@@ -33,7 +40,10 @@ def watch(root,parent,seconds):
         if stop.exists():return
         if time.monotonic()-last_full>=seconds:
             try:baseline=record(root,label='periodic_full_scan')
-            except RuntimeError:baseline=json.loads((folder/'latest.json').read_text())
+            except Exception as error:
+                with (folder/'watch_errors.jsonl').open('a') as f:
+                    f.write(json.dumps(dict(wall_ns=time.time_ns(),error=str(error)))+'\n')
+                if (folder/'latest.json').exists():baseline=json.loads((folder/'latest.json').read_text())
             last_full=time.monotonic()
         free=shutil.disk_usage(root).free
         # Between full scans, all filesystem growth is conservatively charged
