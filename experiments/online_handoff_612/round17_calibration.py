@@ -16,6 +16,18 @@ from unified_margin import JOINTS
 from project_storage_budget import record
 
 
+def validation_call(job):
+    """Retain malformed independent evidence as a failed trial, never discard it."""
+    name,args=job
+    try:
+        if name=='measure':return measure(args)
+        if name=='audit':return independent_audit(args)
+        from round17_source_phases import measure as phase_measure
+        return phase_measure(args)
+    except (ValueError,KeyError,IndexError) as exc:
+        return dict(invalid_evidence=True,stage=name,error=type(exc).__name__+': '+str(exc))
+
+
 def location(root, setting):
     out=stage(root)/'calibration'/setting
     pointer=out/'fit_revision.json'
@@ -140,7 +152,8 @@ def assess(root, setting, cohort):
     for name in ('trials','sessions'):
         if not (view/name).exists():(view/name).symlink_to(out/cohort/name,target_is_directory=True)
     with ProcessPoolExecutor(3) as pool:
-        records = list(pool.map(measure, [(root, W, out, view.name, view/'trials'/p.name) for p in files]))
+        jobs=[(root, W, out, view.name, view/'trials'/p.name) for p in files]
+        records = list(pool.map(measure,jobs)) if cohort=='main' else list(pool.map(validation_call,[('measure',j) for j in jobs]))
     if cohort == 'main':
         # All600 are the fitting pool, including the old internal70/30 split.
         # Neither the independent cohort nor last round's failed holdout enters.
@@ -179,8 +192,14 @@ def assess(root, setting, cohort):
     else:
         model = load(out / 'brake_start_envelope.json')
         with ProcessPoolExecutor(3) as pool:
-            rows = list(pool.map(independent_audit, [(out / cohort, p, model) for p in files]))
-        for row,measurement in zip(rows,records):
+            rows = list(pool.map(validation_call, [('audit',(out/cohort,p,model)) for p in files]))
+        for row in rows:
+            if row.get('invalid_evidence'):row.update(passed=False,domain=[],cells=[])
+        for file,row,measurement in zip(files,rows,records):
+            row['trial_file']=file.name
+            if measurement.get('invalid_evidence'):
+                row.update(passed=False,measurement_error=measurement)
+                continue
             tracking=[]
             for link,detail in measurement['links'].items():
                 tab=model['links'][link]
@@ -194,13 +213,16 @@ def assess(root, setting, cohort):
         if 'all_1ms_source_phase_fit' in model:
             from round17_source_phases import measure as phase_measure,violations
             with ProcessPoolExecutor(3) as pool:
-                phases=list(pool.map(phase_measure,[(out/cohort,p) for p in files]))
+                phases=list(pool.map(validation_call,[('phase',(out/cohort,p)) for p in files]))
             for row,phase in zip(rows,phases):
+                if phase.get('invalid_evidence'):
+                    row.update(passed=False,source_phase_error=phase)
+                    continue
                 row['source_phase_enclosure_violations']=violations(model,phase)
                 row['passed']=row['passed'] and not row['source_phase_enclosure_violations']
         failed = [r for r in rows if not r['passed']]
         save(out / cohort / 'assessment.json', dict(trials=len(rows), passed=not failed,
-             failed_trials=len(failed), outside_domain_trials=sum(bool(r['domain']) for r in rows),
+             failed_trials=len(failed), invalid_evidence_trials=sum(bool(r.get('invalid_evidence') or r.get('measurement_error') or r.get('source_phase_error')) for r in rows), outside_domain_trials=sum(bool(r['domain']) for r in rows),
              frozen_sha256=sha(out / 'brake_start_envelope.json'), validation_used_for_fit=False, rows=rows))
 
 

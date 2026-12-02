@@ -1,6 +1,7 @@
 """Attest loaded native/Python bytes against a frozen per-role code inventory."""
 import argparse
 import hashlib
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,18 @@ def logical(path, runtime):
     return str(path)
 
 
+@lru_cache(maxsize=8192)
+def hash_version(path,size,mtime_ns,ctime_ns,inode):
+    return sha(Path(path))
+
+
+def file_hash(path):
+    stat=Path(path).stat()
+    return hash_version(str(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino)
+
+
 def native_maps(pids, runtime):
-    result={};errors=[]
+    result={};errors=[];generated=[]
     for pid in pids:
         try:
             executable=Path('/proc/%d/exe'%pid).resolve(strict=True)
@@ -29,17 +40,20 @@ def native_maps(pids, runtime):
             for row in Path('/proc/%d/maps'%pid).read_text().splitlines():
                 parts=row.split(maxsplit=5)
                 if len(parts)==6 and parts[5].startswith('/') and 'x' in parts[1]:
-                    paths.add(Path(parts[5]))
+                    if parts[5].startswith('/memfd:/.gl') and parts[5].endswith(' (deleted)'):
+                        generated.append(dict(pid=pid,address_range=parts[0],name=parts[5],
+                            kind='NVIDIA runtime-generated memory shader; not an on-disk binary or shared library'))
+                    else:paths.add(Path(parts[5]))
             for path in paths:
                 if not path.is_file():
                     errors.append(dict(pid=pid,path=str(path),reason='mapped_executable_unreadable'));continue
-                key=logical(path,runtime);digest=sha(path)
+                key=logical(path,runtime);digest=file_hash(path)
                 if key in result and result[key]!=digest:raise ValueError('Conflicting mapped code identity')
                 result[key]=digest
         except (FileNotFoundError,ProcessLookupError):
             continue
         except PermissionError as e:errors.append(dict(pid=pid,reason=str(e)))
-    return result,errors
+    return result,errors,generated
 
 
 def python_maps(directory, runtime):
@@ -78,7 +92,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     out=stage(root);dest=out/'fingerprints'/tag;dest.mkdir(parents=True,exist_ok=True)
     python,pypids=python_maps(modules,runtime)
     nodes=ros_pids()
-    native,errors=native_maps(set(nodes.values())|set(pypids),runtime)
+    native,errors,generated=native_maps(set(nodes.values())|set(pypids),runtime)
     previous={};native_keys=set()
     for file in (dest/'prearm.json',dest/'snapshot.json'):
         if file.exists():
@@ -93,7 +107,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     inventory=dict(actual)
     for base in ('scripts','src','outputs/cdf_model_ab'):
         for file in (Path(runtime)/base).rglob('*.py'):
-            if file.is_file():inventory[logical(file,runtime)]=sha(file)
+            if file.is_file():inventory[logical(file,runtime)]=file_hash(file)
     baseline=out/'build/loaded_code_freeze.json'
     if freeze and not baseline.exists():
         for file in (out/'fingerprints').glob('*smoke*/snapshot.json'):
@@ -107,7 +121,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     frozen=load(baseline) if baseline.exists() else None
     missing=[] if frozen is None else compare_frozen(frozen['files'],actual)
     value=dict(tag=tag,nodes=nodes,native_files=len(native_keys),native_file_keys=sorted(native_keys),python_files=len(python),
-         python_processes=pypids,actual_files=actual,errors=errors,differences=missing,
+         python_processes=pypids,actual_files=actual,errors=errors,differences=missing,generated_executable_regions=generated,
          fingerprint=None if frozen is None else frozen['fingerprint'],
          qualified=bool(frozen and python and native_keys and not errors and not missing),
          wall_ns=time.time_ns(),scope='Every observed loaded file must match frozen bytes; unknown files veto cohort inclusion')
