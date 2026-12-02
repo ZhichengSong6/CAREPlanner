@@ -59,6 +59,8 @@ def gazebo_gate(root):
     out=enroll(root);r=record(root,label='round18_new_gazebo_gate')
     if not (out/'disk/cleanup_result.json').exists() or not load(out/'disk/cleanup_result.json')['first_task_disk_gate_pass']:
         raise RuntimeError('First-Gazebo85GB cleanup gate not met')
+    if not list(out.glob('*/attempts/*.json')) and r['project_bytes']>85_000_000_000:
+        raise RuntimeError('First new Gazebo task requires current project<=85GB')
     if r['project_bytes']>95_000_000_000:raise RuntimeError('Round18 pause new tasks above95GB')
     return r
 
