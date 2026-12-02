@@ -28,6 +28,7 @@ def install(root,runtime,row,controls):
         controls['environment'].update(CARE_ROUND19_GEOMETRY_ATTEST='true', CARE_EXPECTED_ROBOT_SOURCE_SHA=row['robot_source_sha256'], CARE_EXPECTED_RENDER_NEAR=str(.02 if row['pipeline']=='phase_e' else .15))
     if row.get('geometry_revision') and row['pipeline']=='phase_e':
         controls['environment']['CARE_NO_RETURN_OPTICS_RECEIPT']=str(out/'xf/exact_g1_optics/optics_receipt.json')
+    if row['pipeline']!='phase_e':controls['environment'].update(CARE_PACKAGE_NATIVE_DECLARATION='true',CARE_DIAG_MODEL_SOURCE_BINDING='true')
     # No calibration or margin override is implicit. R0/R require separate,
     # independently passed tables and explicit registered controls later.
     if row.get('envelope'):
@@ -68,7 +69,7 @@ def install_goal_observer(runtime,row):
     body=body.replace(anchor,anchor+'    args.timeout_s = float(os.environ["CARE_WINDOW_TARGET_SIM_S"])\n')
     anchor='            arm_pub = prepare_arm(args.required_recorder'
     if body.count(anchor)!=1:raise ValueError('Unknown code-attestation prearm hook')
-    module='round19_geometry_fingerprint' if row.get('geometry_revision') else 'round19_fingerprint'
+    module=('round19_modern_fingerprint' if row['pipeline']!='phase_e' else 'round19_geometry_fingerprint') if row.get('geometry_revision') else 'round19_fingerprint'
     hook=('            from '+module+' import prearm\n'
           '            prearm(os.environ["CARE_ROUND18_ROOT"], os.environ["CARE_ROUND18_TAG"],\n'
           '                   str(repo), os.environ["CARE_LOADED_MODULE_DIRECTORY"],\n'

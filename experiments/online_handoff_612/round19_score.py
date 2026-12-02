@@ -49,7 +49,11 @@ def run(root,tag):
     if not legacy:
         import round18_ta,round18_sim_liveness
         round18_ta.stage=stage;round18_sim_liveness.stage=stage
+        import round18_qp_boxes
+        round18_qp_boxes.stage=stage;round18_qp_boxes.run(root,tag)
         round18_ta.run(root,tag);round18_sim_liveness.run(root,tag)
+        from round19_liveness import run as lv
+        lv(root,tag)
     from round19_snapshots import run as joins
     joined=joins(root,tag)
     print(tag,'score complete nearstatic',book['near_static_s'],'joins',joined['complete'],'/',joined['signed'],flush=True)
