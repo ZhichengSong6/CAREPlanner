@@ -73,7 +73,7 @@ def analyze(root,tag):
                 progress_by_route_cm=dict(progress),progress_sign='negative means closer',
                 away_motion_s=away,source_switches=switches,segments=segments,
                 unobserved_edge_s=(int(times[0])-lo+hi-int(times[-1]))/1e9,
-                private_route_provenance='Frozen stack does not provide newer route provenance; exact signed plan trigger is reported',
+                private_route_provenance='Exact signed planning-request trigger, not the private route-generator provenance; unavailable provenance is not inferred for either stack',
                 scope='Measured URDF FK and contemporaneous target at10ms intervals; velocity threshold0.01rad/s; no attribution across missing tracker ownership')
     save(output(root)/'pg'/(tag+'.json'),result)
     print(tag,'motion',result['total_motion_s'],'initial/final',result['initial_distance_cm'],result['final_distance_cm'],flush=True)
