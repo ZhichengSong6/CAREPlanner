@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from zipfile import ZipFile
 import numpy as np
+import threading
 from sensor_msgs.msg import PointCloud2
 from round18_protocol import stage
 from run_round8_regression import load,save
@@ -16,8 +17,42 @@ def unique(rows,key):
     if len(values)!=1:raise ValueError('Missing or ambiguous '+key)
     return next(iter(values))
 
+def backing(prefix,cloud=False):
+    prefix=str(prefix);delta=Path(prefix+'.delta.json').exists();compact=Path(prefix+'.minimal.json').exists()
+    if delta:return prefix+('.retained.clouds.dblocks' if cloud else '.retained.dblocks'),prefix+('.retained.clouds.delta.index.jsonl' if cloud else '.retained.delta.index.jsonl')
+    if compact:return prefix+('.retained.clouds.lz4blocks' if cloud else '.retained.lz4blocks'),prefix+('.retained.clouds.jsonl' if cloud else '.retained.index.jsonl')
+    return prefix+('.clouds.lz4blocks' if cloud else '.lz4blocks'),prefix+('.clouds.jsonl' if cloud else '.index.jsonl')
+
+_delta_stack=threading.local()
+
+@lru_cache(maxsize=64)
+def delta_blob(file,offset,expected):
+    depth=getattr(_delta_stack,'depth',0)
+    if depth>31:raise ValueError('Excessive delta chain')
+    _delta_stack.depth=depth+1
+    try:return _decode_delta(file,offset,expected)
+    finally:_delta_stack.depth=depth
+
+def _decode_delta(file,offset,expected):
+    import zlib
+    with Path(file).open('rb') as f:
+        f.seek(offset);header=f.read(56)
+        if len(header)!=56:raise ValueError('Truncated delta header')
+        raw,n,base,base_sha=struct.unpack('<QQq32s',header);packed=f.read(n)
+    if len(packed)!=n:raise ValueError('Truncated delta body')
+    value=zlib.decompress(packed)
+    if len(value)!=raw:raise ValueError('Delta payload length differs')
+    if base>=0:
+        if base>=offset:raise ValueError('Non-causal delta base')
+        previous=delta_blob(file,base,base_sha.hex())
+        if len(previous)!=raw:raise ValueError('Delta base length differs')
+        value=np.bitwise_xor(np.frombuffer(value,np.uint8),np.frombuffer(previous,np.uint8)).tobytes()
+    if hashlib.sha256(value).hexdigest()!=expected:raise ValueError('Delta full payload hash differs')
+    return value
+
 @lru_cache(maxsize=32)
 def blob(file,offset,expected):
+    if str(file).endswith('.dblocks'):return delta_blob(file,offset,expected)
     with Path(file).open('rb') as f:
         f.seek(offset);raw,packed=struct.unpack('<QQ',f.read(16));data=f.read(packed)
     if len(data)!=packed:raise ValueError('Truncated native snapshot block')
@@ -42,14 +77,12 @@ def cloud_index_hash(payload):
 
 def run(root,tag):
     out=stage(root);source=out/'snapshots'/tag;prefix=source/'float_map'
-    compact=Path(str(prefix)+'.minimal.json').exists()
-    full_file=str(prefix)+('.retained.lz4blocks' if compact else '.lz4blocks')
-    cloud_file=str(prefix)+('.retained.clouds.lz4blocks' if compact else '.clouds.lz4blocks')
+    full_file,full_index=backing(prefix);cloud_file,cloud_records=backing(prefix,True)
     versions=defaultdict(list)
     for r in records(Path(str(prefix)+'.versions.jsonl')):versions[r['snapshot_key']].append(r)
-    index={r['sha256']:r for r in records(Path(str(prefix)+('.retained.index.jsonl' if compact else '.index.jsonl')))}
+    index={r['sha256']:r for r in records(Path(full_index))}
     clouds=defaultdict(list)
-    for r in records(Path(str(prefix)+('.retained.clouds.jsonl' if compact else '.clouds.jsonl'))):clouds[int(r['map_stamp_ns'])].append(r)
+    for r in records(Path(cloud_records)):clouds[int(r['map_stamp_ns'])].append(r)
     grids=defaultdict(list)
     for r in records(Path(str(prefix)+'.tracking.jsonl')):grids[int(r['map_stamp_ns'])].append(r)
     query=defaultdict(list)
