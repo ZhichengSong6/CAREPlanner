@@ -57,6 +57,17 @@ def install_dispatch_receipt(runtime):
     assert text.count(anchor)==1
     hook="        if os.environ.get('CARE_AUDIT_SNAPSHOT_RECORD') == 'true':\n            try:\n                pending = self._gcdf_outstanding if stage == 'gcdf' else self._outstanding\n                record = dict(raw_stamp_ns=entry['raw_stamp'], session=entry['session'],\n                    sequence=entry['sequence'], stage=stage,\n                    audit_stamp_ns=pending.header.stamp.to_nsec() if pending is not None else 0,\n                    ros_ns=rospy.Time.now().to_nsec())\n                with open(os.environ['CARE_AUDIT_SNAPSHOT_PREFIX']+'.dispatch.jsonl','a') as stream:\n                    stream.write(json.dumps(record,separators=(',',':'))+'\\n')\n            except (OSError,KeyError,AttributeError,TypeError) as exc:\n                rospy.logerr('[DR_SNAPSHOT] dispatch identity unavailable: %s',exc)\n"
     text=text.replace(anchor,hook+anchor)
+    # Passive identity propagation was absent in the retained R18 deployment.
+    # Install only these two recording statements, not unrelated checkout code.
+    anchor='        msg.data += " rejection_snapshot=disabled"\n'
+    assert text.count(anchor)==1
+    text=text.replace(anchor,anchor+"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            msg.data += ' map_version={}'.format((diag or {}).get('map_version',0))\n")
+    put(runtime,rel,text.encode(),0o755)
+    rel=Path('src/egocentric_arm_planner/scripts/unified_verification.py')
+    text=(runtime/rel).read_text()
+    anchor='        def failed(gate, why):\n'
+    assert text.count(anchor)==1
+    text=text.replace(anchor,"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            d['map_version']=stamp(f.get('map_version'))\n\n"+anchor)
     put(runtime,rel,text.encode(),0o755)
 
 

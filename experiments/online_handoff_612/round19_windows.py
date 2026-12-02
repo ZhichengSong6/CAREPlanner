@@ -106,13 +106,14 @@ def execute(root,group,repeat):
     if legacy and (out/'xf'/('group_stop_'+family+'.json')).exists():raise ValueError('This frozen group stopped at hard floor')
     history=folder/'attempts'/(tag_for(row,1)+'.json');previous=load(history) if history.exists() else []
     tag=tag_for(row,len(previous)+1)
-    if previous and previous[-1].get('valid'):return previous[-1]
+    repeat_smoke=smoke and os.environ.get('CARE_ROUND19_REPEAT_SMOKE')=='true'
+    if previous and previous[-1].get('valid') and not repeat_smoke:return previous[-1]
     exposures=[r for p in out.glob('*/attempts/*.json') for r in load(p) if r.get('armed') and not r.get('registered',{}).get('smoke_sim_s')]
     if len(exposures)>=13:raise ValueError('Round19 thirteen-window exposure cap')
     with (root/STUDY/'612_round11/gazebo_series.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);gazebo_gate(root,5_000_000_000 if row["window_sim_s"]>60 else 3_500_000_000)
         os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
-        if previous and previous[-1].get('armed') and previous[-1].get('archive_sha256'):
+        if previous and previous[-1].get('armed') and previous[-1].get('archive_sha256') and not repeat_smoke:
             result=previous[-1] # Resume derivation, never re-expose an already armed diagnostic.
         else:result=run(root,(folder.name,group,'014','baseline',repeat),study_number=19)
         save(folder/'last_result.json',result)
