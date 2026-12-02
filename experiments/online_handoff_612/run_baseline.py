@@ -197,8 +197,13 @@ def refresh_registered_paths(deployment,workspace,runtime,changed,digest):
                 try: path=path.relative_to(workspace)
                 except ValueError: continue
             parent=next((b for b in (current,base) if b in path.parents),None)
-            if parent is None:continue
-            rel=path.relative_to(parent)
+            marker='/baseline/fixed/runtime/'
+            if parent is None:
+                # The original frozen manifest also names the older full-run
+                # template. Only explicitly installed changed files are rebound.
+                if not str(path).startswith('outputs/r1_unknown_full_') or marker not in str(path):continue
+                rel=Path(str(path).split(marker,1)[1])
+            else:rel=path.relative_to(parent)
             if rel in changed:
                 item.update(path=str(current / rel),sha256=digest(runtime / rel))
 
@@ -576,7 +581,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         deployment["round11_window"] = installed["manifest"]
         deployed = deployment.setdefault("handoff_612_changes", {})
         deployed.update({str(p): digest(runtime / p) for p in installed["changed"]})
-        refresh_registered_paths(deployment,workspace,runtime,installed["changed"],digest)
+        refresh_registered_paths(deployment,workspace,runtime,list(changed)+list(installed["changed"]),digest)
         save(folder / "deployment.json", deployment)
     try:
         if os.getenv('CARE_DIAG_REBIND_RETAINED_MANIFEST')=='true':

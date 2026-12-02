@@ -24,6 +24,8 @@ def install(root,runtime,row,controls):
         CARE_ROUND18_ATTESTATION_REVISION=row.get('attestation_revision','legacy'),
         CARE_WINDOW_TARGET_SIM_S=str(row.get('window_sim_s',row.get('smoke_sim_s',60.))),
         CARE_ROUND18_SMOKE=str(bool(row.get('smoke_sim_s'))).lower(),PYTHONPATH=pythonpath)
+    if row.get('geometry_revision'):
+        controls['environment'].update(CARE_ROUND19_GEOMETRY_ATTEST='true', CARE_EXPECTED_ROBOT_SOURCE_SHA=row['robot_source_sha256'], CARE_EXPECTED_RENDER_NEAR=str(.02 if row['pipeline']=='phase_e' else .15))
     # No calibration or margin override is implicit. R0/R require separate,
     # independently passed tables and explicit registered controls later.
     if row.get('envelope'):
@@ -64,7 +66,8 @@ def install_goal_observer(runtime,row):
     body=body.replace(anchor,anchor+'    args.timeout_s = float(os.environ["CARE_WINDOW_TARGET_SIM_S"])\n')
     anchor='            arm_pub = prepare_arm(args.required_recorder'
     if body.count(anchor)!=1:raise ValueError('Unknown code-attestation prearm hook')
-    hook=('            from round19_fingerprint import prearm\n'
+    module='round19_geometry_fingerprint' if row.get('geometry_revision') else 'round19_fingerprint'
+    hook=('            from '+module+' import prearm\n'
           '            prearm(os.environ["CARE_ROUND18_ROOT"], os.environ["CARE_ROUND18_TAG"],\n'
           '                   str(repo), os.environ["CARE_LOADED_MODULE_DIRECTORY"],\n'
           '                   smoke=os.environ.get("CARE_ROUND18_SMOKE")=="true")\n')

@@ -36,7 +36,7 @@ def tag_for(row, attempt):
     group=row["group"].lower()
     if row.get('round')==18 and row.get('pipeline') in ('F18B','F18C','F18D','F18E','F18F','F18H'):group={'F18B':'a','F18C':'c','F18D':'d','F18E':'e','F18F':'f','F18H':'h'}[row['pipeline']]+('v' if row.get('attestation_revision')=='wire_v2' else '')+group
     if row.get('round')==17 and group=='wfprimesmoke':group='wfsmoke'
-    if row.get('round')==19 and row.get('round19_inventory_revision')=='external_v2':group='v'+group
+    if row.get('round')==19 and row.get('round19_inventory_revision')=='external_v2':group=('e' if row.get('geometry_revision') else 'v')+group
     stem = ("c6"+str(10+row["round"]) if row.get("round",11)>=12 else "c621") + group + row["case"] + scene + str(row["repeat"])
     return stem + ("retry" + str(attempt - 1) if attempt > 1 else "")
 
@@ -96,6 +96,7 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
     pipeline = row["pipeline"]
     native_file = native_manifest(out, row)
     runtime = root / (".runtime_tmp/c6"+str(10+row["round"])+"_build" if row.get("round",11)>=12 else ".runtime_tmp/c621_build") / pipeline
+    if row.get('runtime_build_dir'):runtime=Path(row['runtime_build_dir'])
     model = load(root / STUDY / "612_round10/j1/i3a/deployment.json")
     selected = directory / "inputs" / (tag + ".json")
     immutable(selected, dict(tag=tag, row=row, registration_sha256=digest(pr)))
