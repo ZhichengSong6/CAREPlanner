@@ -72,19 +72,20 @@ class MeshOracle(DepthOracle):
   self.meshlib.mesh_self(self.handles,np.ascontiguousarray(body),len(body),len(self.parts),self.owners,valid)
   return valid.astype(bool)
 
- def rays(self,body,head):
+ def rays(self,body,head,pixels=None):
   # P2 calls one measured configuration at a time; filter frames use that same pose.
-  n=len(self.pixels);depth=np.full(n,np.inf);obj=np.full(n,-1,np.int32);hit=np.zeros(n,np.uint8)
+  pixels=self.pixels if pixels is None else np.ascontiguousarray(pixels)
+  n=len(pixels);depth=np.full(n,np.inf);obj=np.full(n,-1,np.int32);hit=np.zeros(n,np.uint8)
   for i,(part,(_,_,handle,_)) in enumerate(zip(body,self.parts)):
    R=part[:3,:3].T;T=np.ascontiguousarray(np.column_stack((R@head[:3,:3],R@(head[:3,3]-part[:3,3]))))
-   d=np.empty(n);self.meshlib.mesh_cast(handle,T,self.pixels,n,self.near,self.far,d)
+   d=np.empty(n);self.meshlib.mesh_cast(handle,T,pixels,n,self.near,self.far,d)
    take=d<depth;depth[take]=d[take];obj[take]=i
   R=np.swapaxes(self.env[:,:3,:3],1,2);T=np.empty((len(self.env),3,4));T[:,:,:3]=R@head[:3,:3];T[:,:,3]=(R@(head[:3,3]-self.env[:,:3,3])[:,:,None])[:,:,0]
   d=np.empty(n);objects=np.empty(n,np.int32);h=np.empty(n,np.uint8)
-  self.lib.oracle_rays(T,self.envkinds,self.envsizes,0,len(self.env),self.pixels,n,self.near,self.far,d,objects,h)
+  self.lib.oracle_rays(T,self.envkinds,self.envsizes,0,len(self.env),pixels,n,self.near,self.far,d,objects,h)
   take=d<depth;depth[take]=d[take];obj[take]=objects[take]+self.nbody
   valid=np.isfinite(depth);hit[valid]=1
-  xyz=head[:3,3]+(np.column_stack((self.pixels,np.ones(n)))[valid]*depth[valid,None])@head[:3,:3].T
+  xyz=head[:3,3]+(np.column_stack((pixels,np.ones(n)))[valid]*depth[valid,None])@head[:3,:3].T
   close=np.zeros(len(xyz),bool)
   for link,p in self.filter_parts:
    index=self.body_index[link];transform=body[index]@np.linalg.inv(self.offset[index])@p['origin'];close|=distance(p,(xyz-transform[:3,3])@transform[:3,:3])<=.001
