@@ -2,8 +2,20 @@
 #include <cstdlib>
 #include <string>
 #include <map>
+#include <deque>
+#include <set>
 
 namespace egocentric_arm_planner {
+inline bool livenessV2Enabled(){const char* v=std::getenv("CARE_LIVENESS_FIX_V2");return v && std::string(v)=="true";}
+struct ExactSolveMemo {
+  std::deque<std::string> order;
+  std::set<std::string> keys;
+  bool claim(const std::string& key){
+    if(keys.count(key))return false;
+    if(order.size()==256){keys.erase(order.front());order.pop_front();}
+    keys.insert(key);order.push_back(key);return true;
+  }
+};
 inline bool livenessFixEnabled() {
   const char* v=std::getenv("CARE_LIVENESS_FIX");
   return v && std::string(v)=="true";

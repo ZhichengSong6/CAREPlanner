@@ -722,6 +722,7 @@ private:
   std::atomic<std::uint64_t> hold_free_revision_{0};
   HoldReentry hold_reentry_;
   LivenessTaskPolicy liveness_task_;
+  ExactSolveMemo lv2_solve_memo_;
   RepairViewProgress liveness_view_;
   ros::Publisher liveness_view_refresh_pub_;
   std::set<std::string> liveness_relevant_free_;

@@ -6649,7 +6649,7 @@ bool LocalSparseSCPPlanner::startPlan() {
           << " charged_iterations=" << warm_iterations << " max_iterations=" << max_scp_iterations_
           << " fresh_query_required=1");
     }
-    if (replan_ladder_enabled_ || liveness_watchdog_enabled_) {
+    if (replan_ladder_enabled_ || liveness_watchdog_enabled_ || livenessV2Enabled()) {
       ReplanInputDigest warm,objective,base;
       warm.matrix(q_init);warm.matrix(u_init);objective.matrix(q_ref);objective.matrix(u_ref);
       objective.matrix(observed_task_target);objective.matrix(frontier.q);
@@ -6657,6 +6657,27 @@ bool LocalSparseSCPPlanner::startPlan() {
       base.matrix(q_current);base.matrix(previous_command);base.string(objective.digest());base.string(warm.digest());
       base.number(frontier.ladder_speed_limit);base.size(frontier.ladder_stop_k);base.size(frontier.ladder_observation_k);
       base.size(repair);base.size(probe);
+      if(livenessV2Enabled()) {
+        sensor_msgs::PointCloud2ConstPtr map;
+        {std::lock_guard<std::mutex> map_lock(solver_margin_map_mutex_);map=solver_margin_map_;}
+        ReplanInputDigest input;
+        input.string(base.digest());input.string(initialization_mode);
+        input.size(joint_state.header.stamp.toNSec());input.size(joint_state.header.seq);
+        input.size(reference.header.stamp.toNSec());input.size(reference.header.seq);
+        input.size(mode_epoch_);input.size(finalFailureGoalLocked());input.string(latest_observation_token_);
+        input.size(start_prefix_selection.revision);input.number(start_prefix_selection.prefix_s);
+        for(const auto& wp:schedule){input.size(wp.id);input.number(wp.deadline_abs_s);input.size(wp.terminal_objective);}
+        input.matrix(velocity_limits_);input.matrix(acceleration_limits_);
+        input.number(trust_region_initial_);input.size(max_scp_iterations_);
+        if(map){input.size(map->header.stamp.toNSec());input.size(map->header.seq);input.size(care_confidence_map::snapshotVersion(*map));
+          input.string(care_confidence_map::receiptHash(std::string(map->data.begin(),map->data.end())));}
+        const auto key=input.digest();
+        const bool accepted=lv2_solve_memo_.claim(key);
+        ROS_INFO_STREAM("[LV2_SOLVE_INPUT] plan="<<plan_sequence_<<" key="<<key<<" accepted="<<accepted
+          <<" measured_ns="<<joint_state.header.stamp.toNSec()<<" map_version="<<(map?care_confidence_map::snapshotVersion(*map):0)
+          <<" ros_ns="<<ros::Time::now().toNSec()<<" initialization="<<initialization_mode);
+        if(!accepted){plan_running_=false;plan_requested_=false;recordPlanBlockLocked("lv2_wait_changed_inputs");return false;}
+      }
       ROS_INFO_STREAM("[REPLAN_INPUT] plan="<<plan_sequence_<<" goal="<<finalFailureGoalLocked()<<" mode_epoch="<<mode_epoch_
           <<" token="<<latest_observation_token_<<" step="<<int(frontier.ladder_stage)<<" revision="<<frontier.ladder_revision
           <<" start_q="<<q_current.transpose().format(Eigen::IOFormat(17,0,",",","))
@@ -10626,7 +10647,7 @@ bool LocalSparseSCPPlanner::publishCandidateTrajectory(
     if(trial.raw && (span<=1e-3 || peak>trial.cap+1e-4)) {
       waitMonitorEvidenceLocked(span<=1e-3?"capped_prefix_has_no_motion":"capped_prefix_speed");return false;
     }
-    if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape,trial.level)) {
+    if(!monitor_start_refusal_.offer(msg.header.stamp.toNSec(),finalFailureGoalLocked(),mode_epoch_,measured,shape,trial.level,!livenessV2Enabled())) {
       const bool ladder_retry=advanceReplanLadderLocked("raw_rejected_candidate_duplicate",plan_sequence_);
       if(!ladder_retry && !ladderSolverLocked() && monitor_duplicate_replan_ && !plan_probe_mode_ && !observation_chain_.active() &&
          monitor_start_refusal_.beginSlower(finalFailureGoalLocked(),mode_epoch_,latest_observation_token_,measured,peak,prefix)) {

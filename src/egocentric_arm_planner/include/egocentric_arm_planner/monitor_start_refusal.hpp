@@ -60,11 +60,14 @@ class MonitorStartRefusal {
     if(goal==goal_)return;
     *this=MonitorStartRefusal();goal_=goal;
   }
-  bool offer(Id raw,Id goal,Id epoch,const Q& start,const std::vector<double>& shape,unsigned trial=0) {
+  bool offer(Id raw,Id goal,Id epoch,const Q& start,const std::vector<double>& shape,unsigned trial=0,bool permit_shape_cache=true) {
     bind(goal);
     if(!raw || shape.empty() || candidates_.count(raw))return false;
     duplicate_raw_=duplicate_audit_=0;duplicate_cell_.clear();
     for(auto i=denied_.rbegin();i!=denied_.rend();++i) {
+      // Future admission/monitor inputs are not known here. R19 never reuses
+      // a negative shape result across that unknown context: run all audits.
+      if(!permit_shape_cache)break;
       const auto& f=*i;
       if(sameStart(start,f.start) && shape.size()==f.shape.size() &&
           std::equal(shape.begin(),shape.end(),f.shape.begin(),[](double a,double b){return std::abs(a-b)<=1e-9;})) {
