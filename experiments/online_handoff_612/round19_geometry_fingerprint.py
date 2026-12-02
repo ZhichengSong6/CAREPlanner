@@ -153,7 +153,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     cohort=os.environ.get('CARE_ROUND17_CODE_COHORT','legacy')
     if cohort not in ('legacy','g1'):raise ValueError('Undeclared code cohort')
     native_cohort=os.environ.get('CARE_ROUND19_CODE_COHORT','LV2')
-    if native_cohort not in ('LV2','phase_e','LV2_external_v2','phase_e_external_v2'):raise ValueError('Unregistered Round18 code correction cohort')
+    if native_cohort not in ('LV2','phase_e','LV2_external_v2','phase_e_external_v2','LV2_external_v3'):raise ValueError('Unregistered Round18 code correction cohort')
     baseline=out/'build'/('loaded_code_freeze_'+native_cohort+'.json')
     if os.environ.get('CARE_ROUND18_ATTESTATION_REVISION')=='wire_v2':
         inventory.update(wire_inventory())

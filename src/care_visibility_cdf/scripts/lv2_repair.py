@@ -82,6 +82,14 @@ class RepairRuntime:
         return record
 
     @staticmethod
+    def indices(record, xyz):
+        """Native cell IDs from this actual map, without offline bag readers."""
+        ids=np.floor((np.atleast_2d(xyz)-record[1])/record[2]+.5).astype(np.int64)
+        shape=np.asarray(record[3].shape)
+        ids=ids[np.all((ids>=0)&(ids<shape),axis=1)]
+        return (ids[:,0]*shape[1]+ids[:,1])*shape[2]+ids[:,2]
+
+    @staticmethod
     def free(record, xyz):
         xyz = np.atleast_2d(xyz)
         ids = np.floor((xyz-record[1])/record[2]+.5).astype(int)
@@ -110,6 +118,7 @@ class RepairRuntime:
         # The existing shared predictor enforces native 25 mm samples and the
         # target-cell 25 mm chord. G1 additionally checks the raw-origin near point.
         result = predict(model,np.asarray(q),points,occupied,no_return_free=True,
+                         grid_indices=lambda xyz:self.indices(record,xyz),
                          near_free=(lambda xyz:self.free(record,xyz)) if os.getenv('CARE_TOF_NEAR_GUARD')=='true' else None)
         hits = [] if result is None else result.get('observable_ids',result.get('finite_ids',[]))
         return dict(accepted=bool(hits),reason='predicted_obligation_write' if hits else 'bounded_pool_no_observable_obligation',
