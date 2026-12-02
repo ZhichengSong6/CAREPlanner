@@ -11,7 +11,7 @@ import brake_start_trials as trials
 from brake_start_envelope import fit, measure, monotone
 from round16_calibration import independent_audit
 from round17_protocol import W, stage, enroll, enabled, sha
-from run_round8_regression import STUDY, immutable, load, save
+from run_round8_regression import STUDY, immutable, load, save, digest
 from unified_margin import JOINTS
 from project_storage_budget import record
 
@@ -23,6 +23,10 @@ def location(root, setting):
         revision=load(pointer)['directory']
         if revision!='v2_screened_acceleration':raise ValueError('Unregistered fit revision')
         out=out/revision
+    policy=out/'model_revision.json'
+    if policy.exists():
+        if load(policy)['directory']!='v2_all_source_phases':raise ValueError('Unregistered model revision')
+        out=out/'v2_all_source_phases'
     return out
 
 
@@ -37,7 +41,8 @@ def design(root, setting, cohort):
         trials.ACCEL = 3. if setting == 'R' else .47
         d = trials.design(root, W, path, 200 if cohort == 'main' else 70,
                           6271701 + (100 if setting == 'R' else 0) + (10 if cohort != 'main' else 0)
-                          + (1000 if out.name=='v2_screened_acceleration' else 0), cohort)
+                          + (1000 if 'v2_screened_acceleration' in out.parts else 0)
+                          + (2000 if out.name=='v2_all_source_phases' else 0), cohort)
     finally:
         trials.ACCEL = previous
     rng = np.random.default_rng(d['seed'] + 1)
@@ -162,6 +167,11 @@ def assess(root, setting, cohort):
         model.update(version='round17_full_I1_fit', independent_validation_used=False,
                      full_source_fitting=dict(trials=len(full), source_age_max_s=.05,
                          roles='all audit_g2_material roles and contiguous physical settling', changes=corrections))
+        if (out/'source_phase_policy.json').exists():
+            from round17_source_phases import measure as phase_measure,enlarge_from_training
+            with ProcessPoolExecutor(3) as pool:
+                phases=list(pool.map(phase_measure,[(out/cohort,p) for p in files]))
+            model=enlarge_from_training(model,phases)
         save(out / 'brake_start_envelope.json', model)
         immutable(out / 'freeze.json', dict(sha256=sha(out / 'brake_start_envelope.json'),
                   fit_trials=len(files), fit_design_sha256=sha(out / cohort / 'design.json'),
@@ -181,6 +191,13 @@ def assess(root, setting, cohort):
                         tracking.append(dict(link=link,bin=b,actual_e_m=cell['value'],allowed_e_m=limit))
             row['separate_tracking_overruns']=tracking
             row['passed']=row['passed'] and not tracking
+        if 'all_1ms_source_phase_fit' in model:
+            from round17_source_phases import measure as phase_measure,violations
+            with ProcessPoolExecutor(3) as pool:
+                phases=list(pool.map(phase_measure,[(out/cohort,p) for p in files]))
+            for row,phase in zip(rows,phases):
+                row['source_phase_enclosure_violations']=violations(model,phase)
+                row['passed']=row['passed'] and not row['source_phase_enclosure_violations']
         failed = [r for r in rows if not r['passed']]
         save(out / cohort / 'assessment.json', dict(trials=len(rows), passed=not failed,
              failed_trials=len(failed), outside_domain_trials=sum(bool(r['domain']) for r in rows),
@@ -205,15 +222,36 @@ def corrected_fit_revision(root,setting):
     return design(root,setting,'main')
 
 
+def source_phase_refit(root,setting):
+    enabled('CARE_ROUND17_CALIBRATION')
+    out=location(root,setting)
+    if out.name=='v2_all_source_phases':raise ValueError('Only one flow-correction retry allowed')
+    result=load(out/'independent/assessment.json')
+    if result['passed']:raise ValueError('Passed table does not need a retry')
+    new=out/'v2_all_source_phases';(new/'main').mkdir(parents=True,exist_ok=True)
+    for name in ('sessions','trials'):
+        if not (new/'main'/name).exists():(new/'main'/name).symlink_to(out/'main'/name,target_is_directory=True)
+    (new/'main/design.json').write_bytes((out/'main/design.json').read_bytes())
+    save(new/'source_phase_policy.json',dict(
+        first_candidate_sha256=digest(out/'brake_start_envelope.json'),first_validation_failed=result['failed_trials'],
+        correction='Restore G1 full50ms every1ms potential source phases before I1 physical-role fit; '
+                   'coefficient remains1.2, reuse only original600 fitting trials, never validation geometry',
+        maximum_validation_attempts=2,first_raw_and_assessment_preserved=True))
+    immutable(out/'model_revision.json',dict(directory='v2_all_source_phases',independent_retry=2,
+        source_fit_trials=len(list((out/'main/trials').glob('*.json'))),validation_rows_used_in_fit=False))
+    return new
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=['enroll', 'collect', 'assess', 'correct-fit-design'])
+    p.add_argument('action', choices=['enroll', 'collect', 'assess', 'correct-fit-design','source-phase-refit'])
     p.add_argument('workspace', type=Path)
     p.add_argument('--setting', choices=['R0', 'R'], required=True)
     p.add_argument('--cohort', choices=['main', 'independent'], default='main')
     p.add_argument('--limit', type=int)
     a = p.parse_args()
-    if a.action == 'correct-fit-design':corrected_fit_revision(a.workspace,a.setting)
+    if a.action == 'source-phase-refit':source_phase_refit(a.workspace,a.setting)
+    elif a.action == 'correct-fit-design':corrected_fit_revision(a.workspace,a.setting)
     elif a.action == 'enroll':
         enroll(a.workspace); design(a.workspace, a.setting, a.cohort)
     elif a.action == 'collect':
