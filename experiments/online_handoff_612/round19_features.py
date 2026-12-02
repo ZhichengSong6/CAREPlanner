@@ -58,6 +58,7 @@ def measure(job):
                     ix=np.flatnonzero(bs==bi);winner=int(ix[np.argmax(err[ix])]);e_rows.append(dict(link=link,bin=int(bi),upper_m=float(err[winner]),source=anchor+'/'+role,source_ns=int(x.ns[inds[ids[winner]]])))
             domains[link]=role_max
         result=dict(valid=True,index=x.record['index'],identity=x.identity_record(),physical_stop=physical,
+            actual_trigger_speed_mps={l:float(abs(x.phy['v'][np.searchsorted(x.ns,x.native['trigger_ns'])])@np.array(design['lever_m'][l])) for l in links},
             role_cells=audit['cells'],physical_phase_cells=physical_rows,tracking_cells=e_rows,role_maxima=domains,
             raw_trial_sha256=digest(file),raw_npz_sha256=digest(file.with_suffix('.npz')),
             coverage='All original I1 origins plus every recorded1ms physical source from trigger-50ms through braking; same primitive material conservative path upper',

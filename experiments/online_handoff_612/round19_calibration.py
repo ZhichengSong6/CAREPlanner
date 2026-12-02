@@ -10,6 +10,11 @@ from run_round8_regression import STUDY,load,save,immutable,digest
 NODES=np.array([0.,.01,.02,.04,.06,.08,.10,.13,.18,.25,.30,.4,1.,2.,4.,8.,16.])
 TARGETS=NODES[1:11]
 
+def candidate_paths(out):
+    pointer=out/'active_fit.json'
+    base=out/load(pointer)['directory'] if pointer.exists() else out
+    return base/'brake_start_envelope.json',base/'freeze.json'
+
 def make_design(root,cohort):
     out=enroll(root)/'r1';file=out/cohort/'design.json'
     if file.exists():return out,load(file)
@@ -18,11 +23,11 @@ def make_design(root,cohort):
     template=load(root/STUDY/'612_round17/calibration/R0/main/design.json')
     n=350 if cohort=='main' else 300;rows=[];poses=[];fit_poses=None
     if cohort!='main':
-        freeze=load(out/'freeze.json')
-        if digest(out/'brake_start_envelope.json')!=freeze['sha256']:raise ValueError('Independent exposure requires unchanged frozen table')
+        tablefile,freezefile=candidate_paths(out);freeze=load(freezefile)
+        if digest(tablefile)!=freeze['sha256']:raise ValueError('Independent exposure requires unchanged frozen table')
         from round19_features import pools
         fit_poses=np.array([r['q_initial'] for _,folder in pools(root) for r in load(folder/'design.json')['rows']])
-        model=load(out/'brake_start_envelope.json');caps=np.array([model['links'][l]['max_calibrated_speed_mps'] for l in links])
+        model=load(tablefile);caps=np.array([model['links'][l]['max_calibrated_speed_mps'] for l in links])
     for index in range(n):
         link=links[index%7];bi=(index//7)%len(TARGETS);upper=TARGETS[bi];lower=0. if bi==0 else TARGETS[bi-1]
         target=lower+rng.uniform(.88,.985)*(upper-lower)
@@ -59,7 +64,7 @@ def make_design(root,cohort):
     if fit_poses is not None:
         distances=np.array([np.linalg.norm(fit_poses-np.array(r['q_initial']),axis=1).min() for r in rows])
         d['nearest_new_fit_pose_rad']=dict(p10=float(np.percentile(distances,10)),median=float(np.median(distances)),minimum=float(distances.min()))
-        immutable(out/cohort/'pre_exposure.json',dict(frozen_sha256=freeze['sha256'],independent=True,seed=d['seed'],fit_seed=6291901,pose_coverage=d['nearest_new_fit_pose_rad']))
+        immutable(out/cohort/'pre_exposure.json',dict(frozen_sha256=freeze['sha256'],frozen_table_file=str(tablefile),independent=True,seed=d['seed'],fit_seed=6291901,pose_coverage=d['nearest_new_fit_pose_rad']))
     immutable(file,d);return out,d
 
 def collect(root,cohort,limit=None):
