@@ -7,7 +7,11 @@ from run_round8_regression import STUDY,load,save,digest
 from project_storage_budget import project_bytes,record
 
 def run(root,tags):
+    import time,shutil
     out=stage(root)/'disk';rows=[];before=project_bytes(root)
+    for name in ('unpacked_duplicate_bags.json','unpacked_duplicate_bags_result.json'):
+        old=out/name
+        if old.exists():shutil.copy2(old,out/(old.stem+'_'+str(time.time_ns())+'.json'))
     for tag in tags:
         runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime';archives=list(runtime.glob('*live_'+tag+'.zip'))
         if len(archives)!=1:continue

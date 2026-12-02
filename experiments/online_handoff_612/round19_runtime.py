@@ -26,6 +26,8 @@ def install(root,runtime,row,controls):
         CARE_ROUND18_SMOKE=str(bool(row.get('smoke_sim_s'))).lower(),PYTHONPATH=pythonpath)
     if row.get('geometry_revision'):
         controls['environment'].update(CARE_ROUND19_GEOMETRY_ATTEST='true', CARE_EXPECTED_ROBOT_SOURCE_SHA=row['robot_source_sha256'], CARE_EXPECTED_RENDER_NEAR=str(.02 if row['pipeline']=='phase_e' else .15))
+    if row.get('geometry_revision') and row['pipeline']=='phase_e':
+        controls['environment']['CARE_NO_RETURN_OPTICS_RECEIPT']=str(out/'xf/exact_g1_optics/optics_receipt.json')
     # No calibration or margin override is implicit. R0/R require separate,
     # independently passed tables and explicit registered controls later.
     if row.get('envelope'):

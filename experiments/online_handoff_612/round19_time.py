@@ -112,7 +112,7 @@ def run(root,selfcheck_only=False):
                     file,_=candidate_paths(stage(root)/'r1')
                     if not file.exists():continue
                     table=load(file)
-                row=solve_group(data,dist,table,group,np.array([3,3,4,4,6,6,6]) if group=='T3' else np.full(7,.5),velocity)
+                row=solve_group(dict(data,include_zero_speed_caps=True),dist,table,group,np.array([3,3,4,4,6,6,6]) if group=='T3' else np.full(7,.5),velocity)
                 row.update(tag=tag,map=kind,unvalidated_table=group=='T3',minimum_distance_m=float(dist.min()))
                 results.append(row);save(out/tag/(group+'_'+kind+'.json'),row);print(tag,kind,group,row['strict_status'],row['strict_time_s'],flush=True)
     save(out/'summary.json',dict(checks=reports,rows=results,temporal_map_assumption='Same donor map at the same path parameter, though slower motion changes evidence online',P2_paths='Pending shortcut and C2 map-preservation checks'))

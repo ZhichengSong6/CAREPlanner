@@ -101,7 +101,7 @@ def solve_group(data,dist,model,group,accel,velocity):
                     bad[i]=True;witnesses.append(dict(point=i,link=link,distance_m=float(d),r0_m=float(model['hard_floor_m']+model['links'][link]['e_m'][0] if group in ('T4','T4f') else model['links'][link]['r_m'][0])))
                 if factor[i]>1e-12:r_cap[i]=min(r_cap[i],vmax/factor[i]);allowed_material[i]=min(allowed_material[i],vmax)
         cap=np.minimum(cap,r_cap)
-    good=~bad&(cap>1e-12);bounds=np.flatnonzero(np.diff(np.r_[False,good,False]));total=0.;active=np.zeros(3);covered=0.;numerical=[]
+    good=(~bad if data.get('include_zero_speed_caps',False) else ~bad&(cap>1e-12));bounds=np.flatnonzero(np.diff(np.r_[False,good,False]));total=0.;active=np.zeros(3);covered=0.;numerical=[]
     for lo,hi in zip(bounds[::2],bounds[1::2]):
         if hi-lo<2:continue
         sl=s[lo:hi];length=data['length_weights'][lo:hi-1] if 'length_weights' in data else np.diff(sl)
@@ -113,7 +113,7 @@ def solve_group(data,dist,model,group,accel,velocity):
         for k in range(3):active[k]+=float(length[idx==k].sum())
     invalid_edges=bad[:-1]|bad[1:];length=data['length_weights'] if 'length_weights' in data else np.diff(s);low=allowed_material[:-1]<.05
     return dict(group=group,strict_time_s=None if bad.any() or numerical else total,
-       strict_status='infeasible' if bad.any() else 'numerical_failure' if numerical else 'feasible',feasible_piece_time_s=total,
+       strict_status='infeasible' if bad.any() else 'numerical_failure' if numerical else 'feasible',feasible_piece_time_s=None if numerical and data.get('include_zero_speed_caps',False) else total,computed_piece_partial_s=total,
        infeasible_points=int(bad.sum()),infeasible_length_rad=float(length[invalid_edges].sum()),infeasible_length_fraction=float(length[invalid_edges].sum()/s[-1]),
        active_length_fractions=dict(zip(['acceleration','joint_velocity','margin'],(active/max(covered,1e-30)).tolist())),
        allowed_material_below_005_length_fraction=float(length[low&~invalid_edges].sum()/s[-1]),
