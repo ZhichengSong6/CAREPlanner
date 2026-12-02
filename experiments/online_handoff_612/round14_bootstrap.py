@@ -142,7 +142,7 @@ def pool(model,count=50000):
     return np.load(path)
 
 
-def run(model,pool,variant,prior,mode,max_iterations=30):
+def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None):
     dest=model.out/(variant+'_'+mode);dest.mkdir(exist_ok=True)
     if (dest/'result.json').exists():return load(dest/'result.json')
     q=pool['q'];bits=pool['hard' if mode=='h' else 'reserve'];valid=(pool['valid']&(1 if mode=='h' else 2))!=0
@@ -156,7 +156,7 @@ def run(model,pool,variant,prior,mode,max_iterations=30):
         start_counts+=c;occupied|=o;new[occupied]=False
         if np.array_equal(new,known):break
         known=new
-    projected=set();edge_cache={};history=[];sequence=[];arrived=False;parent={0:None};blocked=set()
+    projected=set();edge_cache={} if shared_edge_cache is None else shared_edge_cache;history=[];sequence=[];arrived=False;parent={0:None};blocked=set()
     goal_pose=model.opt.robot.poses(['EE_link'],q)['EE_link']
     # Use the recorded successful final pose as a target witness. It differs
     # from the nominal task goal by < 2 mm; tighter tolerances avoid false hits.
