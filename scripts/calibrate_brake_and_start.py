@@ -782,6 +782,19 @@ class Live:
             raise RuntimeError("actuator watchdog fault")
         q = np.asarray(row["q_initial"])
         start = self.latest["joint"][0]
+        if os.environ.get('CARE_CALIBRATION_UNWRAP_RESET')=='true':
+            # Gazebo ros_control unwraps readings from its previous sample.
+            # Direct jumps between two valid configurations can exceed pi.
+            # Reset through the validated zero pose, never interpolate reset
+            # poses: an interpolated setup pose can intersect the floor.
+            if np.max(abs(q))>=np.pi-.01:
+                raise RuntimeError('Full-workspace reset needs a canonical pose inside pi')
+            previous=self.latest['joint'][0]
+            result=self.teleport('care_arm','robot_description',self.joints,[0.]*7)
+            if not result.success:raise RuntimeError(result.status_message)
+            self.wait(lambda:self.latest['joint'][0]>=previous+30_000_000 and
+                max(abs(v) for v in self.latest['joint'][1:8])<.00035 and
+                max(abs(v) for v in self.latest['joint'][8:15])<.0005,2.,'canonical zero reset')
         result = self.teleport("care_arm", "robot_description", self.joints, q.tolist())
         if not result.success:
             raise RuntimeError(result.status_message)
