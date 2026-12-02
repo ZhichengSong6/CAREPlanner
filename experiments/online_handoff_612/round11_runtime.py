@@ -508,12 +508,14 @@ def install_science(workspace, runtime, tree, row, native):
         row["stage"],
         legacy_maps=old,
     )
-    if row.get('round')==15:
+    if row.get('round')==15 or row.get('passive_capture_repair'):
         # Diagnostic audit restorations may use the P0 control stage. Retain
         # the same passive native-map and request observations in that stage.
         lines=recorder.splitlines(keepends=True)
         index,=[i for i,line in enumerate(lines) if 'exec rosbag record ' in line and 'geometry_observations.bag' in line]
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
+        if row.get('round')==16 and row.get('intervention')=='F':
+            extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg'])
         if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
         if row.get('diagnostic_grid'):extra.extend(['/care_planner/diagnostics/tracking_evidence','/care_planner/diagnostics/tracking_strict_shadow'])
         missing=[topic for topic in extra if topic not in lines[index].split()]

@@ -1,5 +1,5 @@
 """Read the lazy replacement JSONL or prove that no request was made in the recorded run."""
-import json
+import json,os,csv,io
 
 MEMBER="run/projector_traces/candidate_replacement.jsonl"
 
@@ -7,6 +7,23 @@ def records(archive):
     if MEMBER in archive.namelist():
         with archive.open(MEMBER) as stream:
             return [json.loads(line) for line in stream if line.strip()]
+    if os.getenv('CARE_DIAGNOSTIC_UNHANDLED_REPLACEMENT_INPUTS')=='true':
+        tables={kind:list(csv.DictReader(io.TextIOWrapper(archive.open('run/candidate_replacement_'+kind+'.csv'))))
+                for kind in ('trigger','request','grant')}
+        # An observed trigger is not proof that its receiving runtime processed
+        # it. Preserve that missing receipt explicitly; never fabricate grants,
+        # requests, or the receiver's private state transitions.
+        if tables['trigger'] and not tables['request'] and not tables['grant']:
+            from round11_dual_clock import ClockPairs
+            clock=ClockPairs.load(os.environ['CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE'])
+            result=[]
+            for row in tables['trigger']:
+                stamp=int(row['%time']);wall,_=clock.wall_ns(stamp)
+                values=dict(x.split('=',1) for x in row['field.data'].split() if '=' in x)
+                result.append(dict(event='unhandled_native_trigger',ros_s=stamp/1e9,monotonic_s=wall/1e9,
+                    trigger_reason=values.get('reason'),native_input=values,runtime_receipt_missing=True,
+                    source='Native trigger CSV, no runtime JSONL; wall clock interpolated from paired receipts'))
+            return result
     for kind in ("trigger","request","grant"):
         with archive.open("run/candidate_replacement_"+kind+".csv") as stream:
             if any(row[:1].isdigit() for row in stream):

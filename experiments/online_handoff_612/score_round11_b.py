@@ -35,6 +35,9 @@ def raw_score(root, out, tag):
             CARE_TASK_REGION_OBSERVATION_AUDIT="false",
             CARE_OFFLINE_RELATIVE_GUARDS="false",
         )
+        if 'f_verified' in out.parts:
+            env.update(CARE_DIAGNOSTIC_UNHANDLED_REPLACEMENT_INPUTS='true',
+                CARE_DIAGNOSTIC_CLOCK_PAIRS_FILE=str(out.parents[1]/'timing'/tag/'clock_pairs.csv'))
         with (out / "handoff_score.log").open("w") as log:
             subprocess.run(
                 args,
