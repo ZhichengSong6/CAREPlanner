@@ -65,11 +65,19 @@ def describe(root):
         original=out/'p2/greedy/Pdep/trials'/('%04d_cell%d_%s'%(last['index'],last['cell'],mode));result=load(original/'result.json')
         if not result['arrived']:raise ValueError('Final M closure source is not positive')
         sources.append(dict(mode=mode,result=result,source=str(original),source_sha256=digest(original/'result.json')))
+    serial=[]
+    for mode in ('h','r0'):
+        file=out/'p2/paths'/('M56_'+mode+'_serial_retry')/'result.json'
+        if file.exists():
+            result=load(file)
+            serial.append(dict(mode=mode,arrived=result['arrived'],failed=result['failed'],
+                source=str(file),source_sha256=digest(file)))
     save(folder/'description.json',dict(cells=rows,extra_cells=len(cells),prior_cells=int(prior.sum()),
        common_from_two_greedy_orders=True,finite_roadmap_inclusion_minimal=True,global_minimum=False,
        region_min_m=xyz.min(axis=0).tolist(),region_max_m=xyz.max(axis=0).tolist(),
        region='near shoulder/upper-arm and forearm in home pose; numeric bounds and per-link distances authoritative',
-       native_geometry_sha256=geom.sha,static_closures=sources,
+       native_geometry_sha256=geom.sha,static_closures=sources,sequential_mission_verification=serial,
+       complete_sequential_path_proved=len(serial)==2 and all(x['arrived'] for x in serial),
        source_note='Last successful removal leaves exactly the final prior; later failed deletions change no kept cell, so its native h/r0 closure results are reused exactly, not inferred from a larger prior.'))
     print('M',len(cells),'prior',int(prior.sum()),'bounds',xyz.min(axis=0),xyz.max(axis=0),flush=True)
 
