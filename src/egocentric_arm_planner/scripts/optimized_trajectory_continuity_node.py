@@ -2834,6 +2834,8 @@ class OptimizedTrajectoryContinuityNode:
                          "previous_rejection_map_ns"):
                 msg.data += " {}={}".format(name, details.get(name, "none"))
         msg.data += " rejection_snapshot=disabled"
+        if os.getenv('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':
+            msg.data += " map_version={}".format((diag or {}).get('map_version',0))
         msg.data += " vbc_protocol_reason={}".format((diag or {}).get('vbc_protocol_reason', 'none'))
         msg.data += " path_counterexample_evidence={}".format(
             (diag or {}).get('path_counterexample_evidence', 'none'))

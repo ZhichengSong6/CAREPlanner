@@ -5,6 +5,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <cstdlib>
+#include <care_confidence_map/snapshot_version.hpp>
 
 namespace care_confidence_map {
 constexpr double tracking_grid_max_age_s=.10;
@@ -35,10 +36,13 @@ struct TrackingEvidenceGrid {
     return cloud;
   }
   static bool valid(const sensor_msgs::PointCloud2& c) {
-    return c.height && c.width && c.fields.size()==5 && c.fields[4].name=="state" &&
+    const bool versioned=c.fields.size()==6 && c.fields[5].name=="care_snapshot_version" &&
+      c.fields[5].offset==metadata_bytes+c.fields[4].count && c.fields[5].count==2 &&
+      c.fields[5].datatype==sensor_msgs::PointField::UINT32;
+    return c.height && c.width && (c.fields.size()==5 || versioned) && c.fields[4].name=="state" &&
       !c.is_bigendian && c.fields[4].offset==metadata_bytes && c.fields[4].count>0 &&
       c.fields[4].datatype==sensor_msgs::PointField::UINT8 &&
-      c.point_step==metadata_bytes+c.fields[4].count &&
+      c.point_step==metadata_bytes+c.fields[4].count+(versioned?8:0) &&
       size_t(c.row_step)==size_t(c.width)*c.point_step && c.data.size()==size_t(c.row_step)*c.height;
   }
   static size_t offset(const sensor_msgs::PointCloud2& c,int x,int y,int z) {

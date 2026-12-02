@@ -3211,6 +3211,7 @@ private:
     }
     if (!cloud || !unifiedGrid(*cloud,grid)) {missing(cloud?"grid_invalid":"grid_missing");return;}
     unified_grid_stamp_=cloud->header.stamp.toNSec();
+    unified_grid_version_=care_confidence_map::snapshotVersion(*cloud);
     const double map_age=(now-cloud->header.stamp).toSec();
     if (map_age<0. || map_age>tracking_grid_max_age_s) {missing(map_age<0.?"grid_future":"grid_too_old");return;}
     if (!measured || measured->header.stamp.isZero()) {missing("joint_state_missing");return;}
@@ -3275,7 +3276,7 @@ private:
                              <<" measured_reference_owner_ns="<<issued_input_.owner<<" measured_reference_stamp_ns="<<issued_input_.stamp
                              <<" measured_phase_source_ns="<<issued_source_ns_<<" measured_phase_checked_ns="<<issued_checked_ns_;
       out<<std::setprecision(17)<<" unified_check="<<w.result<<" unified_h_m="<<unified_.hardFloor()
-         <<" unified_envelope_sha256="<<unified_.sha()<<" map_stamp_ns="<<unified_grid_stamp_
+         <<" unified_envelope_sha256="<<unified_.sha()<<" map_stamp_ns="<<unified_grid_stamp_<<" map_version="<<unified_grid_version_
          <<" blocker="<<w.blocker;
       if (w.has_cell) out<<" blocker_cell="<<w.cell[0]<<","<<w.cell[1]<<","<<w.cell[2]
           <<" blocker_point_m="<<w.point[0]<<","<<w.point[1]<<","<<w.point[2]
@@ -3306,6 +3307,7 @@ private:
   std::string native_state_subcondition_;
   uint64_t native_state_check_ns_=0,native_joint_stamp_ns_=0,native_grid_stamp_ns_=0;
   uint64_t unified_grid_stamp_=0;
+  uint64_t unified_grid_version_=0;
   ros::Subscriber unified_grid_sub_;
   sensor_msgs::PointCloud2ConstPtr unified_grid_;
   care_confidence_map::VbcPrimitiveModel speed_geometry_;

@@ -442,6 +442,7 @@ std::string TrajectoryExecutionManager::stopSweepReason() {
     if(prefix) {
       static std::ofstream trace(std::string(prefix)+".monitor_inputs.jsonl",std::ios::app);
       trace<<"{\"execution_stamp_ns\":\""<<active_execution_stamp_ns_
+        <<"\",\"map_version\":\""<<(snapshot?care_confidence_map::snapshotVersion(*snapshot):0)
         <<"\",\"map_stamp_ns\":\""<<(snapshot?snapshot->header.stamp.toNSec():0)
         <<"\",\"tracking_bytes_sha256\":\""<<(snapshot?care_confidence_map::receiptHash(std::string(snapshot->data.begin(),snapshot->data.end())):"none")
         <<"\",\"joint_stamp_ns\":\""<<latest_joint_state_.header.stamp.toNSec()

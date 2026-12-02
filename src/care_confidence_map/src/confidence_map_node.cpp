@@ -3580,12 +3580,13 @@ private:
     const auto send=trace?ros::SteadyTime::now():ros::SteadyTime();
     if(care_confidence_map::snapshotReceiptEnabled()) {
       const auto hash=currentReceiptIdentity();
+      if(care_confidence_map::snapshotVersionsEnabled())care_confidence_map::stampSnapshotVersion(tracking_grid_,care_confidence_map::receiptVersion(hash));
       const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
       if(prefix) {
         std::lock_guard<std::mutex> receipt_lock(snapshot_query_receipt_mutex_);
         std::ofstream f(std::string(prefix)+".tracking.jsonl",std::ios::app);
         f<<"{\"instance\":\""<<snapshot_instance_<<"\",\"epoch\":"<<snapshot_epoch_<<",\"revision\":"<<snapshot_revision_
-          <<",\"snapshot_key\":\""<<hash<<"\",\"tracking_bytes_sha256\":\""
+          <<",\"snapshot_key\":\""<<hash<<"\",\"map_version\":\""<<care_confidence_map::snapshotVersion(tracking_grid_)<<"\",\"tracking_bytes_sha256\":\""
           <<care_confidence_map::receiptHash(std::string(tracking_grid_.data.begin(),tracking_grid_.data.end()))
           <<"\",\"map_stamp_ns\":\""<<now.toNSec()<<"\"}\n";
       }
@@ -3654,6 +3655,7 @@ private:
     publishCurrentBodyPriorMarkers();
 
     sensor_msgs::PointCloud2 cloud = makeGridPointCloudMsg();
+    if(care_confidence_map::snapshotVersionsEnabled())care_confidence_map::stampSnapshotVersion(cloud,care_confidence_map::receiptVersion(currentReceiptIdentity()));
     pointcloud_pub_.publish(cloud);
     if(care_confidence_map::snapshotReceiptEnabled()) {
       auto frozen_cloud=std::make_shared<sensor_msgs::PointCloud2>(std::move(cloud));

@@ -231,6 +231,8 @@ class UnifiedVerification:
             blocker_cell=f.get("blocker_cell", "none"),
             blocker_point_m=f.get("blocker_point_m", "none"),
         )
+        if os.getenv('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':
+            d['map_version']=stamp(f.get('map_version'))
 
         def failed(gate, why):
             d["unified_gate"] = gate

@@ -1,4 +1,5 @@
 #include <care_confidence_map/snapshot_receipt.hpp>
+#include <care_confidence_map/snapshot_version.hpp>
 #include <care_collision_cdf/QueryCollisionCDFPairs.h>
 #include "gcdf_review_priority.hpp"
 #include "gcdf_review_callback_queue.hpp"
@@ -62,6 +63,7 @@ struct Anchor {
 
 struct MapIndex {
   std::string frame_id, receipt_hash;
+  uint64_t snapshot_version=0;
   std::vector<uint8_t> present;
   // low now means hard-forbidden: UNKNOWN(low confidence) OR OCCUPIED.
   std::vector<uint8_t> low;
@@ -464,6 +466,7 @@ class CppForbiddenVoxelGpuShadow {
     const auto t0 = Clock::now();
 
     auto index = std::make_shared<MapIndex>();
+    index->snapshot_version=care_confidence_map::snapshotVersion(*msg);
     index->present.assign(grid_size_, 0);
     index->low.assign(grid_size_, 0);
     index->source_type.assign(
@@ -1600,6 +1603,7 @@ class CppForbiddenVoxelGpuShadow {
         static std::ofstream trace(std::string(prefix)+".gcdf.jsonl",std::ios::app);
         trace<<"{\"stage\":\""<<channelName(channel)<<"\",\"trajectory_stamp_ns\":\""
           <<anchor_cloud->header.stamp.toNSec()<<"\",\"map_stamp_ns\":\""<<map->stamp.toNSec()
+          <<"\",\"map_version\":\""<<map->snapshot_version
           <<"\",\"decoded_float_sha256\":\""<<map->receipt_hash
           <<"\",\"received_ns\":\""<<map->received.toNSec()<<"\",\"ros_ns\":\""<<now.toNSec()<<"\"}\n";
       }
