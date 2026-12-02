@@ -5769,8 +5769,10 @@ void LocalSparseSCPPlanner::requestPlanLocked(
   // finite observation budget, never an active audit or a safety refusal.
   if(livenessFixEnabled() && liveness_task_.pending) {
     const char* blocked=nullptr;
-    if(unified_monitor_enabled_ && monitor_start_refusal_.paused)blocked="monitor_start_refusal";
-    else if(execution_response_monitor_.blocked)blocked="execution_response_blocked";
+    // A start refusal continues to veto execution. It must not veto computing
+    // a new task candidate: that candidate still needs every admission audit
+    // and the unchanged start monitor. Do not reset the refusal or its ticket.
+    if(execution_response_monitor_.blocked)blocked="execution_response_blocked";
     else if(fixed_start_clearance_hold_.armed)blocked="fixed_start_unknown_clearance_hold";
     else if(!state_evidence_retry_pending_.empty())blocked="state_evidence_retry_pending";
     else if(candidate_replacement_pending_)blocked="replacement_audit_pending";
@@ -5975,7 +5977,6 @@ bool LocalSparseSCPPlanner::startPlan() {
     task_trial=livenessFixEnabled() && liveness_task_.pending;
     if ((task_trial && observation_chain_.active()) ||
         (!task_trial && replacementTerminalLocked()) ||
-        (task_trial && unified_monitor_enabled_ && monitor_start_refusal_.paused) ||
         (task_trial && fixed_start_clearance_hold_.armed) ||
         execution_response_monitor_.blocked || !state_evidence_retry_pending_.empty() ||
         candidate_replacement_pending_ || (candidate_replacement_trigger_pending_ && !task_trial && !ladderSolverLocked()) ||

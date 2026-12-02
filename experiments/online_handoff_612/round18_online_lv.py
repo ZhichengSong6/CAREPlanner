@@ -18,7 +18,7 @@ def run(root,tag):
   if current and int(tick['start_ros_ns'])>int(current[-1]['end_ros_ns'])+1000:groups.append(current);current=[]
   current.append(tick)
  if current:groups.append(current)
- episodes=[];totals=Counter();unknown=0.;max_runs=Counter()
+ episodes=[];totals=Counter();unknown=0.;missing_boundary=0.;max_runs=Counter();h_reasons=Counter()
  for ticks in groups:
   duration=(int(ticks[-1]['end_ros_ns'])-int(ticks[0]['start_ros_ns']))/1e9
   if duration<2:continue
@@ -31,7 +31,9 @@ def run(root,tag):
    else:
     if last is not None:max_runs[last]=max(max_runs[last],run_s)
     last=code;run_s=dt
-   if code=='h':unknown+=dt
+   if code=='h':
+    unknown+=dt;h_reasons[why]+=dt
+    if 'unavailable' in why or why.startswith('recorded '):missing_boundary+=dt
    book[code]+=dt
    if not trace or trace[-1]['code']!=code or trace[-1]['why']!=why or trace[-1]['plan']!=(c.get('plan') if c else None):
     trace.append(dict(at_ns=t,code=code,why=why,plan=c.get('plan') if c else None,
@@ -41,6 +43,8 @@ def run(root,tag):
   totals.update(book);episodes.append(dict(start_ns=int(ticks[0]['start_ros_ns']),end_ns=int(ticks[-1]['end_ros_ns']),seconds=duration,seconds_by_cause=dict(book),timeline=trace))
  result=dict(tag=tag,stagnation_s=sum(totals.values()),seconds_by_cause={k:totals[k] for k in 'abcdefgh'},max_continuous_by_cause_s=dict(max_runs),
   h_seconds_needing_specific_code_explanation=unknown,unidentified_fraction_upper=unknown/max(1e-12,sum(totals.values())),episodes=episodes,
+  explicitly_recorded_h_reasons_s=dict(h_reasons),missing_exact_boundary_s=missing_boundary,
+  missing_exact_boundary_fraction=missing_boundary/max(1e-12,sum(totals.values())),
   gate_1=max(max_runs['a'],max_runs['b'])<=1.5,
   gate_2=all(not (e['seconds']>5 and any(e['seconds_by_cause'].get(k,0)>0 for k in 'abh')) for e in episodes),
   task_reference_attempt_definition='Actual normal-task plan start or TA_REFERENCE generation marker; a queued watchdog request alone never erases a/b stagnation. h is explicitly retained until its code-level cause is available.')

@@ -103,6 +103,26 @@ def compare_frozen(frozen, actual):
             for k,v in actual.items() if frozen.get(k)!=v]
 
 
+@lru_cache(maxsize=1)
+def wire_inventory():
+    """Declare deterministic genpy bytes from installed ROS schemas before arm.
+
+    Dynamic rostopic consumers can load a schema only after its first message.
+    Its code must be in the version inventory even when the smoke imported a
+    smaller subset. Generate expected bytes from the installed full schema,
+    never copy an observed late import into a frozen manifest.
+    """
+    import genpy.dynamic,roslib.message,rosgraph
+    result={}
+    for typename in sorted({t for _,t in rosgraph.Master('/round18_wire_inventory').getTopicTypes()}):
+        cls=roslib.message.get_message_class(typename)
+        if cls is None:raise ValueError('Cannot attest installed ROS schema '+typename)
+        generated=genpy.dynamic.generate_dynamic(typename,cls._full_text)[typename]
+        path=Path(sys.modules[generated.__module__].__file__)
+        result['generated_genpy/'+typename+'.py']=file_hash(path)
+    return result
+
+
 def collect(root, tag, runtime, modules, *, freeze=False):
     out=stage(root);dest=out/'fingerprints'/tag;dest.mkdir(parents=True,exist_ok=True)
     python,pypids=python_maps(modules,runtime)
@@ -126,8 +146,11 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     cohort=os.environ.get('CARE_ROUND17_CODE_COHORT','legacy')
     if cohort not in ('legacy','g1'):raise ValueError('Undeclared code cohort')
     native_cohort=os.environ.get('CARE_ROUND18_CODE_COHORT','F18E')
-    if native_cohort not in ('F18E','F18F'):raise ValueError('Unregistered Round18 code correction cohort')
+    if native_cohort not in ('F18E','F18F','F18H'):raise ValueError('Unregistered Round18 code correction cohort')
     baseline=out/'build'/('loaded_code_freeze_F18F.json' if native_cohort=='F18F' else 'loaded_code_freeze_g1.json' if cohort=='g1' else 'loaded_code_freeze_v2.json')
+    if os.environ.get('CARE_ROUND18_ATTESTATION_REVISION')=='wire_v2':
+        inventory.update(wire_inventory())
+        baseline=out/'build'/('loaded_code_freeze_'+native_cohort+'_wire_v2.json')
     if freeze and not baseline.exists():
         candidates=[]
         for receipt in out.glob('*/smoke/*.json'):

@@ -63,4 +63,4 @@ def run(root,target,cohort="F18"):
     print(target,meta['sha256'],flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('workspace',type=Path);p.add_argument('--cohort',choices=['F18','F18B','F18C','F18D','F18E','F18F'],default='F18');p.add_argument('--target',choices=[build.PLANNER,build.MAP,build.VBC,build.TRACK,"cpp_forbidden_voxel_gpu_shadow_node"],required=True);a=p.parse_args();run(a.workspace,a.target,a.cohort)
+    p=argparse.ArgumentParser();p.add_argument('workspace',type=Path);p.add_argument('--cohort',choices=['F18','F18B','F18C','F18D','F18E','F18F','F18H'],default='F18');p.add_argument('--target',choices=[build.PLANNER,build.MAP,build.VBC,build.TRACK,"cpp_forbidden_voxel_gpu_shadow_node"],required=True);a=p.parse_args();run(a.workspace,a.target,a.cohort)

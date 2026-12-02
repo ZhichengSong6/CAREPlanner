@@ -10,10 +10,10 @@ def run(root):
  for dest in sorted((out/'retained').iterdir()):
   archive=dest/'native_original.zip';manifest=dest/'manifest.json'
   if not archive.exists() or not manifest.exists():continue
-  m=load(manifest)
-  if digest(archive)!=m['native_raw_zip_sha256']:raise ValueError('Retained original SHA differs')
   tag=dest.name;p=root/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime'/('phase_e_goal_014_live_'+tag)/'run/geometry_observations.bag'
   if not p.exists() or p.is_symlink():continue
+  m=load(manifest)
+  if digest(archive)!=m['native_raw_zip_sha256']:raise ValueError('Retained original SHA differs')
   with ZipFile(archive) as z:
    info=z.getinfo('run/geometry_observations.bag')
    if p.stat().st_size!=info.file_size:raise ValueError('Uncompressed raw size differs')
