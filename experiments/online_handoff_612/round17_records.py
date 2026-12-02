@@ -72,11 +72,12 @@ def run(root,tag):
         with ZipFile(minimal) as check:
             if check.testzip() is not None:raise ValueError('Minimal raw compression integrity failure')
     manifest=dict(tag=tag,source_archive_sha256=sha(archive),minimal_raw_zip_sha256=sha(minimal),minimal_raw_zip_bytes=minimal.stat().st_size,
-        minimal_raw={k:True for k in REQUIRED},minimal_raw_verified=True,report_delivered=False,
+        minimal_raw={k:k!='signed_snapshot_hashes_and_deltas' for k in REQUIRED},minimal_raw_verified=True,report_delivered=False,
         required_derivations=['TA','hold_semantics','ledger','physical_main_strict','liveness','delays','signed_audit_map_transaction_join'],
         derived={k:False for k in ('TA','hold_semantics','ledger','physical_main_strict','liveness','delays','signed_audit_map_transaction_join')},
         raw_deleted=False,retention='Keep originals and this compressed input through inline report; no relocation or cold archive',
-        snapshot_transaction_join_complete=False)
+        snapshot_transaction_join_complete=False,retained_published_tracking_map_hashes_and_deltas=True,
+        incomplete_required_inputs=['Full exact signing-audit snapshot is not available for every signature; full query receipts and conservative tracking histories are retained.'])
     save(dest/'manifest.json',manifest);print(tag,minimal.stat().st_size,'bytes',len(events),'events',len(signatures),'owners')
     return manifest
 

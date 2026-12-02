@@ -8,18 +8,23 @@ from project_storage_budget import record
 
 
 def prepare(root,minimal=False):
-    out=enroll(root);folder=out/('windows_minimal' if minimal else 'windows_capture')
+    out=enroll(root)
+    if minimal:
+        from round17_g1_configuration import prepare as configure_g1
+        configure_g1(root)
+    folder=out/('windows_minimal_g1' if minimal else 'windows_capture')
     template=load(out/'windows/preregistration.json')['rows'][0];rows=[]
     for repeat in (0,1,2,3,4,5):
         flags=dict(template['matched_baseline_flags'],CARE_QP_CONFLICT_RECORD='true')
-        row=dict(template,series=folder.name,group=('WMS' if repeat==0 else 'WMin') if minimal else ('WCS' if repeat==0 else 'WFC'),repeat=max(1,repeat),
+        if minimal:flags.update(CARE_TOF_NEAR_GUARD='true',CARE_TOF_RENDER_NEAR='0.02')
+        row=dict(template,series=folder.name,group=('WGS' if repeat==0 else 'WGM') if minimal else ('WCS' if repeat==0 else 'WFC'),repeat=max(1,repeat),
                  window_sim_s=20. if repeat==0 else 60.,matched_baseline_flags=flags)
         row.pop('smoke_sim_s',None)
         if repeat==0:row['smoke_sim_s']=20.
         if minimal:
             description=load(out/'p2/M/description.json')
             if not description['finite_roadmap_inclusion_minimal'] or description['prior_cells']!=347:raise ValueError('Unverified M')
-            row.update(near_guard=True,diagnostic_prior=True,matched_prior_file=str(out/'p2/M/prior.json'))
+            row.update(pipeline='F17G',native_record='native_g1.json',near_guard=True,diagnostic_prior=True,matched_prior_file=str(out/'p2/M/prior.json'))
         rows.append(row)
     immutable(folder/'preregistration.json',dict(rows=rows,
         reason=('Conditional347-cell prior+G1 diagnostic: finite-roadmap h/r0 positive witness. Mainline prior unchanged.' if minimal else 'Correct an unsupported passive capture switch; native existing CARE_QP_CONFLICT_RECORD preserves each hard failure. Production code bytes, controller, map, margin and cohort fingerprint unchanged.'),
@@ -28,7 +33,7 @@ def prepare(root,minimal=False):
 
 
 def execute(root,repeat,smoke=False,minimal=False):
-    out=stage(root);folder=prepare(root,minimal);group=('WMS' if smoke else 'WMin') if minimal else ('WCS' if smoke else 'WFC')
+    out=stage(root);folder=prepare(root,minimal);group=('WGS' if smoke else 'WGM') if minimal else ('WCS' if smoke else 'WFC')
     row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat)
     history=folder/'attempts'/(tag_for(row,1)+'.json');attempt=len(load(history))+1 if history.exists() else 1
     tag=tag_for(row,attempt)
@@ -58,7 +63,7 @@ def execute(root,repeat,smoke=False,minimal=False):
                 except (KeyError,FileNotFoundError,ProcessLookupError):pass
         thread=threading.Thread(target=observe,daemon=True);thread.start()
         os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
-        try:result=run(root,('windows_capture',group,'014','baseline',repeat),study_number=17)
+        try:result=run(root,(folder.name,group,'014','baseline',repeat),study_number=17)
         finally:stop.set();thread.join(timeout=1)
         save(folder/'last_result.json',result)
         if not result.get('armed') or not result.get('archive_sha256'):raise RuntimeError('Incomplete capture exposure; retain before retry')

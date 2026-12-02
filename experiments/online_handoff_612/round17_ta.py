@@ -39,11 +39,12 @@ def run(root,tag):
         summaries=list(messages(z,'local_planner_summary'))
         trackers=sorted(((int(v.get('sample_ros_ns',at)),v) for at,v in messages(z,'tracker_summary')),key=lambda x:x[0])
         targets=list(rows(z,'ee_target_pose'))
-    statuses={};query_to_plan=defaultdict(set);mult=defaultdict(Counter);unmatched_dual_records=0
+    statuses={};failure_events={};query_to_plan=defaultdict(set);mult=defaultdict(Counter);unmatched_dual_records=0
     for at,summary in summaries:
         n=int(summary.get('plan_seq',0))
         if lo<=at<=hi:
             statuses[n]=summary
+            if summary.get('event')=='scp_failed':failure_events[n]=(at,summary)
             query=int(summary.get('query_stamp_ns',0))
             if query:query_to_plan[query].add(n)
     # These are all simultaneously active families, not an IIS or an invented unique cause.
@@ -59,22 +60,31 @@ def run(root,tag):
             for row in f.get('rows','').split(','):
                 bits=row.split(':')
                 if len(bits)>=4:mult[last_plan][bits[2]]+=1
+    qp_by_plan=defaultdict(list)
+    qp_summary=out/'ta_qp'/tag/'summary.json'
+    if qp_summary.exists():
+        for stamp,value in load(qp_summary)['per_query'].items():
+            matches=query_to_plan[int(stamp)]
+            if len(matches)==1:qp_by_plan[next(iter(matches))].append(dict(query_stamp_ns=int(stamp),**value))
     rejected=Counter();seconds=Counter();unresolved_seconds=Counter();generated=selected=signed=0
     actual_signed={int(r['plan']) for r in timeline['trajectories'] if int(r.get('plan',0))>0}
     for n,c in sorted(cycle.items()):
         p=plans.get(n,{});status=statuses.get(n,{});reference=c.get('reference');route=c.get('route',{})
-        c.update(timeline=p,latest_summary=status,active_families=dict(mult[n]),generated_reference=bool(reference),
+        c.update(timeline=p,latest_summary=status,hard_qp_certificates=qp_by_plan[n],active_families=dict(mult[n]),generated_reference=bool(reference),
                  signed=n in actual_signed,selected_initialization=route.get('initialization','unrecorded'))
         if not reference:continue
         generated+=1;selected+=route.get('initialization')=='task_reference';signed+=n in actual_signed
         if n in actual_signed:reason='signed_cycle'
         elif p.get('gate') not in (None,'none','') and p.get('outcome')!='safe':reason='audit/'+str(p.get('gate'))+'/'+str(p.get('outcome'))
-        elif status.get('event')=='scp_failed':reason='scp/'+str(status.get('status','unrecorded'))
+        elif any(x['infeasible'] for x in qp_by_plan[n]):reason='scp/hard_infeasible/'+','.join(sorted({f for x in qp_by_plan[n] for f in x['families']}))
+        elif n in failure_events:reason='scp/'+str(failure_events[n][1].get('status','unrecorded'))
         elif not route:reason='before_reference_horizon_or_route_ready'
         elif p.get('outcome'):reason=str(p['outcome'])
         else:reason='not_signed/unresolved_native_boundary'
         c['disposition']=reason
-        end=p.get('verdict_ros_s',p.get('finish_ros_s'));duration=None if end is None else max(0.,end-c['start_ns']/1e9)
+        end=p.get('verdict_ros_s',p.get('finish_ros_s'))
+        if end is None and n in failure_events:end=failure_events[n][0]/1e9
+        duration=None if end is None else max(0.,end-c['start_ns']/1e9)
         c['recorded_cycle_duration_s']=duration
         if reason!='signed_cycle':
             rejected[reason]+=1

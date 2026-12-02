@@ -13,6 +13,7 @@ def run(root):
         rt=root/'.runtime_tmp'/tag
         wanted=[(p,'native_map_query_receipts/'+p.name) for p in sorted((rt/'receipts').glob('map*.jsonl'))]
         wanted += [(p,'native_qp/'+p.name) for p in sorted((rt/'baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime').glob('*/qp_*.json'))]
+        wanted += [(p,p.name) for p in (dest/'audit_revision_joins.json',dest/'audit_revision_deltas.npz') if p.exists()]
         with ZipFile(archive) as z:
             names=set(z.namelist());wanted=[(p,n) for p,n in wanted if n not in names]
         if not wanted:continue
