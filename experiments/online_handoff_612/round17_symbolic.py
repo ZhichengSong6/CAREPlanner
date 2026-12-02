@@ -31,7 +31,7 @@ class SymbolicClosure(CachedClosure):
         self.symbolic=self.out/('symbolic_'+identity[:20]);self.symbolic.mkdir(exist_ok=True)
         self.symbolic_memory={}
 
-    def observe(self,q,known):
+    def static_data(self,q):
         key=hashlib.sha256(np.asarray(q,dtype=np.float64).tobytes()).hexdigest()
         with self.lock:data=self.symbolic_memory.get(key)
         if data is None:
@@ -59,6 +59,10 @@ class SymbolicClosure(CachedClosure):
             with self.lock:
                 self.symbolic_memory[key]=data
                 if len(self.symbolic_memory)>16384:self.symbolic_memory.pop(next(iter(self.symbolic_memory)))
+        return data
+
+    def observe(self,q,known):
+        data=self.static_data(q)
         near,free,occupied,guards,counts=data;accept=np.asarray(known)[near]==1
         enabled=np.r_[True,accept]
         bits=np.bitwise_or.reduce(free[enabled],axis=0)

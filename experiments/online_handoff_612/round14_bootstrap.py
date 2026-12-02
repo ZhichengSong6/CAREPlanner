@@ -142,7 +142,7 @@ def pool(model,count=50000):
     return np.load(path)
 
 
-def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None):
+def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None,certificate_sink=None):
     dest=model.out/(variant+'_'+mode);dest.mkdir(exist_ok=True)
     if (dest/'result.json').exists():return load(dest/'result.json')
     q=pool['q'];bits=pool['hard' if mode=='h' else 'reserve'];valid=(pool['valid']&(1 if mode=='h' else 2))!=0
@@ -154,6 +154,7 @@ def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None):
         f,o,c=model.observe(model.q0,known.astype(np.uint8));new=(known|f)&~o
         if not model.retain_evidenced_mount:new&=~model.mask
         start_counts+=c;occupied|=o;new[occupied]=False
+        if certificate_sink is not None:certificate_sink.observed([model.q0])
         if np.array_equal(new,known):break
         known=new
     projected=set();edge_cache={} if shared_edge_cache is None else shared_edge_cache;history=[];sequence=[];arrived=False;parent={0:None};blocked=set()
@@ -202,7 +203,9 @@ def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None):
                 if edge(a,b,kbits):
                     reached[b]=True;parent[int(b)]=int(a);heapq.heappush(queue,(float(np.linalg.norm(q[b]-model.goal_q)),int(b)))
                     new_count+=int(b) not in projected
+        if certificate_sink is not None:certificate_sink.reachable(bits,reached,parent,edge_cache)
         if np.any(reached&goals):
+            if certificate_sink is not None:certificate_sink.finish(prior,known)
             arrived=True;target=int(np.flatnonzero(reached&goals)[0]);chain=[]
             while target is not None:chain.append(target);target=parent[target]
             chain=chain[::-1];sequence.append(dict(iteration=iteration,target_chain=chain));break
@@ -215,6 +218,7 @@ def run(model,pool,variant,prior,mode,max_iterations=30,shared_edge_cache=None):
             for index,(free,occ,c) in executor.map(one,fresh):
                 delta=np.flatnonzero(free&~known&~occupied);known|=free;occupied|=occ;counts+=c
                 if len(delta):added_records.append(dict(index=index,new_cells=delta.tolist()))
+        if certificate_sink is not None:certificate_sink.observed(q[fresh])
         projected.update(fresh);known&=~occupied
         if not model.retain_evidenced_mount:known&=~model.mask
         history.append(dict(iteration=iteration,sampled_nodes=len(q),geometrically_allowed=int(allowed.sum()),

@@ -11,7 +11,7 @@ from run_round8_regression import STUDY,load,save
 from project_storage_budget import record
 
 
-def dense(root):
+def dense(root,complete=False):
     enabled('CARE_ROUND17_P2');record(root,reserve=3_000_000_000,label='round17_P291_dense')
     model,variants,old=source_inputs(root);dest=stage(root)/'p2/dense';dest.mkdir(exist_ok=True)
     final=dest/'samples_complete.json';count=200000;nold=len(old['q']);total=nold+count
@@ -43,9 +43,9 @@ def dense(root):
             save(dest/'progress.json',progress);print('new local samples',first+n,flush=True)
         save(final,dict(progress,total_samples=total))
     data['witness_size']=old['witness_size'];model.out=dest
-    results=[run(model,data,'P291_dense',variants['P291'],mode) for mode in ('h','r0')]
-    save(dest/'summary.json',dict(results=results,conclusion='path_found' if all(r['arrived'] for r in results) else 'still_uncertain',
+    results=[run(model,data,'P291_dense_complete' if complete else 'P291_dense',variants['P291'],mode,max_iterations=160 if complete else 30) for mode in ('h','r0')]
+    save(dest/('summary_complete.json' if complete else 'summary.json'),dict(results=results,conclusion='path_found' if all(r['arrived'] for r in results) else 'still_uncertain',
         structural_certificate=False,new_samples=count,old_samples=nold))
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);dense(p.parse_args().workspace)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--complete',action='store_true');a=p.parse_args();dense(a.workspace,a.complete)
