@@ -16,8 +16,18 @@ from unified_margin import JOINTS
 from project_storage_budget import record
 
 
+def location(root, setting):
+    out=stage(root)/'calibration'/setting
+    pointer=out/'fit_revision.json'
+    if pointer.exists():
+        revision=load(pointer)['directory']
+        if revision!='v2_screened_acceleration':raise ValueError('Unregistered fit revision')
+        out=out/revision
+    return out
+
+
 def design(root, setting, cohort):
-    out = stage(root) / 'calibration' / setting
+    out = location(root, setting)
     path = out / cohort / 'design.json'
     if path.exists():
         return out, load(path)
@@ -26,7 +36,8 @@ def design(root, setting, cohort):
     try:
         trials.ACCEL = 3. if setting == 'R' else .47
         d = trials.design(root, W, path, 200 if cohort == 'main' else 70,
-                          6271701 + (100 if setting == 'R' else 0) + (10 if cohort != 'main' else 0), cohort)
+                          6271701 + (100 if setting == 'R' else 0) + (10 if cohort != 'main' else 0)
+                          + (1000 if out.name=='v2_screened_acceleration' else 0), cohort)
     finally:
         trials.ACCEL = previous
     rng = np.random.default_rng(d['seed'] + 1)
@@ -47,11 +58,23 @@ def design(root, setting, cohort):
             row['peak_rad_s'] = min(row['peak_rad_s'], float(np.min(.75 * caps / np.maximum(gain, 1e-15))))
             if row['kind'] != 'early_stop':
                 row['planned_trigger_phase_s'] = row['peak_rad_s'] / row['acceleration'] + .105
-    trials.screen_design(d, g)
+    previous=trials.ACCEL
+    try:
+        trials.ACCEL=3. if setting=='R' else .47
+        trials.screen_design(d, g)
+    finally:
+        trials.ACCEL=previous
     for row in d['rows']:
+        if cohort!='main':
+            gain=lever@abs(np.array(row['direction']))
+            row['peak_rad_s']=min(row['peak_rad_s'],float(np.min(.75*caps/np.maximum(gain,1e-15))))
         if row['kind'] == 'early_stop':
             row['planned_trigger_phase_s'] = min(row['planned_trigger_phase_s'],
                                                   row['peak_rad_s'] / row['acceleration'] + row['plateau_s'] / 2)
+        else:
+            row['planned_trigger_phase_s']=row['peak_rad_s']/row['acceleration']+.105
+        if row['planned_trigger_phase_s']>=2*row['peak_rad_s']/row['acceleration']+row['plateau_s']:
+            raise ValueError('Stop injection outside active reference')
     d.update(diagnostic_only=True, control_acceleration_limits_rad_s2=acceleration,
              reference_acceleration_rad_s2=3. if setting == 'R' else .47,
              diagnostic_normalize_native_preemption=setting == 'R')
@@ -103,8 +126,16 @@ def assess(root, setting, cohort):
     files = sorted((out / cohort / 'trials').glob('*.json'))
     if len(files) != len(d['rows']):
         raise ValueError('Incomplete cohort')
+    # Preserve the enrolled raw design byte for byte. A separate derived view
+    # makes earlier native stops explicit instead of relabelling sent triggers.
+    view=out/(cohort+'_measurement');view.mkdir(parents=True,exist_ok=True)
+    normalized=dict(d,diagnostic_normalize_native_preemption=True,
+                    round17_full_source_measurement=True,source_design_sha256=sha(out/cohort/'design.json'))
+    save(view/'design.json',normalized)
+    for name in ('trials','sessions'):
+        if not (view/name).exists():(view/name).symlink_to(out/cohort/name,target_is_directory=True)
     with ProcessPoolExecutor(3) as pool:
-        records = list(pool.map(measure, [(root, W, out, cohort, p) for p in files]))
+        records = list(pool.map(measure, [(root, W, out, view.name, view/'trials'/p.name) for p in files]))
     if cohort == 'main':
         # All600 are the fitting pool, including the old internal70/30 split.
         # Neither the independent cohort nor last round's failed holdout enters.
@@ -139,21 +170,51 @@ def assess(root, setting, cohort):
         model = load(out / 'brake_start_envelope.json')
         with ProcessPoolExecutor(3) as pool:
             rows = list(pool.map(independent_audit, [(out / cohort, p, model) for p in files]))
+        for row,measurement in zip(rows,records):
+            tracking=[]
+            for link,detail in measurement['links'].items():
+                tab=model['links'][link]
+                for b,cell in enumerate(detail['e']):
+                    if cell['value'] is None:continue
+                    limit=tab['e_m'][b]
+                    if limit is None or cell['value']>limit+1e-10:
+                        tracking.append(dict(link=link,bin=b,actual_e_m=cell['value'],allowed_e_m=limit))
+            row['separate_tracking_overruns']=tracking
+            row['passed']=row['passed'] and not tracking
         failed = [r for r in rows if not r['passed']]
         save(out / cohort / 'assessment.json', dict(trials=len(rows), passed=not failed,
              failed_trials=len(failed), outside_domain_trials=sum(bool(r['domain']) for r in rows),
              frozen_sha256=sha(out / 'brake_start_envelope.json'), validation_used_for_fit=False, rows=rows))
 
 
+def corrected_fit_revision(root,setting):
+    enabled('CARE_ROUND17_CALIBRATION')
+    out=stage(root)/'calibration'/setting
+    if (out/'freeze.json').exists() or (out/'independent/design.json').exists():
+        raise ValueError('A fit-design correction must precede freezing and independent exposure')
+    old=load(out/'main/design.json')
+    bad=[r['index'] for r in old['rows'] if r['kind']!='early_stop' and
+         r['planned_trigger_phase_s']>=2*r['peak_rad_s']/r['acceleration']+r['plateau_s']]
+    if not bad:raise ValueError('No demonstrated design-timing error')
+    immutable(out/'fit_revision.json',dict(directory='v2_screened_acceleration',
+        reason='Ground-screen reselection accidentally used global0.47 for a3rad/s² reference; '
+               'planned stop could follow reference completion. Original partial fit retained and excluded.',
+        affected_trial_indexes=bad,old_design_sha256=sha(out/'main/design.json'),
+        old_completed_trials=len(list((out/'main/trials').glob('*.json'))),
+        independent_exposure_count=0,old_raw_deleted=False))
+    return design(root,setting,'main')
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=['enroll', 'collect', 'assess'])
+    p.add_argument('action', choices=['enroll', 'collect', 'assess', 'correct-fit-design'])
     p.add_argument('workspace', type=Path)
     p.add_argument('--setting', choices=['R0', 'R'], required=True)
     p.add_argument('--cohort', choices=['main', 'independent'], default='main')
     p.add_argument('--limit', type=int)
     a = p.parse_args()
-    if a.action == 'enroll':
+    if a.action == 'correct-fit-design':corrected_fit_revision(a.workspace,a.setting)
+    elif a.action == 'enroll':
         enroll(a.workspace); design(a.workspace, a.setting, a.cohort)
     elif a.action == 'collect':
         collect(a.workspace, a.setting, a.cohort, a.limit)

@@ -106,7 +106,8 @@ def frozen_preflight(root):
             actual_arrival_s=m['M0_first_qualified_sim_s'],
             measured_joint_path_length_rad=float(np.linalg.norm(np.diff(z['q'][ids], axis=0), axis=1).sum()),
             T0_fixed_vbc_margin_m=.020, minimum_unknown_center_distance_m=float(d[k, l]),
-            first_static_refusal=None, T0_selfcheck_passed=bool(d.min() >= .020))
+            first_static_refusal=None, T0_geometric_precheck_passed=bool(d.min() >= .020),
+            T0_timing_selfcheck_passed=None)
         bad = np.argwhere(d < .020)
         if len(bad):
             a, b = map(int, bad[0]); j = int(ids[a])
@@ -118,7 +119,7 @@ def frozen_preflight(root):
                 reason='Fixed geometric20mm margin cannot be repaired by time scaling')
         rows.append(row)
         save(out / (tag + '_T0_preflight.json'), row)
-    failed = [r for r in rows if not r['T0_selfcheck_passed']]
+    failed = [r for r in rows if not r['T0_geometric_precheck_passed']]
     result = dict(rows=rows, T_stopped=bool(failed), online_global_stop=False,
         scope='Literal requested T0 fixed20mm VBC against measured path and native temporal UNKNOWN map. '
               'Frozen execution actually uses10mm and recovery rules; this must not be silently substituted for requested20mm.',

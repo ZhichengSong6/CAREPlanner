@@ -202,7 +202,10 @@ def measure(args):
         arrays = {k: ar[k] for k in ar}
     normalization = None
     if d.get('diagnostic_normalize_native_preemption', False):
-        if not d.get('diagnostic_only') or d.get('control_acceleration_limits_rad_s2') != [3.,3.,4.,4.,6.,6.,6.]:
+        approved = d.get('control_acceleration_limits_rad_s2') == [3.,3.,4.,4.,6.,6.,6.]
+        approved = approved or (d.get('round17_full_source_measurement') is True and
+                                d.get('control_acceleration_limits_rad_s2') == [.5]*7)
+        if not d.get('diagnostic_only') or not approved:
             raise ValueError('Native preemption normalization is restricted to declared Round16 calibration')
         from h2_phase_measurement import native_stop
         actual=native_stop(rec)
