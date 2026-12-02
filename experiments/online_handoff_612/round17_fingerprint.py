@@ -122,13 +122,16 @@ def collect(root, tag, runtime, modules, *, freeze=False):
     for base in ('scripts','src','outputs/cdf_model_ab'):
         for file in (Path(runtime)/base).rglob('*.py'):
             if file.is_file():inventory[logical(file,runtime)]=file_hash(file)
-    baseline=out/'build/loaded_code_freeze_v2.json'
+    cohort=os.environ.get('CARE_ROUND17_CODE_COHORT','legacy')
+    if cohort not in ('legacy','g1'):raise ValueError('Undeclared code cohort')
+    baseline=out/'build'/('loaded_code_freeze_g1.json' if cohort=='g1' else 'loaded_code_freeze_v2.json')
     if freeze and not baseline.exists():
         candidates=[]
-        for receipt in (out/'windows/smoke').glob('*.json'):
+        for receipt in out.glob('*/smoke/*.json'):
             record=load(receipt);file=out/'fingerprints'/record['tag']/'snapshot.json'
             if not record.get('passed') or not file.exists():continue
             observed=load(file)
+            if observed.get('code_cohort','legacy')!=cohort:continue
             own=str(Path(__file__).resolve())
             if observed['actual_files'].get(own)!=file_hash(Path(__file__)):continue
             if any(k in inventory and inventory[k]!=v for k,v in observed['actual_files'].items()):continue
@@ -144,7 +147,7 @@ def collect(root, tag, runtime, modules, *, freeze=False):
              first_window=tag,scope='Loaded native bytes plus complete deployed Python inventory; actual subsets checked separately'))
     frozen=load(baseline) if baseline.exists() else None
     missing=[] if frozen is None else compare_frozen(frozen['files'],actual)
-    value=dict(tag=tag,nodes=nodes,native_files=len(native_keys),native_file_keys=sorted(native_keys),python_files=len(python),
+    value=dict(tag=tag,code_cohort=cohort,nodes=nodes,native_files=len(native_keys),native_file_keys=sorted(native_keys),python_files=len(python),
          python_processes=pypids,actual_files=actual,errors=errors,differences=missing,generated_executable_regions=generated,
          fingerprint=None if frozen is None else frozen['fingerprint'],
          qualified=bool(frozen and python and native_keys and not errors and not missing),

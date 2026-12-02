@@ -7,20 +7,22 @@ from run_round11_b import run,tag_for
 from project_storage_budget import record
 
 
-def prepare(root,minimal=False):
+def prepare(root,minimal=False,g1_build=False):
     out=enroll(root)
-    if minimal:
+    if minimal or g1_build:
         from round17_g1_configuration import prepare as configure_g1
         configure_g1(root)
-    folder=out/('windows_minimal_g1' if minimal else 'windows_capture')
+    folder=out/('windows_minimal_capable' if minimal else 'windows_g1_baseline' if g1_build else 'windows_capture')
     template=load(out/'windows/preregistration.json')['rows'][0];rows=[]
     for repeat in (0,1,2,3,4,5):
         flags=dict(template['matched_baseline_flags'],CARE_QP_CONFLICT_RECORD='true')
+        if minimal or g1_build:flags['CARE_ROUND17_CODE_COHORT']='g1'
         if minimal:flags.update(CARE_TOF_NEAR_GUARD='true',CARE_TOF_RENDER_NEAR='0.02')
-        row=dict(template,series=folder.name,group=('WGS' if repeat==0 else 'WGM') if minimal else ('WCS' if repeat==0 else 'WFC'),repeat=max(1,repeat),
+        row=dict(template,series=folder.name,group=('GMS' if repeat==0 else 'GM') if minimal else ('GFS' if repeat==0 else 'GF') if g1_build else ('WCS' if repeat==0 else 'WFC'),repeat=max(1,repeat),
                  window_sim_s=20. if repeat==0 else 60.,matched_baseline_flags=flags)
         row.pop('smoke_sim_s',None)
         if repeat==0:row['smoke_sim_s']=20.
+        if minimal or g1_build:row.update(pipeline='F17G',native_record='native_g1.json')
         if minimal:
             description=load(out/'p2/M/description.json')
             if not description['finite_roadmap_inclusion_minimal'] or description['prior_cells']!=347:raise ValueError('Unverified M')
@@ -32,8 +34,8 @@ def prepare(root,minimal=False):
     return folder
 
 
-def execute(root,repeat,smoke=False,minimal=False):
-    out=stage(root);folder=prepare(root,minimal);group=('WGS' if smoke else 'WGM') if minimal else ('WCS' if smoke else 'WFC')
+def execute(root,repeat,smoke=False,minimal=False,g1_build=False):
+    out=stage(root);folder=prepare(root,minimal,g1_build);group=('GMS' if smoke else 'GM') if minimal else ('GFS' if smoke else 'GF') if g1_build else ('WCS' if smoke else 'WFC')
     row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat)
     history=folder/'attempts'/(tag_for(row,1)+'.json');attempt=len(load(history))+1 if history.exists() else 1
     tag=tag_for(row,attempt)
@@ -94,4 +96,4 @@ def execute(root,repeat,smoke=False,minimal=False):
         print(tag,'rtf',result['rtf'],'success',result['strict_success'],'d_min',physical['d_min_m'],flush=True)
 
 if __name__=='__main__':
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--repeat',type=int,default=1);p.add_argument('--smoke',action='store_true');p.add_argument('--minimal',action='store_true');a=p.parse_args();execute(a.workspace,a.repeat,a.smoke,a.minimal)
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('workspace',type=Path);p.add_argument('--repeat',type=int,default=1);p.add_argument('--smoke',action='store_true');p.add_argument('--minimal',action='store_true');p.add_argument('--g1-build',action='store_true');a=p.parse_args();execute(a.workspace,a.repeat,a.smoke,a.minimal,a.g1_build)
