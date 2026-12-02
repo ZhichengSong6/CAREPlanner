@@ -808,6 +808,8 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
             q_vis_joint_mask_explicit='q_vis_joint_mask' in ob,
             per_sensor_selected_sensor_id=int(ob.get('per_sensor_selected_sensor_id', -1)),
             per_sensor_hybrid_used=bool(ob.get('per_sensor_hybrid_used', False)))
+        repair = getattr(self, '_lv2_repair', None)
+        if repair is not None:repair.publication(ob, self._trace_published_target)
         mask_label = "care_qmask_v1_" + "".join(
             "1" if float(v) > 0.5 else "0" for v in joint_mask)
         msg.layout.dim = [

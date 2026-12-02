@@ -500,6 +500,8 @@ class C44VerifiedRegimeManager:
             rospy.Subscriber('/care_planner/task_trajectory',JointTrajectory,self._occlusion_reference_cb,queue_size=8)
             rospy.Subscriber('/care_planner/ee_target_pose',PoseStamped,self._occlusion_goal_cb,queue_size=1)
             rospy.Subscriber('/care_planner/active_sensing/occlusion_reroute',String,self._occlusion_route_cb,queue_size=8)
+        if os.environ.get('CARE_LIVENESS_FIX_V2') == 'true':
+            rospy.Subscriber('/care_planner/lv2/repair_progress', String, self._lv2_progress_cb, queue_size=8)
         self.timer = rospy.Timer(rospy.Duration(1.0 / self.rate), self._timer_cb)
         self._publish_summary()
 
@@ -602,6 +604,8 @@ class C44VerifiedRegimeManager:
         if old == self.REPAIR and hasattr(self, '_observation_handoff'):
             self._observation_handoff.clear()
         self.state = new_state
+        if os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and new_state == self.REPAIR:
+            self._lv2_last_progress = now.to_sec()
         self.last_transition_reason = reason
         # Blocker rediscovery is a fail-closed substate used by NORMAL and
         # PROBE_NORMAL task-QP failures. Any real regime transition terminates
@@ -2383,9 +2387,17 @@ class C44VerifiedRegimeManager:
         age = (now - stamp).to_sec()
         return 0.0 <= age <= timeout
 
+    def _lv2_progress_cb(self, msg):
+        with self._lock:
+            self._lv2_last_progress = rospy.Time.now().to_sec()
+
     def _timer_cb(self, _event):
         now = rospy.Time.now()
         with self._lock:
+            if (os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and self.state == self.REPAIR
+                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= 10.):
+                rospy.logwarn('[LV2_REPAIR] no_progress_s=10 action=task_retry')
+                self._transition_locked(self.NORMAL, 'lv2_repair_no_progress_timeout', now)
             self._pump_qp_retry_locked()
             self._maybe_enter_observation_repair_locked(now, "timer")
             if (self.task_stall_deadline is not None and

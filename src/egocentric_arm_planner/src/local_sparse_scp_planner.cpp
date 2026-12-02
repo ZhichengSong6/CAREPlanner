@@ -6,6 +6,7 @@
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
 #include <care_confidence_map/envelope_speed_cap.hpp>
+#include <care_confidence_map/snapshot_receipt.hpp>
 #include "egocentric_arm_planner/normal_executable_curve.hpp"
 #include "egocentric_arm_planner/observation_local_decision.hpp"
 #include "egocentric_arm_planner/executable_task_objective.hpp"

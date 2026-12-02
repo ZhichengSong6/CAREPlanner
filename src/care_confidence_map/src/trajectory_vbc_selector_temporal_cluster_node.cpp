@@ -2344,7 +2344,7 @@ private:
     current_eval_stamp_ns_ = stampToNs(identity_stamp);
     unified_witness_=care_confidence_map::UnifiedWitness{};
     unified_witness_.result="state_evidence";
-    unified_grid_stamp_=0;
+    unified_grid_stamp_=0; unified_grid_version_=0;
     if (ladder_diagnostics_) {
       native_state_subcondition_="unified_audit_not_reached";
       native_state_check_ns_=native_joint_stamp_ns_=native_grid_stamp_ns_=0;

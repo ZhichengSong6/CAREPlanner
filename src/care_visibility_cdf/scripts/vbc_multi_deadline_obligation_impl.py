@@ -434,6 +434,13 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
                     current_oid, override_target_error_m,
                     self._diag_qvis_override_target_tol_m)
 
+        repair = getattr(self, '_lv2_repair', None)
+        if repair is not None:
+            prediction = repair.proposal(q_vis, region['points'])
+            self._trace_observation('lv2_final_view_prediction', **prediction)
+            if not prediction['accepted']:
+                raise RuntimeError('lv2_current_pool_unobservable:'+prediction['reason'])
+            result['lv2_prediction'] = prediction
         deadline_abs = float(result["deadline_absolute_ros_s"])
         now_s = rospy.Time.now().to_sec()
         min_hit = self._rest_min_hit_time(measured, q_vis)

@@ -704,6 +704,14 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
                     r1_value=float(score)))
         if not candidates:
             return None
+        repair = getattr(self, '_lv2_repair', None)
+        if repair is not None:
+            for candidate in candidates:
+                candidate['lv2_prediction'] = repair.proposal(candidate['q'], xyz)
+            candidates = [c for c in candidates if c['lv2_prediction']['accepted']]
+            if not candidates:
+                self._trace_observation('lv2_no_observable_view', reason='bounded_local_candidate_pool_exhausted')
+                return None
         best = max(candidates, key=lambda row: 2.*row['target_margin_m']-row['start_margin_m'])
         sid = best['sensor_id']
         frame = runtime.sensor_chains[sid][-1].child

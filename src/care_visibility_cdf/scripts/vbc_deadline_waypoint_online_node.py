@@ -56,6 +56,8 @@ def _env_float(name, default):
 
 class _OnlineRuntimeMixin:
     def _run_model_warmup(self):
+        from lv2_repair import enabled, RepairRuntime
+        if enabled():self._lv2_repair = RepairRuntime(self)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         tic = time.perf_counter()

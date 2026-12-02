@@ -59,7 +59,7 @@ def cell_chords(origin, direction, centers, start, end):
 
 def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
             measured_surfaces=None,deadline=float('inf'),grid_indices=None,
-            no_return_free=None, no_return_max_depth=None):
+            no_return_free=None, no_return_max_depth=None, near_free=None):
     if grid_indices is None:
         from path_seed_geometry import indices as grid_indices
     from time import monotonic
@@ -118,6 +118,17 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
         valid&=(ends-starts>=.05)
         # Both first known-body and measured-environment surfaces are finite
         # return hypotheses. Only actual measured segments update the map.
+        if near_free is not None:
+            near = origin + .02*directions
+            near_self = np.zeros(len(near),bool)
+            for primitive,transform in zip(node.primitives,transforms):
+                local = (near-transform[:3,3])@transform[:3,:3]
+                g=primitive['geometry']
+                if primitive['type']=='box':inside=np.all(abs(local)<=np.asarray(g.size)/2,axis=1)
+                elif primitive['type']=='sphere':inside=np.linalg.norm(local,axis=1)<=g.radius
+                else:inside=(np.linalg.norm(local[:,:2],axis=1)<=g.radius)&(abs(local[:,2])<=g.length/2)
+                near_self |= inside
+            valid &= near_self | near_free(near)
         rays=np.flatnonzero(valid)
         hits=set();finite_hits=set();no_return_hits=set();target_rays=[]
         for ray in rays:

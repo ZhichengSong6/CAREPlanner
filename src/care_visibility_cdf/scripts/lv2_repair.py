@@ -1,0 +1,135 @@
+"""Proposal-only REPAIR liveness. All trajectories retain the full safety audits."""
+import os
+import threading
+from types import SimpleNamespace
+import numpy as np
+
+
+def enabled():
+    return os.getenv('CARE_LIVENESS_FIX_V2') == 'true'
+
+
+class ViewMemory:
+    def __init__(self):
+        self.blocked = {}
+        self.key = None
+        self.arrival = None
+        self.seen = set()
+
+    @staticmethod
+    def identity(q, points):
+        return (tuple(np.rint(np.asarray(q)*1000).astype(int)),
+                tuple(sorted(map(tuple, np.rint(np.asarray(points)*10000).astype(int)))))
+
+    def allowed(self, key, now):
+        return now >= self.blocked.get(key, -1.)
+
+    def reached(self, key, now, known, at_target):
+        known = set(known)
+        if key != self.key:
+            self.key, self.arrival, self.seen = key, None, known
+        if known-self.seen:
+            self.arrival, self.seen = now, known
+            return 'progress'
+        if not at_target:
+            self.arrival = None
+            return None
+        if self.arrival is None:
+            self.arrival = now
+        if now-self.arrival >= 2.:
+            self.blocked[key] = now+10.
+            self.arrival = None
+            return 'stalled'
+        return None
+
+
+class RepairRuntime:
+    def __init__(self, node):
+        import rospy
+        from sensor_msgs.msg import PointCloud2
+        from std_msgs.msg import String
+        self.node, self.lock = node, threading.RLock()
+        self.map = None
+        self.memory = ViewMemory()
+        self.target = None
+        self.progress = rospy.Publisher('/care_planner/lv2/repair_progress', String, queue_size=8)
+        self.sub = rospy.Subscriber('/care_planner/confidence_map/tracking_evidence', PointCloud2,
+                                    self.grid, queue_size=1)
+        self.timer = rospy.Timer(rospy.Duration(.1), self.tick)
+
+    def grid(self, msg):
+        try:
+            field = next(f for f in msg.fields if f.name == 'state')
+            meta = np.ndarray((msg.height,msg.width,4), dtype='<f8', buffer=msg.data,
+                              strides=(msg.row_step,msg.point_step,8))
+            states = np.ndarray((msg.height,msg.width,field.count), dtype='u1', buffer=msg.data,
+                               offset=field.offset, strides=(msg.row_step,msg.point_step,1)).copy()
+            with self.lock:
+                self.map = (msg.header.stamp.to_sec(), meta[0,0,:3].copy(), float(meta[0,0,3]), states)
+        except (ValueError, StopIteration, TypeError):
+            with self.lock:self.map = None
+
+    def snapshot(self, now):
+        with self.lock:record = self.map
+        if record is None or not 0 <= now-record[0] <= .1:
+            return None
+        return record
+
+    @staticmethod
+    def free(record, xyz):
+        xyz = np.atleast_2d(xyz)
+        ids = np.floor((xyz-record[1])/record[2]+.5).astype(int)
+        valid = np.all((ids >= 0)&(ids < np.asarray(record[3].shape)), axis=1)
+        result = np.zeros(len(ids), bool)
+        ii = ids[valid]
+        result[valid] = record[3][ii[:,0],ii[:,1],ii[:,2]] == 1
+        return result
+
+    def proposal(self, q, points):
+        import rospy
+        from ray_prediction import predict
+        now = rospy.Time.now().to_sec()
+        points = np.asarray(points).reshape(-1,3)
+        key = self.memory.identity(q, points)
+        if not self.memory.allowed(key,now):
+            return dict(accepted=False,reason='view_blacklisted_10s',candidate_count=1)
+        runtime = getattr(self.node,'_per_sensor_runtime',None)
+        record = self.snapshot(now)
+        if runtime is None or record is None:
+            return dict(accepted=False,reason='prediction_snapshot_unavailable',candidate_count=1)
+        ids = np.argwhere(record[3] == 2)
+        occupied = record[1]+record[2]*ids
+        model = SimpleNamespace(primitives=runtime.primitives,chains=runtime.collision_chains,
+                                sensors=runtime.sensor_chains)
+        # The existing shared predictor enforces native 25 mm samples and the
+        # target-cell 25 mm chord. G1 additionally checks the raw-origin near point.
+        result = predict(model,np.asarray(q),points,occupied,no_return_free=True,
+                         near_free=(lambda xyz:self.free(record,xyz)) if os.getenv('CARE_TOF_NEAR_GUARD')=='true' else None)
+        hits = [] if result is None else result.get('observable_ids',result.get('finite_ids',[]))
+        return dict(accepted=bool(hits),reason='predicted_obligation_write' if hits else 'bounded_pool_no_observable_obligation',
+                    observable_ids=hits,candidate_count=1,prediction=result,map_stamp_s=record[0])
+
+    def publication(self, ob, target):
+        with self.lock:
+            self.target = dict(target,points=np.asarray(ob['points']).copy())
+
+    def tick(self, _event):
+        import rospy
+        from std_msgs.msg import String
+        with self.lock:target = self.target
+        state = getattr(self.node,'_latest_measured_q',None)
+        if target is None or state is None:return
+        now=rospy.Time.now().to_sec();record=self.snapshot(now)
+        if record is None:return
+        points=target['points'];key=self.memory.identity(target['q_vis'],points)
+        free=np.flatnonzero(self.free(record,points)).tolist()
+        mask=np.asarray(target['q_vis_joint_mask'])
+        at_target=np.max(abs((np.asarray(state)-target['q_vis'])*mask)) <= .01
+        result=self.memory.reached(key,now,free,at_target)
+        if result=='progress':
+            self.progress.publish(String(data='new_free='+str(len(free))))
+        elif result=='stalled':
+            self.node._trace_observation('lv2_view_no_new_free',observation_token=target['observation_token'],
+                                         blacklist_s=10.,at_target_s=2.,points=points.tolist())
+            callback=getattr(self.node,'_stalled_view_cb',None)
+            if callback is not None:callback(String(data=target['observation_token']))
