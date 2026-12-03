@@ -766,8 +766,14 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
         q0, initial_clamped = self._clamp(q0)
         global_observer=getattr(self,'_global_observer',None)
         if global_observer is not None:
-            measured=np.asarray(self._latest_measured_q,dtype=float)
-            local=global_observer.proposal(measured,points_np)
+            state=getattr(self,'_activation_measured_state',None)
+            now_ros=rospy.Time.now().to_sec()
+            if state is None or not 0.<=now_ros-state[2]<=.15:
+                raise ValueError('global observer requires fresh measured joint state')
+            measured=np.asarray(state[0],dtype=float)
+            if measured.shape!=(7,) or not np.isfinite(measured).all():
+                raise ValueError('global observer requires seven finite measured positions')
+            local=global_observer.proposal(measured,points_np,state_stamp=state[2])
             local['deadline_absolute_ros_s']=deadline_abs_s
             local['per_sensor_hybrid']['compute_ms']=1000.*(time.perf_counter()-generation_wall_start)
             return local
