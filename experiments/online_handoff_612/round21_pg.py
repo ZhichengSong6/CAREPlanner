@@ -39,6 +39,10 @@ def run(root,table_choice='old',only_h=False):
   save(out/'priors'/(name+'.json'),dict(cells=np.flatnonzero(prior).tolist(),radii_m=radii,count=int(prior.sum()),table=table_choice))
   model.out=stage(root)/'p2/uniform_batch';model.out.mkdir(parents=True,exist_ok=True)
   for mode in modes:
+   from round21_prior_certificate import reuse
+   destination=stage(root)/'p2/uniform_paths'/(name+'_'+mode)
+   sources=sorted([p for p in destination.parent.glob('PG_'+table_choice+'_*_'+mode) if p!=destination and (p/'result.json').exists()],key=lambda p:(p/'result.json').stat().st_mtime_ns,reverse=True)
+   if reuse(model,pool,prior,mode,destination,sources[:4],edges[mode]):continue
    batch(model,pool,name,prior,mode,shared_edge_cache=edges[mode])
    serial.run(root,{name:prior},modes=(mode,),source_override=(model,dict(variants),pool),edge_cache_override=edges)
   result=dict(name=name,radii_m=radii,cells=int(prior.sum()),modes={m:load(stage(root)/'p2/uniform_paths'/(name+'_'+m)/'result.json') for m in modes})
