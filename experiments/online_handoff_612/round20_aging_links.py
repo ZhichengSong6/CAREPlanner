@@ -10,6 +10,24 @@ from round20_xr_ledger import cell_id
 from slow_motion_attribution import messages
 from run_round8_regression import load,save
 
+def monitor_links(root,tags,number=20):
+ out=stage(root);source=out if number==20 else out.parent/('612_round'+str(number));rows=[]
+ for tag in tags:
+  m=load(next(source.glob('*/metrics/'+tag+'/metrics.json')));arm=m['clock']['arm_clock_ns'];x=load(source/'mf'/(tag+'.json'));dec=load(source/'decay'/(tag+'.json'));roll=defaultdict(list)
+  for e in dec['events']:roll[e['cell']].append(e['relative_s'])
+  witnesses=[];nonspatial=0
+  for e in x['events']:
+   n=e['original']['native'];t=(n['stamp_ns']-arm)/1e9
+   if t<69:continue
+   if n['reason']!='unknown':nonspatial+=1;continue
+   point=n.get('center_m');cell=None
+   if point is not None:
+    ijk=np.rint((np.array(point)-[-.95,-.95,0])/.05).astype(int);cell=int(np.ravel_multi_index(ijk,(38,38,23)))
+   witnesses.append(dict(relative_s=t,cell=cell,previous_expiry=bool(cell is not None and any(a<=t for a in roll[cell]))))
+  rows.append(dict(tag=tag,aged_unknown_geometric_triggers=sum(w['previous_expiry'] for w in witnesses),unknown_geometric_triggers_after69=len(witnesses),nonspatial_safety_triggers_after69=nonspatial,witnesses=witnesses))
+ save(out/'ag'/('monitor_links_round'+str(number)+'.json'),dict(rows=rows,scope='Actual unknown-cell monitor trigger center plus earlier native FREE-to-UNKNOWN expiry; nonspatial state/map-age guards have no geometric cell cause.'))
+ print('AG monitor links',number,[(x['tag'],x['aged_unknown_geometric_triggers']) for x in rows],flush=True)
+
 def run(root,tag,number=20):
  out=stage(root);source=out if number==20 else out.parent/('612_round'+str(number))
  m=load(next(source.glob('*/metrics/'+tag+'/metrics.json')));lo=m['clock']['arm_clock_ns'];hi=lo+round(m['clock']['target_sim_duration_s']*1e9)
