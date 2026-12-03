@@ -46,8 +46,10 @@ def main():
     from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
     from egocentric_arm_planner.msg import CandidateTransfer
     rospy.init_node('round20_fixed_reference',anonymous=False)
+    retime=os.environ.get('CARE_REPLAY_AUDIT_RETIME')=='true'
+    factors=(1.,.8,.6,.4,.3,.2,.1,.05) if retime else (1.,)
     ref=Reference(os.environ['CARE_FIXED_REFERENCE_FILE']);log=Path(os.environ['CARE_FIXED_REFERENCE_LOG']);log.parent.mkdir(parents=True,exist_ok=True)
-    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False,ready=False,ramp_epoch=None)
+    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False,ready=False,ramp_epoch=None,factor_index=0)
     def emit(kind,**data):
         with log.open('a') as f:f.write(json.dumps(dict(event=kind,ros_ns=rospy.Time.now().to_nsec(),**data),separators=(',',':'))+'\n')
     def arm(msg):
@@ -71,10 +73,19 @@ def main():
             p=state['pending']
             if p is None:return
             if str(p['stamp']) not in (f.get('raw_stamp_ns'),f.get('raw_candidate_stamp_ns')):return
-            emit('audit_result',reference_start=p['start'],reference_end=p['end'],fields=f)
+            emit('audit_result',reference_start=p['start'],reference_end=p['end'],coefficient=p.get('coefficient',1.),fields=f)
             if f.get('committed') in ('1','true'):
                 state['upper']=p['end'];state['last_commit']=rospy.Time.now().to_sec();state['stopped']=False
                 if p['new_ramp']:state['ramp_epoch']=state['last_commit']
+                state['factor_index']=0
+            elif retime:
+                # Freshness failures cannot prove this speed unsafe. Retry that
+                # coefficient; geometric veto advances through the whole ordered
+                # scale list. Every offer still receives original continuity,
+                # GCDF, VBC, final binding and the native monitor.
+                reason=f.get('failure_kind','none')
+                if 'state_evidence' not in reason and 'stamp' not in reason and f.get('safety_gate')!='state_evidence':
+                    state['factor_index']=(state['factor_index']+1)%len(factors)
             state['pending']=None
     rospy.Subscriber('/care_planner/benchmark/arm',String,arm,queue_size=1)
     rospy.Subscriber('/care_arm/joint_states',JointState,joint,queue_size=1)
@@ -104,14 +115,17 @@ def main():
             ramp=state['stopped'] or (state['last_commit']>0 and mode in ('HOLD','STOPPED_HOLD','STOPPED'))
             age=max(0.,now-state['ramp_epoch']) if state['ramp_epoch'] is not None else 0.
             tt,q,v,end=ref.segment(start,ramp=ramp or state['ramp_epoch'] is not None,ramp_age=age)
+            factor=factors[state['factor_index']]
             msg=CandidateTransfer();msg.action='planned';traj=JointTrajectory();traj.header.stamp=rospy.Time.now();traj.joint_names=state['names']
             for t,qq,vv in zip(tt,q,v):
-                point=JointTrajectoryPoint();point.positions=qq.tolist();point.velocities=vv.tolist();point.time_from_start=rospy.Duration.from_sec(float(t));traj.points.append(point)
+                point=JointTrajectoryPoint();point.positions=qq.tolist();point.velocities=(vv*factor).tolist();point.time_from_start=rospy.Duration.from_sec(float(t)/factor);traj.points.append(point)
             msg.trajectory=traj;msg.planned_prefix_context=''
-            stamp=traj.header.stamp.to_nsec();state.update(last_sent=now,pending=dict(stamp=stamp,sent=now,start=start,end=end,new_ramp=ramp and state['ramp_epoch'] is None))
-            emit('reference_offer',raw_stamp=stamp,start=start,end=end,from_rest=ramp,start_error_inf=float(abs(q[0]-state['q']).max()),duration_s=.5)
+            stamp=traj.header.stamp.to_nsec();state.update(last_sent=now,pending=dict(stamp=stamp,sent=now,start=start,end=end,new_ramp=ramp and state['ramp_epoch'] is None,coefficient=factor))
+            emit('reference_offer',raw_stamp=stamp,start=start,end=end,from_rest=ramp,start_error_inf=float(abs(q[0]-state['q']).max()),duration_s=.5/factor,coefficient=factor)
+            if retime:emit('retime_candidate',raw_stamp=stamp,coefficient=factor,t=(tt/factor).tolist(),q=q.tolist(),dq=(v*factor).tolist(),authority='Native continuity then complete production audit; no command or monitoring authority')
             pub.publish(msg)
     rospy.Timer(rospy.Duration(.02),tick)
+    emit('retime_switch',CARE_REPLAY_AUDIT_RETIME=retime,coefficients=list(factors),native_timers_suppressed=False)
     emit('producer_ready',reference_file=os.environ['CARE_FIXED_REFERENCE_FILE'],duration_s=ref.end,
         authority='Existing single-flight bound transport -> GCDF -> exact VBC -> consistency -> committed tracker; original execution audit/monitor unchanged')
     rospy.spin()
