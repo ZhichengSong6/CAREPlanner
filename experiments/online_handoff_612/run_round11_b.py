@@ -211,6 +211,9 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
         env.update(CARE_LOADED_CODE_TRACE='true',
             CARE_LOADED_MODULE_DIRECTORY=str(out/'fingerprints'/tag/'python'),
             PYTHONPATH=str(observer)+':'+str(Path(__file__).resolve().parent)+':'+os.environ.get('PYTHONPATH',''))
+    if row.get('round')==20:
+        checkout=Path(__file__).resolve().parents[2]
+        env['PYTHONPATH']=':'.join([str(checkout/'src/egocentric_arm_planner/scripts'),str(checkout/'src/care_visibility_cdf/scripts'),env.get('PYTHONPATH',os.environ.get('PYTHONPATH',''))])
     return folder, cmd, env
 
 
