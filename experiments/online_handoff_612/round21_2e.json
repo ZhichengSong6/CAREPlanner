@@ -1,0 +1,9 @@
+{
+  "scope": "Report only. Approved R1 and diagnostic R2 bytes unchanged.",
+  "source": "experiments/online_handoff_612/round19_upper_guard.py:47",
+  "construction": "bound = vertex_stop(lever_m, min(edge, calibrated_cap), latency) + 2 * e_m[bin]; s = max(previous_s, fitted_s, bound); r = h + e + s",
+  "reason_in_source": "two e allowances cover measured/command origin tracking",
+  "triangle_bound": "A command/reference displacement bound converted to physical source-to-stop displacement adds an error allowance at each of the two endpoints. They are error allowances, not additional measured braking displacement.",
+  "outer_e": "r also includes the reference-to-physical tracking tube e outside s. This is an additional triangle bound; its source-end error can overlap the source-end allowance already included in s. It is conservative overlapping accounting, not three independently measured errors. A tighter correlated endpoint argument could cancel an allowance, but this round does not change the approved table or contract.",
+  "example_mm": {"link4_e":7.71,"guard_endpoint_allowances":15.42,"wrist3_e":9.69,"guard_wrist3_endpoint_allowances":19.38}
+}
