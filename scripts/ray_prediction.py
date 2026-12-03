@@ -3,7 +3,7 @@ import os
 import numpy as np
 from validate_visibility_oracle import fk_transform, DEFAULT_JOINT_NAMES
 
-def body_hits(origin, directions, primitives, transforms):
+def body_hits(origin, directions, primitives, transforms, minimum=None):
     best=np.full(len(directions),np.inf)
     for p,T in zip(primitives,transforms):
         o=(origin-T[:3,3])@T[:3,:3];d=directions@T[:3,:3];g=p['geometry']
@@ -31,6 +31,7 @@ def body_hits(origin, directions, primitives, transforms):
                 with np.errstate(divide='ignore',invalid='ignore'):t=(cap-o[2])/d[:,2]
                 xy=o[:2]+t[:,None]*d[:,:2]
                 hit=np.minimum(hit,np.where((t>1e-5)&(np.sum(xy*xy,axis=1)<=g.radius*g.radius),t,np.inf))
+        if minimum is not None:hit=np.where(hit>=minimum,hit,np.inf)
         best=np.minimum(best,hit)
     return best
 
@@ -69,6 +70,9 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
         no_return_max_depth = float(os.getenv("CARE_NO_RETURN_FREE_MAX_DEPTH", ".75"))
     if no_return_free and not .15 < no_return_max_depth <= .75:
         raise ValueError("Invalid Gazebo no-return depth")
+    parity=os.getenv('CARE_REPAIR_VIS_PARITY')=='true'
+    render_near=float(os.getenv('CARE_TOF_RENDER_NEAR','.02')) if parity else None
+    if parity and render_near not in (.02,.15):raise ValueError('Unsupported actual renderer near plane')
     qm=dict(zip(DEFAULT_JOINT_NAMES,q))
     transforms=[fk_transform(c,qm)@p['origin'] for p,c in zip(node.primitives,node.chains)]
     w,h,stride=240,335,8
@@ -94,14 +98,20 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
         subset=np.flatnonzero(possible)
         if not len(subset):continue
         directions=all_directions[subset];optical=camera[subset]
-        body_depths=body_hits(origin,directions,node.primitives,transforms)
+        body_depths=body_hits(origin,directions,node.primitives,transforms,
+                              minimum=render_near/optical[:,2] if parity else None)
         environment_depths=voxel_hits(origin,directions,occupied)
         surface_depths=np.full(len(directions),np.inf)
         if measured_surfaces is not None and sid in measured_surfaces:
             surface_depths=voxel_hits(origin,directions,measured_surfaces[sid])
-        finite_depths=np.minimum(body_depths,surface_depths)
+        ground_depths=np.full(len(directions),np.inf)
+        if parity:
+            down=directions[:,2]<-1e-12
+            ground_depths[down]=-origin[2]/directions[down,2]
+            ground_depths=np.where(ground_depths*optical[:,2]>=render_near,ground_depths,np.inf)
+        finite_depths=np.minimum(np.minimum(body_depths,surface_depths),ground_depths)
         finite_supported=np.isfinite(finite_depths)&(finite_depths<=environment_depths+.025)
-        depths=np.minimum(body_depths,environment_depths)
+        depths=np.minimum(np.minimum(body_depths,environment_depths),ground_depths)
         depths=np.where(finite_supported,np.minimum(depths,surface_depths),depths)
         opportunity=(~np.isfinite(depths))|(depths*optical[:,2]>.75)
         if no_return_free:
@@ -148,6 +158,7 @@ def predict(node,q,points,occupied,allow_unknown=False,*,sensor_ids=None,
                     background='no_return_expected'
                 elif opportunity[ray]:background='unmodeled_return_opportunity'
                 elif finite and surface_depths[ray]<body_depths[ray]:background='recent_measured_surface'
+                elif finite and ground_depths[ray]<body_depths[ray]:background='rendered_ground_plane'
                 elif finite:background='known_body'
                 else:background='measured_occupied_voxel'
                 target_rays.append(dict(pixel=[int(u.ravel()[subset[ray]]),int(v.ravel()[subset[ray]])],

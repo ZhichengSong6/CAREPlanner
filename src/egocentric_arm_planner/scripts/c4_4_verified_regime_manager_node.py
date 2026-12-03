@@ -572,6 +572,9 @@ class C44VerifiedRegimeManager:
         self.replan_request_pub.publish(Bool(data=True))
 
     def _transition_locked(self, new_state, reason, now):
+        if os.getenv('CARE_FIXED_REFERENCE_REPLAY')=='true':
+            if os.getenv('CARE_DIAGNOSTIC_RUN')!='true':raise RuntimeError('Fixed replay is diagnostic only')
+            return
         if (getattr(self, '_certified_view_token', None) and self.state in (self.NORMAL,self.REPAIR)
                 and new_state in (self.NORMAL,self.REPAIR) and self.state != new_state):
             self.last_transition_reason = 'certified_path_owns_motion'
@@ -2392,13 +2395,14 @@ class C44VerifiedRegimeManager:
             self._lv2_last_progress = rospy.Time.now().to_sec()
 
     def _timer_cb(self, _event):
+        if os.getenv('CARE_FIXED_REFERENCE_REPLAY')=='true':return
         now = rospy.Time.now()
         with self._lock:
             if (os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and self.state == self.REPAIR
-                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= 9.8):
+                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= (2.8 if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 9.8)):
                 rospy.logwarn('[LV2_REPAIR] no_progress_s=%.6f action=task_retry',
                               now.to_sec()-self._lv2_last_progress)
-                self._transition_locked(self.NORMAL, 'lv2_repair_no_progress_timeout', now)
+                self._transition_locked(self.NORMAL, 'lv3_bounded_view_search_no_progress' if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 'lv2_repair_no_progress_timeout', now)
             self._pump_qp_retry_locked()
             self._maybe_enter_observation_repair_locked(now, "timer")
             if (self.task_stall_deadline is not None and

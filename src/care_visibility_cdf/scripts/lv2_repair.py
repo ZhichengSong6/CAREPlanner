@@ -58,6 +58,7 @@ class RepairRuntime:
         self.map = None
         self.memory = ViewMemory()
         self.target = None
+        self.validation_emitted=set()
         self.progress = rospy.Publisher('/care_planner/lv2/repair_progress', String, queue_size=8)
         self.sub = rospy.Subscriber('/care_planner/confidence_map/tracking_evidence', PointCloud2,
                                     self.grid, queue_size=1)
@@ -121,8 +122,11 @@ class RepairRuntime:
                          grid_indices=lambda xyz:self.indices(record,xyz),
                          near_free=(lambda xyz:self.free(record,xyz)) if os.getenv('CARE_TOF_NEAR_GUARD')=='true' else None)
         hits = [] if result is None else result.get('observable_ids',result.get('finite_ids',[]))
-        return dict(accepted=bool(hits),reason='predicted_obligation_write' if hits else 'bounded_pool_no_observable_obligation',
+        proposal=dict(accepted=bool(hits),reason='predicted_obligation_write' if hits else 'bounded_pool_no_observable_obligation',
                     observable_ids=hits,candidate_count=1,prediction=result,map_stamp_s=record[0])
+        if os.getenv('CARE_REPAIR_VIS_PARITY')=='true':
+            self.node._trace_observation('lv3_view_prediction',q=np.asarray(q).tolist(),points=points.tolist(),**proposal)
+        return proposal
 
     def publication(self, ob, target):
         import rospy
@@ -136,7 +140,11 @@ class RepairRuntime:
             # genuine FREE transition of the existing obligation still counts.
             baseline=fresh if key!=self.memory.key else [p for p in fresh if p not in old]
             self.memory.prime(key,baseline)
-            self.target = dict(target,points=points,baseline_unavailable=record is None)
+            self.target = dict(target,points=points,baseline_unavailable=record is None,assigned_s=rospy.Time.now().to_sec(),
+                arrival_s=None,predicted_cell_keys={tuple(p) for p in np.rint(points*10000).astype(int)}-set(baseline))
+            if os.getenv('CARE_REPAIR_VIS_PARITY')=='true':
+                self.node._trace_observation('lv3_view_assigned',q=target['q_vis'],points=points.tolist(),
+                    observation_token=target['observation_token'],already_free=baseline)
 
     def tick(self, _event):
         import rospy
@@ -155,7 +163,17 @@ class RepairRuntime:
             if target.get('baseline_unavailable'):
                 self.memory.prime(key,free);target['baseline_unavailable']=False
                 return
+            if at_target and target['arrival_s'] is None:target['arrival_s']=now
             result=self.memory.reached(key,now,free,at_target)
+            token=target['observation_token']
+            if (os.getenv('CARE_REPAIR_VIS_PARITY')=='true' and target['arrival_s'] is not None and
+                    now-target['arrival_s']>=1.8 and token not in self.validation_emitted):
+                self.validation_emitted.add(token)
+                newly=target['predicted_cell_keys'].intersection(free)
+                self.node._trace_observation('lv3_view_validation',observation_token=token,
+                    predicted=len(target['predicted_cell_keys']),actual_new_free=len(newly),
+                    arrival_s=target['arrival_s'],checked_s=now,points=points.tolist(),
+                    map_stamp_s=record[0],scope='Actual FREE transitions, excludes assignment-time already-FREE baseline')
         if result=='progress':
             self.progress.publish(String(data='new_free='+str(len(free))))
         elif result=='stalled':

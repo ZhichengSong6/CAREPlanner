@@ -708,6 +708,9 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
         if repair is not None:
             for candidate in candidates:
                 candidate['lv2_prediction'] = repair.proposal(candidate['q'], xyz)
+            if os.getenv('CARE_REPAIR_VIS_PARITY')=='true':
+                self._trace_observation('lv3_candidate_pool',points=xyz.tolist(),candidates=candidates,
+                    candidate_count=len(candidates),accepted=sum(bool(c['lv2_prediction']['accepted']) for c in candidates))
             candidates = [c for c in candidates if c['lv2_prediction']['accepted']]
             if not candidates:
                 self._trace_observation('lv2_no_observable_view', reason='bounded_local_candidate_pool_exhausted')
@@ -732,6 +735,8 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
 
     def _generate_active_set_waypoint(
             self, points_xyz, trajectory, sweep_time_s, trajectory_received):
+        if os.getenv('CARE_FIXED_REFERENCE_REPLAY')=='true':
+            raise ValueError('fixed_reference_replay_owns_motion_no_view_generation')
         generation_wall_start = time.perf_counter()
         generation_cpu_start = time.process_time()
         points_np = np.asarray(points_xyz, dtype=np.float64).reshape(-1, 3)
