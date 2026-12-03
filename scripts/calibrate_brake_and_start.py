@@ -500,6 +500,26 @@ def private_launch(root, out, design_data, ids, cohort, attempt):
                 str(attempt),
             ],
         )
+        stopfile=os.environ.get('CARE_CALIBRATION_CONTACT_STOP_FILE')
+        if stopfile:
+            from brake_start_envelope import PHYSICS
+            checked=0
+            while worker.poll() is None:
+                trace=session/'physics.bin'
+                if trace.exists():
+                    count=trace.stat().st_size//PHYSICS.itemsize
+                    if count>checked:
+                        raw=np.memmap(trace,dtype=PHYSICS,mode='r',shape=(count,))
+                        bad=np.flatnonzero(raw['contacts'][checked:])
+                        if len(bad):
+                            j=checked+int(bad[0]);save_json(Path(stopfile),dict(
+                                session=str(session),first_contact_ros_ns=int(raw['ns'][j]),
+                                moving_contact_records=int(np.count_nonzero(raw['contacts'])),
+                                scope='Whole calibration session, including setup/reset; pause calibration immediately',
+                                calibration_only=True,source_physics_sha256=sha(trace)))
+                            raise RuntimeError('Calibration contact: paused; '+stopfile)
+                        checked=count
+                time.sleep(.02)
         code = worker.wait()
         if code:
             raise RuntimeError(

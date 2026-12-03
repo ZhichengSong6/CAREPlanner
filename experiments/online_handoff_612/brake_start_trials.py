@@ -192,12 +192,20 @@ def profile(row, q):
     v = np.array(row["direction"]) * row["peak_rad_s"]
     ramp = row["peak_rad_s"] / row["acceleration"]
     plateau = row["plateau_s"]
-    return [
+    points = [
         (0.0, q, np.zeros_like(v)),
         (ramp, q + 0.5 * ramp * v, v),
         (ramp + plateau, q + (0.5 * ramp + plateau) * v, v),
         (2 * ramp + plateau, q + (ramp + plateau) * v, np.zeros_like(v)),
     ]
+    if 'initial_hold_s' in row:
+        import os
+        if os.environ.get('CARE_CALIBRATION_SOURCE_ADVERSARY')!='true':
+            raise ValueError('Source-age adversary defaults off')
+        hold=float(row['initial_hold_s'])
+        if not 0<hold<=.2:raise ValueError('Invalid source-age setup hold')
+        return [(0.,q,np.zeros_like(v))]+[(t+hold,p,u) for t,p,u in points]
+    return points
 
 
 def pose_floor(geometry, row):
