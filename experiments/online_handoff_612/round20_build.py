@@ -6,7 +6,9 @@ from round11_sources import copy_tree
 from run_round8_regression import STUDY,load,save,digest
 import round11_build as b
 b.TARGETS['cpp_forbidden_voxel_gpu_shadow_node']='care_collision_cdf'
-FILES=['src/care_confidence_map/config/brake_start_envelope_r1.json',
+FILES=['src/egocentric_arm_planner/scripts/unified_margin.py',
+ 'src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py',
+ 'src/care_confidence_map/config/brake_start_envelope_r1.json',
  'src/care_confidence_map/include/care_confidence_map/unified_margin.hpp',
  'src/care_confidence_map/include/care_confidence_map/unified_reference_audit.hpp',
  'src/egocentric_arm_planner/include/egocentric_arm_planner/primitive_observation_guard.hpp',
@@ -39,7 +41,7 @@ def prepare(root):
     hashes={p:digest(W/p) for p in FILES}
     receipt=folder/'registration.json'
     if receipt.exists() and load(receipt)['files']==hashes:return folder
-    if any(r.get('armed') and r.get('registered',{}).get('pipeline')=='LV2' for p in out.glob('*/attempts/*.json') for r in load(p)):
+    if any(r.get('armed') and not r.get('registered',{}).get('smoke_sim_s') and r.get('registered',{}).get('pipeline')=='LV2' for p in out.glob('*/attempts/*.json') for r in load(p)):
         raise ValueError('Native R19 cohort frozen after its first armed exposure')
     folder.mkdir(parents=True,exist_ok=True)
     if not tree.exists():copy_tree(base/'tree',tree)

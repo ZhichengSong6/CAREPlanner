@@ -18,15 +18,16 @@ class Reference:
         if not len(use):return lo
         j=use[np.argmin(np.sum((self.q[use]-q)**2,axis=1))]
         return max(lo,float(self.t[j]))
-    def segment(self,start,ramp=False):
+    def segment(self,start,ramp=False,ramp_age=0.):
         # Ramps after a real stop only slow the fixed time law. This .08rad/s²
         # reserve plus the existing .5/1.1² bound stays below .5rad/s².
         D=max(1.,float(abs(self.v).max())/.08) if ramp else 0.
         tt=np.linspace(0,.5,26)
-        phase=start+(tt**2/(2*D) if ramp else tt)
+        integral=lambda x:np.where(x<D,x*x/(2*D),x-.5*D) if D else x
+        phase=start+(integral(ramp_age+tt)-integral(ramp_age) if ramp else tt)
         phase=np.minimum(phase,self.end)
         q,v=self.at(phase)
-        if ramp:v=v*(tt/D)[:,None]
+        if ramp:v=v*np.clip((ramp_age+tt)/D,0.,1.)[:,None]
         # Native-compatible trapezoid integration; no inverse differentiation.
         q=np.vstack([q[0],q[0]+np.cumsum(.5*(v[:-1]+v[1:])*np.diff(tt)[:,None],axis=0)])
         if abs(np.diff(v,axis=0)/.02).max()>.5+1e-8:raise ValueError('Segment acceleration exceeds .5')
@@ -46,7 +47,7 @@ def main():
     from egocentric_arm_planner.msg import CandidateTransfer
     rospy.init_node('round20_fixed_reference',anonymous=False)
     ref=Reference(os.environ['CARE_FIXED_REFERENCE_FILE']);log=Path(os.environ['CARE_FIXED_REFERENCE_LOG']);log.parent.mkdir(parents=True,exist_ok=True)
-    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False,ready=False)
+    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False,ready=False,ramp_epoch=None)
     def emit(kind,**data):
         with log.open('a') as f:f.write(json.dumps(dict(event=kind,ros_ns=rospy.Time.now().to_nsec(),**data),separators=(',',':'))+'\n')
     def arm(msg):
@@ -61,7 +62,7 @@ def main():
         f=fields(msg.data)
         with lock:
             state['tracker']=f
-            if f.get('execution_state')=='STOPPING':state['stopped']=True
+            if f.get('execution_state')=='STOPPING':state.update(stopped=True,ramp_epoch=None)
             if state['q'] is not None and state['upper']>state['phase']:
                 state['phase']=ref.nearest(state['q'],state['phase'],state['upper'])
     def outcome(msg):
@@ -73,6 +74,7 @@ def main():
             emit('audit_result',reference_start=p['start'],reference_end=p['end'],fields=f)
             if f.get('committed') in ('1','true'):
                 state['upper']=p['end'];state['last_commit']=rospy.Time.now().to_sec();state['stopped']=False
+                if p['new_ramp']:state['ramp_epoch']=state['last_commit']
             state['pending']=None
     rospy.Subscriber('/care_planner/benchmark/arm',String,arm,queue_size=1)
     rospy.Subscriber('/care_arm/joint_states',JointState,joint,queue_size=1)
@@ -100,12 +102,13 @@ def main():
             if start>=ref.end-.02:
                 state['complete']=True;emit('reference_complete',phase=start);return
             ramp=state['stopped'] or (state['last_commit']>0 and mode in ('HOLD','STOPPED_HOLD','STOPPED'))
-            tt,q,v,end=ref.segment(start,ramp=ramp)
+            age=max(0.,now-state['ramp_epoch']) if state['ramp_epoch'] is not None else 0.
+            tt,q,v,end=ref.segment(start,ramp=ramp or state['ramp_epoch'] is not None,ramp_age=age)
             msg=CandidateTransfer();msg.action='planned';traj=JointTrajectory();traj.header.stamp=rospy.Time.now();traj.joint_names=state['names']
             for t,qq,vv in zip(tt,q,v):
                 point=JointTrajectoryPoint();point.positions=qq.tolist();point.velocities=vv.tolist();point.time_from_start=rospy.Duration.from_sec(float(t));traj.points.append(point)
             msg.trajectory=traj;msg.planned_prefix_context=''
-            stamp=traj.header.stamp.to_nsec();state.update(last_sent=now,pending=dict(stamp=stamp,sent=now,start=start,end=end))
+            stamp=traj.header.stamp.to_nsec();state.update(last_sent=now,pending=dict(stamp=stamp,sent=now,start=start,end=end,new_ramp=ramp and state['ramp_epoch'] is None))
             emit('reference_offer',raw_stamp=stamp,start=start,end=end,from_rest=ramp,start_error_inf=float(abs(q[0]-state['q']).max()),duration_s=.5)
             pub.publish(msg)
     rospy.Timer(rospy.Duration(.02),tick)

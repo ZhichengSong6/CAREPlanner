@@ -38,6 +38,34 @@ def prepare(root):
         reason='User R20 order XR1..3, W-LV3x3, XDx3; WLV3C one disabled control; each route smoke separate.'))
     return folder
 
+def prepare_conditional(root,group):
+    main=prepare(root);out=stage(root);entries=[x for p in main.glob('attempts/*.json') for x in load(p) if x.get('armed') and not x['registered'].get('smoke_sim_s')]
+    lv=[x for x in entries if x['registered']['group']=='WLV3'];xd=[x for x in entries if x['registered']['group']=='XD']
+    if len(lv)<3 or len(xd)<3:raise ValueError('Conditional groups follow all main groups')
+    rows=[]
+    if any(x.get('strict_success') for x in lv):
+        if group not in ('SMOKEM','WLVM'):raise ValueError('Mainline-table followup has priority')
+        template=next(x for x in load(main/'preregistration.json')['rows'] if x['group']=='WLV3')
+        for g,smoke,count in [('SMOKEM',True,1),('WLVM',False,3)]:
+            for i in range(1,count+1):
+                row=dict(template,series='conditional',group=g,repeat=i,old_table=False,r2_table=False,window_sim_s=20. if smoke else 120.)
+                row.pop('smoke_sim_s',None)
+                if smoke:row['smoke_sim_s']=20.
+                rows.append(row)
+    else:
+        if group not in ('SMOKER2','XRR2'):raise ValueError('No conditional trigger')
+        if not load(out/'r2/qualification.json')['passed']:raise ValueError('R2 unqualified')
+        template=next(x for x in load(main/'preregistration.json')['rows'] if x['group']=='XR')
+        for g,smoke,count in [('SMOKER2',True,2),('XRR2',False,2)]:
+            for i in range(1,count+1):
+                if not load(out/'xr_r2/paths'/str(i)/'eligibility.json')['eligible']:raise ValueError('R2 donor temporal path infeasible')
+                row=dict(template,series='conditional',group=g,repeat=i,old_table=False,r2_table=True,window_sim_s=20. if smoke else 120.)
+                row.pop('smoke_sim_s',None)
+                if smoke:row['smoke_sim_s']=20.
+                rows.append(row)
+    folder=out/'conditional';immutable(folder/'preregistration.json',dict(rows=rows,trigger_lv_arrivals=sum(bool(x.get('strict_success')) for x in lv),table='R1 mainline or independently qualified R2 diagnostic; R2 never default',exposure_cap=13))
+    return folder
+
 def adapt_analyses(legacy=False):
     import round18_records,round18_snapshots
     round18_records.stage=stage;round18_snapshots.stage=stage
@@ -45,12 +73,12 @@ def adapt_analyses(legacy=False):
     round18_records.SHADOW="/care_planner/diagnostics/tracking_strict_shadow" if legacy else "/care_planner/confidence_map/tracking_strict_shadow"
 
 def execute(root,group,repeat):
-    out=stage(root);folder=prepare(root);row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat)
+    out=stage(root);folder=prepare_conditional(root,group) if group in ('SMOKEM','WLVM','SMOKER2','XRR2') else prepare(root);row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat)
     smoke=bool(row.get('smoke_sim_s'));legacy=row['pipeline']=='phase_e'
-    ownsmoke='SMOKE'+('XR' if group=='XR' else 'XD' if group=='XD' else 'C' if group=='WLV3C' else 'LV3')
+    ownsmoke={'XR':'SMOKEXR','XD':'SMOKEXD','WLV3C':'SMOKEC','WLV3':'SMOKELV3','WLVM':'SMOKEM','XRR2':'SMOKER2'}.get(group,group)
     if not smoke and not any(load(p).get('passed') and load(p).get('group')==ownsmoke and (not row.get('fixed_reference') or load(p).get('repeat')==repeat) for p in (folder/'smoke').glob('*.json')):raise ValueError('This exact configuration has no passed smoke')
     if group in ('SMOKELV3','WLV3') and not load(out/'lv3/offline_replay.json')['passed']:raise ValueError('LV3 offline gate incomplete')
-    if row.get('fixed_reference') and not load(out/'xr/paths'/str(repeat)/'eligibility.json')['eligible']:raise ValueError('XR path T1 infeasible')
+    if row.get('fixed_reference') and not load(out/('xr_r2/paths' if row.get('r2_table') else 'xr/paths')/str(repeat)/'eligibility.json')['eligible']:raise ValueError('XR path T1 infeasible')
     if (out/'online_stop.json').exists():raise ValueError('Global online stop')
     family=group.removeprefix('SMOKE') if hasattr(str,'removeprefix') else group[5:] if group.startswith('SMOKE') else group
     if legacy and (out/'xf'/('group_stop_'+family+'.json')).exists():raise ValueError('This frozen group stopped at hard floor')

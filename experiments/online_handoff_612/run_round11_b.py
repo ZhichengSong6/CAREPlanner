@@ -185,7 +185,13 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
             calibration=alternative
         if row.get('round')==20:
             env.update(CARE_DIAGNOSTIC_RUN='true',CARE_DIAG_OLD_BRAKE_TABLE=str(bool(row.get('old_table'))).lower())
-            if not row.get('old_table'):
+            if row.get('r2_table'):
+                qualification=load(root/STUDY/'612_round20/r2/qualification.json')
+                if not qualification['passed']:raise ValueError('Unqualified R2 diagnostic table')
+                calibration=root/STUDY/'612_round20/r2/brake_start_envelope.json'
+                if digest(calibration)!=qualification['table_sha256']:raise ValueError('R2 hash differs from qualification')
+                env['CARE_DIAG_VALIDATED_R2']='true'
+            elif not row.get('old_table'):
                 calibration=Path(__file__).resolve().parents[2]/'src/care_confidence_map/config/brake_start_envelope_r1.json'
         env["CARE_CALIBRATION_CONTROLLER_RECORD"] = str(calibration)
         cmd.extend(

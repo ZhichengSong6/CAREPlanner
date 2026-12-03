@@ -43,6 +43,10 @@ def install(root,runtime,row,controls):
     if row['pipeline']=='phase_e':
         for key in ('CARE_HOLD_REENTRY','CARE_TASK_ATTEMPT_TRACE','CARE_PLAN_PHASE_TRACE','CARE_CONSTRAINT_MULTIPLIERS','CARE_TASK_FAILURE_CAPTURE'):
             controls['environment'][key]='false'
+    if row.get('r2_table'):
+        qualify=load(out/'r2/qualification.json')
+        if not qualify['passed']:raise ValueError('R2 diagnostic requires independent qualification')
+    controls['environment']['CARE_DIAG_VALIDATED_R2']=str(bool(row.get('r2_table'))).lower()
     controls['environment'].update(CARE_TOF_NEAR_GUARD=str(bool(row.get('near_guard'))).lower(),
         CARE_TOF_RENDER_NEAR='.02' if row.get('near_guard') else '.15',
         CARE_ROUTE_HINTS_ALL_FREE='false',CARE_KINEMATIC_FEASIBLE_BOUNDS='false',
@@ -50,9 +54,10 @@ def install(root,runtime,row,controls):
         CARE_FIXED_REFERENCE_REPLAY=str(bool(row.get('fixed_reference'))).lower(),
         CARE_REPAIR_VIS_PARITY=str(bool(row.get('lv3'))).lower(),
         CARE_START_RECOVERY=str(bool(row.get('lv3'))).lower(),CARE_LV3_TRACE='true')
+    if row['pipeline']!='phase_e':controls['environment']['CARE_ROUND19_CODE_COHORT']='LV2_external_v3_'+('XR' if row.get('fixed_reference') else 'LV3' if row.get('lv3') else 'C')
     if row.get('fixed_reference'):
         controls['environment']['CARE_ROLLING_TASK_OBSERVATION']='false'
-        controls['environment']['CARE_FIXED_REFERENCE_FILE']=str(out/'xr/paths'/str(row['repeat'])/'reference.npz')
+        controls['environment']['CARE_FIXED_REFERENCE_FILE']=str(out/('xr_r2/paths' if row.get('r2_table') else 'xr/paths')/str(row['repeat'])/'reference.npz')
         controls['environment']['CARE_FIXED_REFERENCE_LOG']=str(out/'xr/events'/(tag+'.jsonl'))
         (out/'xr/events').mkdir(parents=True,exist_ok=True)
     if row.get('uniform_prior'):
@@ -81,18 +86,28 @@ def install_dispatch_receipt(runtime):
     # Install only these two recording statements, not unrelated checkout code.
     anchor='        msg.data += " rejection_snapshot=disabled"\n'
     assert text.count(anchor)==1
-    text=text.replace(anchor,anchor+"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            msg.data += ' map_version={}'.format((diag or {}).get('map_version',0))\n")
+    if 'msg.data += " map_version={}' not in text and "msg.data += ' map_version={}" not in text:
+        text=text.replace(anchor,anchor+"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            msg.data += ' map_version={}'.format((diag or {}).get('map_version',0))\n")
     put(runtime,rel,text.encode(),0o755)
     rel=Path('src/egocentric_arm_planner/scripts/unified_verification.py')
     text=(runtime/rel).read_text()
     anchor='        def failed(gate, why):\n'
     assert text.count(anchor)==1
-    text=text.replace(anchor,"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            d['map_version']=stamp(f.get('map_version'))\n\n"+anchor)
+    if "d['map_version']=stamp(f.get('map_version'))" not in text:
+        text=text.replace(anchor,"        if os.environ.get('CARE_AUDIT_SNAPSHOT_VERSIONS')=='true':\n            d['map_version']=stamp(f.get('map_version'))\n\n"+anchor)
     put(runtime,rel,text.encode(),0o755)
 
 
 def install_goal_observer(runtime,row):
+    from round11_runtime import put
     if row['pipeline'] != 'phase_e':install_dispatch_receipt(runtime)
+    if row.get('fixed_reference'):
+        relpack=Path('scripts/run_and_pack_phase_c5_4_local_sparse_scp.sh')
+        pack=(runtime/relpack).read_text()
+        for marker in ('if not scp:', 'if not cdfsel:'):
+            if pack.count(marker)!=1:raise ValueError('Unrecognized offline planner-presence postcheck')
+            pack=pack.replace(marker,marker[:-1]+" and os.environ.get('CARE_FIXED_REFERENCE_REPLAY')!='true':")
+        put(runtime,relpack,pack.encode(),0o755)
     from round11_runtime import put
     rel=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/rel).read_text()
     anchor='    args = ap.parse_args()\n'
@@ -113,4 +128,4 @@ def install_goal_observer(runtime,row):
               '            rospy.wait_for_message("/care_planner/diagnostics/fixed_reference_ready",XRString,timeout=10.)\n')+hook
     body=body.replace(anchor,hook+anchor)
     put(runtime,rel,body.encode(),0o755)
-    return [rel]
+    return [rel,relpack] if row.get('fixed_reference') else [rel]
