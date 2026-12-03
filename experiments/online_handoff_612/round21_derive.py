@@ -19,6 +19,8 @@ def run(root,tag):
  entry=records[0];legacy=entry['registered']['pipeline']=='phase_e';configure(legacy)
  folder=next(p.parent.parent for p in out.glob('*/attempts/*.json') if any(r.get('tag')==tag for r in load(p)))
  dest=folder/'metrics'/tag;dest.mkdir(parents=True,exist_ok=True)
+ from round21_retain_extra import run as retain_extra
+ retain_extra(root,tag)
  # Reuse the exact independent task-floor computation already performed by
  # the runner; never silently switch a frozen experiment to a different map.
  floor=out/'floor'/tag

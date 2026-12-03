@@ -60,6 +60,8 @@ def execute(root,group,repeat):
   if faults:save(out/'online_stop.json',dict(tag=tag,reasons=faults))
   adapt(legacy);from round18_records import run as retain
   retain(root,tag)
+  from round21_retain_extra import run as retain_extra
+  retain_extra(root,tag)
   import round19_retire_duplicate_bags as duplicates
   duplicates.stage=stage;duplicates.run(root,[tag])
   fingerprint=load(out/'fingerprints'/tag/'snapshot.json')
