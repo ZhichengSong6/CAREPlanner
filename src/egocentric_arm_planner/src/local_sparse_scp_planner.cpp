@@ -7,6 +7,7 @@
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
 #include <care_confidence_map/envelope_speed_cap.hpp>
+#include <care_confidence_map/anti_trap.hpp>
 #include <care_confidence_map/snapshot_receipt.hpp>
 #include "egocentric_arm_planner/normal_executable_curve.hpp"
 #include "egocentric_arm_planner/observation_local_decision.hpp"
@@ -10286,6 +10287,32 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
         }
       }
     }
+  }
+  if(care_confidence_map::antiTrapEnabled() && out.solved && plan_speed_caps_.enabled()) {
+    sensor_msgs::PointCloud2ConstPtr source;{std::lock_guard<std::mutex> lock(solver_margin_map_mutex_);source=solver_margin_map_;}
+    const auto now=ros::Time::now();
+    if(!source || source->header.stamp>now || (now-source->header.stamp).toSec()>.1){out.solved=false;out.status="anti_trap_map_not_fresh";return out;}
+    auto unknown=*source;
+    for(unsigned x=0;x<unknown.height;++x)for(unsigned y=0;y<unknown.width;++y)for(unsigned z=0;z<unknown.fields[4].count;++z) {
+      auto& state=unknown.data[care_confidence_map::TrackingEvidenceGrid::offset(unknown,x,y,z)];if(state==2)state=1;
+    }
+    Eigen::MatrixXd distances;std::string error;std::map<std::string,double> floors;
+    for(const auto& l:solverMarginLinks())floors[l]=.005;
+    if(!geometry_guard.physicalSpeedClearances(out.q,unknown,floors,distances,error)){out.solved=false;out.status="anti_trap_geometry_error";return out;}
+    Eigen::Isometry3d goal;bool valid;{std::lock_guard<std::mutex> lock(mutex_);goal=terminal_goal_;valid=terminal_goal_valid_;}
+    int active=0;double gap=std::numeric_limits<double>::infinity();
+    for(int k=0;k<out.q.cols();++k){
+      Eigen::Isometry3d pose;const bool terminal=valid && geometry_guard.framePose(out.q.col(k),terminal_ee_frame_,&pose) && (pose.translation()-goal.translation()).norm()<=.02;
+      for(int l=0;l<7;++l){const double escape=plan_speed_caps_.atSpeed(solverMarginLinks()[l],.02).r;gap=std::min(gap,distances(l,k)-escape);
+        if(k && distances(l,k)<distances(l,k-1)){++active;
+          if(!care_confidence_map::antiTrapAllows(distances(l,k-1),distances(l,k),escape,terminal)) {
+            ROS_INFO_STREAM("[ANTI_TRAP] query_ns="<<batch.header.stamp.toNSec()<<" accepted=0 link="<<solverMarginLinks()[l]<<" k="<<k<<" d_m="<<distances(l,k)<<" previous_d_m="<<distances(l,k-1)<<" escape_r_m="<<escape<<" map_version="<<care_confidence_map::snapshotVersion(*source));
+            out.solved=false;out.status="anti_trap_approach";return out;
+          }
+        }
+      }
+    }
+    ROS_INFO_STREAM("[ANTI_TRAP] query_ns="<<batch.header.stamp.toNSec()<<" accepted=1 active_nodes="<<active<<" minimum_gap_m="<<gap<<" map_version="<<care_confidence_map::snapshotVersion(*source));
   }
   out.primitive_margin_recovery_points.erase(std::remove_if(out.primitive_margin_recovery_points.begin(),
       out.primitive_margin_recovery_points.end(),[&](const Eigen::Vector3d& p){

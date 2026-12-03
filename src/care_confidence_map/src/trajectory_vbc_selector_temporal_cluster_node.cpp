@@ -1,3 +1,5 @@
+#include <care_confidence_map/anti_trap.hpp>
+#include <geometry_msgs/PoseStamped.h>
 #include <care_confidence_map/snapshot_receipt.hpp>
 #include <care_confidence_map/tracking_safety.hpp>
 #include <care_confidence_map/evidence_clock_barrier.hpp>
@@ -103,6 +105,12 @@ public:
     if ((care_confidence_map::phaseEnvelopeEnabled() || care_confidence_map::envelopeSpeedCapEnabled()) &&
         !care_confidence_map::unifiedMarginEnabled()) {
       ROS_ERROR("Phase or speed envelopes require the full native unified verifier");return false;
+    }
+    if(care_confidence_map::antiTrapEnabled() && predicted_trajectory_topic_=="/care_planner/optimized_trajectory") {
+      anti_trap_signing_=true;anti_trap_goal_sub_=nh_.subscribe<geometry_msgs::PoseStamped>("/care_planner/ee_target_pose",1,[this](const geometry_msgs::PoseStampedConstPtr& m){
+        if(m->header.frame_id!="base_link")return;
+        std::lock_guard<std::mutex> lock(mutex_);anti_trap_goal_=Eigen::Vector3d(m->pose.position.x,m->pose.position.y,m->pose.position.z);anti_trap_goal_valid_=anti_trap_goal_.allFinite();});
+      ROS_INFO("[ANTI_TRAP] enabled=1 v_esc_mps=.02 signing_only=1 native_monitor_unchanged=1");
     }
     if (care_confidence_map::unifiedMarginEnabled()) {
       if(care_confidence_map::phaseEnvelopeEnabled())
@@ -3264,6 +3272,13 @@ private:
         if (receipt.has_cell) unified_witness_=receipt;
         return;
       }
+      if(anti_trap_signing_) {
+        Eigen::Vector3d goal;bool valid;{std::lock_guard<std::mutex> lock(mutex_);goal=anti_trap_goal_;valid=anti_trap_goal_valid_;}
+        if(!valid){missing("anti_trap_goal_missing");return;}
+        int active=0;double gap=0.;const bool okay=care_confidence_map::antiTrapAudit(unified_,speed_geometry_,evaluator_,q,times,*cloud,grid,&goal,receipt,active,gap);
+        ROS_INFO_STREAM("[ANTI_TRAP] audited_ns="<<trajectory.header.stamp.toNSec()<<" map_version="<<unified_grid_version_<<" active_nodes="<<active<<" minimum_gap_m="<<gap<<" accepted="<<okay);
+        if(!okay){missing("anti_trap_approach");unified_witness_=receipt;return;}
+      }
       unified_witness_=receipt;
       missing("pass");
     } catch(const UnsupportedUnifiedSpeed& error) {
@@ -3315,6 +3330,9 @@ private:
   uint64_t native_state_check_ns_=0,native_joint_stamp_ns_=0,native_grid_stamp_ns_=0;
   uint64_t unified_grid_stamp_=0;
   uint64_t unified_grid_version_=0;
+  bool anti_trap_signing_=false,anti_trap_goal_valid_=false;
+  Eigen::Vector3d anti_trap_goal_=Eigen::Vector3d::Zero();
+  ros::Subscriber anti_trap_goal_sub_;
   ros::Subscriber unified_grid_sub_;
   sensor_msgs::PointCloud2ConstPtr unified_grid_;
   care_confidence_map::VbcPrimitiveModel speed_geometry_;

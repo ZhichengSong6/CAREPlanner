@@ -1,3 +1,4 @@
+#include <care_confidence_map/anti_trap.hpp>
 // Offline: the exact production path-margin function, with recorded inputs.
 #include <care_confidence_map/unified_reference_audit.hpp>
 #include <boost/property_tree/json_parser.hpp>
@@ -36,6 +37,10 @@ int main(int argc,char** argv) {
     }
     if(result.empty())result=auditUnifiedReference(table,geom,fk,trajectory,mapping,q,indices,times,trajectoryCurvatures(trajectory,mapping),cloud,grid,occupied,schedule,w);
    } catch(const UnsupportedUnifiedSpeed&){result="unsupported_speed";}
+   if(result=="pass" && j.get<bool>("anti_trap",false)) {
+    Eigen::Vector3d goal;int k=0;for(const auto& v:j.get_child("goal_xyz"))goal[k++]=v.second.get_value<double>();
+    int active;double gap;if(!antiTrapAudit(table,geom,fk,q,times,cloud,grid,&goal,w,active,gap))result="anti_trap_approach";
+   }
    double speed=0.;
    if(!w.link.empty() && result!="measured_frame_check") {
     std::vector<VbcPrimitiveFrame> frames;std::vector<int> steps;std::vector<double> starts;

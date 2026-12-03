@@ -222,13 +222,16 @@ public:
     }
     return ratio;
   }
-  const UnifiedRow& at(const std::string& name,const Eigen::VectorXd& dq) const {
+  const UnifiedRow& atSpeed(const std::string& name,double speed) const {
     const auto& link=links_.at(name);
-    const double speed=this->speed(name,dq);
+    if(!std::isfinite(speed) || speed<0.)throw UnsupportedUnifiedSpeed(name);
     const auto i=std::lower_bound(upper_.begin(),upper_.end(),speed)-upper_.begin();
     if (speed>link.maximum || size_t(i)>=upper_.size() || !link.rows[i].supported)
       throw UnsupportedUnifiedSpeed(name);
     return link.rows[i];
+  }
+  const UnifiedRow& at(const std::string& name,const Eigen::VectorXd& dq) const {
+    return atSpeed(name,this->speed(name,dq));
   }
   UnifiedRow atPhaseSpeed(const std::string& name,double speed,unsigned phases) const {
     const auto& link=links_.at(name);
