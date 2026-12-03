@@ -112,6 +112,12 @@ class RepairRuntime:
         record = self.snapshot(now)
         if runtime is None or record is None:
             return dict(accepted=False,reason='prediction_snapshot_unavailable',candidate_count=1)
+        global_observer=getattr(self.node,'_global_observer',None)
+        if global_observer is not None:
+            hits=global_observer.predict(np.asarray(q),points,record)
+            result=dict(accepted=bool(hits),reason='mesh_global_predicted_obligation_write' if hits else 'mesh_global_no_observable_obligation',observable_ids=hits,candidate_count=1,map_stamp_s=record[0])
+            self.node._trace_observation('global_observer_final_prediction',q=np.asarray(q).tolist(),points=points.tolist(),**result)
+            return result
         ids = np.argwhere(record[3] == 2)
         occupied = record[1]+record[2]*ids
         model = SimpleNamespace(primitives=runtime.primitives,chains=runtime.collision_chains,

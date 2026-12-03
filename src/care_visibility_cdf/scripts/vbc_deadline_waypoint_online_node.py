@@ -58,6 +58,11 @@ class _OnlineRuntimeMixin:
     def _run_model_warmup(self):
         from lv2_repair import enabled, RepairRuntime
         if enabled():self._lv2_repair = RepairRuntime(self)
+        self._global_observer=None
+        if os.getenv('CARE_GLOBAL_VIEW_SEARCH')=='true' and os.getenv('CARE_DIAGNOSTIC_RUN')=='true':
+            from global_view_search import GlobalViews
+            self._global_observer=GlobalViews(self)
+            rospy.loginfo('[GLOBAL_VIEW_SEARCH] enabled=1 sampling=full_workspace native_safety_timers_suppressed=0')
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         tic = time.perf_counter()

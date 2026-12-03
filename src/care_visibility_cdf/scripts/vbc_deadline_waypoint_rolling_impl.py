@@ -764,6 +764,13 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
         q0 = torch.tensor(
             q_nom_np.reshape(1, 7), device=self.device, dtype=torch.float32)
         q0, initial_clamped = self._clamp(q0)
+        global_observer=getattr(self,'_global_observer',None)
+        if global_observer is not None:
+            measured=np.asarray(self._latest_measured_q,dtype=float)
+            local=global_observer.proposal(measured,points_np)
+            local['deadline_absolute_ros_s']=deadline_abs_s
+            local['per_sensor_hybrid']['compute_ms']=1000.*(time.perf_counter()-generation_wall_start)
+            return local
         if self.local_observation_directions:
             state = self._activation_measured_state
             now_ros = rospy.Time.now().to_sec() if state is not None else None
