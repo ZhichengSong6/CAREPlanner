@@ -37,7 +37,7 @@ def run(root):
         valid+=1
         for c in row['role_cells']:
             key=(c['link'],c['bin']);a=c['observed_material_lower_m'];winner=cells.get(key)
-            identity=dict(pool=row['pool'],trial=row['index'],source=c['source'],bin=c['bin'],
+            identity=dict(pool=row['pool'],trial=row['index'],source=c['source'],link=c['link'],bin=c['bin'],
                 speed_bin_mps=[0 if c['bin']==0 else float(nodes[c['bin']-1]),float(nodes[c['bin']])],
                 observed_material_lower_m=a,conservative_upper_m=c['proved_material_upper_m'],raw_trial_sha256=row['raw_trial_sha256'])
             if winner is None or a>winner['observed_material_lower_m']:cells[key]=identity
@@ -48,9 +48,9 @@ def run(root):
         for c in row['physical_phase_cells']:
             key=(c['link'],c['bin']);physical[key]=max(physical.get(key,0),c['upper_m'])
     online=[]
-    for file in [prev/'online_pool.json',prev/'extra_online_brakes.json',prev/'extra_online_pool.json']:
+    for file in [stage(root)/'r1/online_pool.json',stage(root)/'r1/extra_online_summary.json']:
         if file.exists():
-            d=load(file);online.extend(d.get('records',d.get('rows',[])))
+            d=load(file);online.extend(d.get('records',d.get('components',d.get('rows',[]))))
     report=[]
     for link,tab in r1['links'].items():
         for b,node in enumerate(nodes):

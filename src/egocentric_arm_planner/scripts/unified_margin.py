@@ -13,6 +13,7 @@ EDGES = (1e-6,.01,.03,.08,.18,.4,1.,2.,4.,8.,16.)
 R1_EDGES = (0.,.01,.02,.04,.06,.08,.10,.13,.18,.25,.30,.4,1.,2.,4.,8.,16.)
 R1_SHA = "77d983bfbdcbcecf5f72c8be97666a6e0e602b6dc75782628e53a8d08a616193"
 OLD_SHA = "fb9fc5df85b6f791aef9ea5e938b389e5de6d687d1c18354612b61f8dddb2c8b"
+R2_DIAG_SHA = "28114faa380896d85c411ea14fcde75a48e288110ae401d76994db99a0ae0357"
 H = .005
 Margin = namedtuple("Margin", "e_m s_m r_m tau_s")
 
@@ -90,6 +91,7 @@ def runtime_table(path=None):
         Path(__file__).resolve().parents[2]/"care_confidence_map/config/brake_start_envelope_r1.json")
     sha=hashlib.sha256(chosen.read_bytes()).hexdigest()
     old=os.environ.get("CARE_DIAGNOSTIC_RUN")=="true" and os.environ.get("CARE_DIAG_OLD_BRAKE_TABLE")=="true"
-    if sha!=R1_SHA and not (sha==OLD_SHA and old):
+    r2=os.environ.get("CARE_DIAGNOSTIC_RUN")=="true" and os.environ.get("CARE_DIAG_VALIDATED_R2")=="true"
+    if sha!=R1_SHA and not (sha==OLD_SHA and old) and not (sha==R2_DIAG_SHA and r2):
         raise ValueError("Unapproved brake table: old table requires CARE_DIAG_OLD_BRAKE_TABLE and CARE_DIAGNOSTIC_RUN")
     return chosen

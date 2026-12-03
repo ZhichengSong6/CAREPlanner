@@ -165,8 +165,10 @@ public:
     const auto digest=trackingUrdfDigest(selected);
     const bool diagnostic=std::getenv("CARE_DIAGNOSTIC_RUN") && std::string(std::getenv("CARE_DIAGNOSTIC_RUN"))=="true";
     const bool old=std::getenv("CARE_DIAG_OLD_BRAKE_TABLE") && std::string(std::getenv("CARE_DIAG_OLD_BRAKE_TABLE"))=="true";
+    const bool r2=diagnostic && std::getenv("CARE_DIAG_VALIDATED_R2") && std::string(std::getenv("CARE_DIAG_VALIDATED_R2"))=="true";
     if(digest!="77d983bfbdcbcecf5f72c8be97666a6e0e602b6dc75782628e53a8d08a616193" &&
-       !(diagnostic && old && digest=="fb9fc5df85b6f791aef9ea5e938b389e5de6d687d1c18354612b61f8dddb2c8b"))
+       !(diagnostic && old && digest=="fb9fc5df85b6f791aef9ea5e938b389e5de6d687d1c18354612b61f8dddb2c8b") &&
+       !(r2 && digest=="28114faa380896d85c411ea14fcde75a48e288110ae401d76994db99a0ae0357"))
       throw std::runtime_error("unapproved brake table; old table requires explicit diagnostic flag");
     load(selected,urdf,joints,floor?boost::lexical_cast<double>(floor):hardFloor());
     if(phaseEnvelopeEnabled()) {
