@@ -53,7 +53,7 @@ def run(root,tag):
   e['actual_input_cell_state']=int(states[matches[0],cell]) if len(matches) else None
   e['input_join']='exact stamp and source version' if len(matches) else 'No exact version in this event; no nearest-frame substitution'
  record=dict(tag=tag,donor=donor,offers=len(offers),coefficient_offers=dict(Counter(str(e.get('coefficient',1.)) for e in offers)),audit_outcomes=[dict(result=k[0],committed=k[1],gate=k[2],failure=k[3],unified=k[4],count=v) for k,v in status.items()],
-  last_reference_phase_s=offers[-1]['start'] if offers else 0.,reference_duration_s=load(out/'xa/laws'/('R2' if entry['registered'].get('r2_table') else 'old')/str(repeat)/'eligibility.json')['execution_law_s'],
+  last_reference_phase_s=offers[-1]['start'] if offers else 0.,reference_duration_s=float(np.load(load(out/'xa/laws'/('R2' if entry['registered'].get('r2_table') else 'old')/str(repeat)/'eligibility.json')['reference_file'])['t'][-1]),
   stop_events=sorted(stops,key=lambda e:e['ros_ns']),tracker_transitions=transition,blocking_cells=sorted(cells),
   max_handoff_rebase_rad=max((float(e['fields'].get('handoff_rebase_shift_inf','0')) for e in audits),default=0.),
   limitations=['Original continuity admission may rebase a segment; actual shift is recorded rather than silently claiming exact geometric replay.',
