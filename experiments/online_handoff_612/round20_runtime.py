@@ -108,7 +108,9 @@ def install_goal_observer(runtime,row):
     if row.get('fixed_reference'):
         hook=('            import subprocess,sys\n'
               '            xr_log=open(os.environ["CARE_FIXED_REFERENCE_LOG"]+".process.log","w")\n'
-              '            subprocess.Popen([sys.executable,"-B",'+repr(str(W/'experiments/online_handoff_612/round20_fixed_reference.py'))+'],stdout=xr_log,stderr=subprocess.STDOUT)\n')+hook
+              '            subprocess.Popen([sys.executable,"-B",'+repr(str(W/'experiments/online_handoff_612/round20_fixed_reference.py'))+'],stdout=xr_log,stderr=subprocess.STDOUT)\n'
+              '            from std_msgs.msg import String as XRString\n'
+              '            rospy.wait_for_message("/care_planner/diagnostics/fixed_reference_ready",XRString,timeout=10.)\n')+hook
     body=body.replace(anchor,hook+anchor)
     put(runtime,rel,body.encode(),0o755)
     return [rel]

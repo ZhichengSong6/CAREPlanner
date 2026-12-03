@@ -44,7 +44,7 @@ def main():
     from egocentric_arm_planner.msg import CandidateTransfer
     rospy.init_node('round20_fixed_reference',anonymous=False)
     ref=Reference(os.environ['CARE_FIXED_REFERENCE_FILE']);log=Path(os.environ['CARE_FIXED_REFERENCE_LOG']);log.parent.mkdir(parents=True,exist_ok=True)
-    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False)
+    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False,ready=False)
     def emit(kind,**data):
         with log.open('a') as f:f.write(json.dumps(dict(event=kind,ros_ns=rospy.Time.now().to_nsec(),**data),separators=(',',':'))+'\n')
     def arm(msg):
@@ -73,12 +73,17 @@ def main():
                 state['upper']=p['end'];state['last_commit']=rospy.Time.now().to_sec();state['stopped']=False
             state['pending']=None
     rospy.Subscriber('/care_planner/benchmark/arm',String,arm,queue_size=1)
-    rospy.Subscriber('/joint_states',JointState,joint,queue_size=1)
+    rospy.Subscriber('/care_arm/joint_states',JointState,joint,queue_size=1)
     rospy.Subscriber('/care_planner/execution/tracker_summary',String,tracker,queue_size=1)
     rospy.Subscriber('/care_planner/verification_outcome',String,outcome,queue_size=30)
     pub=rospy.Publisher('/care_planner/local_planner/candidate_trajectory/planned',CandidateTransfer,queue_size=1)
+    ready_pub=rospy.Publisher('/care_planner/diagnostics/fixed_reference_ready',String,queue_size=1,latch=True)
     def tick(event):
         with lock:
+            if not state['ready'] and state['q'] is not None and pub.get_num_connections()>0:
+                error=float(abs(state['q']-ref.q[0]).max())
+                if error>.01:raise RuntimeError('Fixed-reference start differs from measured start')
+                state['ready']=True;ready_pub.publish(String(data='XR_READY measured_joint_state_and_bound_receiver=1'));emit('ready',start_error_inf=error)
             now=rospy.Time.now().to_sec()
             if not state['armed'] or state['q'] is None or state['complete']:return
             p=state['pending']
