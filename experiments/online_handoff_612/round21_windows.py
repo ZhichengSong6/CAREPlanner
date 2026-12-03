@@ -24,7 +24,11 @@ def adapt(legacy):
  round18_records.stage=stage;round18_snapshots.stage=stage;round18_records.GRID='/care_planner/diagnostics/tracking_evidence' if legacy else '/care_planner/confidence_map/tracking_evidence';round18_records.SHADOW='/care_planner/diagnostics/tracking_strict_shadow' if legacy else '/care_planner/confidence_map/tracking_strict_shadow'
 
 def execute(root,group,repeat):
- out=stage(root);folder=prepare(root);row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat);smoke=bool(row.get('smoke_sim_s'));legacy=row['pipeline']=='phase_e'
+ out=stage(root);folder=prepare(root)
+ if group in ('SMOKELV4W','LV4'):
+  from round21_worker_cohort import prepare as prepare_worker
+  folder=prepare_worker(root)
+ row=next(r for r in load(folder/'preregistration.json')['rows'] if r['group']==group and r['repeat']==repeat);smoke=bool(row.get('smoke_sim_s'));legacy=row['pipeline']=='phase_e'
  if (out/'online_stop.json').exists():raise ValueError('Global online stop')
  # PG is required before the first replay. No missing PG result is silently
  # replaced with the old uniform175mm or the approved291-cell mainline prior.
@@ -33,7 +37,7 @@ def execute(root,group,repeat):
  if row.get('fixed_reference') and not load(out/'xa/laws/old'/str(repeat)/'eligibility.json')['eligible']:raise ValueError('Audit-aligned joined reference not qualified')
  if row.get('lv4') and not load(out/'lv4/offline_gate.json')['passed']:raise ValueError('LV4 offline validation incomplete')
  if not load(out/'switch_replay/gate.json')['passed']:raise ValueError('Default-off decision replay incomplete')
- own={'XRPRIME':'SMOKEXR','LV4':'SMOKELV4','XDG':'SMOKEXDG'}.get(group)
+ own={'XRPRIME':'SMOKEXR','LV4':'SMOKELV4W','XDG':'SMOKEXDG'}.get(group)
  if own and not any(load(p).get('passed') and load(p)['group']==own and (not row['fixed_reference'] or load(p)['repeat']==repeat) for p in (folder/'smoke').glob('*.json')):raise ValueError('Exact configuration has no qualified smoke')
  previousfile=folder/'attempts'/(tag_for(row,1)+'.json');prior=load(previousfile) if previousfile.exists() else []
  if prior and prior[-1].get('valid'):return prior[-1]
