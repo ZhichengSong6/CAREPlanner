@@ -425,7 +425,7 @@ private:
     unsigned long long goal=0,epoch=0;
     bool repair=false,probe=false;
     std::string context;
-    ros::WallTime deadline;
+    ros::Time deadline;
   };
   std::map<unsigned long long,GroundAdmission> ground_admission_;
 
@@ -449,9 +449,9 @@ private:
   unsigned long long candidate_replacement_trigger_count_ = 0;
   long long candidate_replacement_trigger_obligation_id_ = -1;
   ros::Time candidate_replacement_deadline_;
-  ros::WallTime candidate_replacement_wall_deadline_;
+  ros::Time candidate_replacement_lease_deadline_;
   ros::Time candidate_replacement_trigger_deadline_;
-  ros::WallTime candidate_replacement_trigger_wall_deadline_;
+  ros::Time candidate_replacement_trigger_lease_deadline_;
   std::string candidate_replacement_new_token_;
   std::string final_vbc_repeat_target_key_ = "none";
   std::vector<Eigen::Vector3d> final_vbc_previous_points_;
@@ -500,7 +500,7 @@ private:
     FinalVbcNoProgress::Candidate identity;
     std::string observation_token;
     ros::Time raw_stamp;
-    ros::WallTime deadline;
+    ros::Time deadline;
   };
   std::map<std::uint64_t, GcdfCandidate> gcdf_feedback_pending_;
   ros::Publisher candidate_audit_context_pub_;
@@ -533,7 +533,7 @@ private:
   SafeFrontierRecovery safe_frontier_recovery_;
   std::map<std::string,bool> state_evidence_retry_used_;
   std::string state_evidence_retry_pending_;
-  ros::WallTime state_evidence_retry_deadline_;
+  ros::Time state_evidence_retry_deadline_;
   StateEvidenceRetryWait state_evidence_retry_wait_;
   unsigned long long state_residual_retry_raw_=0,state_residual_retry_audit_=0,state_residual_retry_epoch_=0;
   std::string state_residual_retry_token_;
@@ -610,6 +610,7 @@ private:
   ros::Time last_query_ros_time_;
   unsigned long long query_stamp_adjustments_ = 0;
   ros::WallTime current_query_wall_;
+  ros::Time current_query_lease_start_;
   ros::WallTime current_plan_start_wall_;
   // C5.31 latency accounting for the event-driven trajectory->GCDF roundtrip.
   double last_cdf_roundtrip_ms_ = 0.0;
@@ -695,7 +696,7 @@ private:
     unsigned long long epoch=0,plan_sequence=0,goal_revision=0;
     std::string owner,region;
     ros::Time measured_stamp;
-    ros::WallTime wall;
+    ros::Time captured_at;
   };
   std::vector<RepairWitness> repair_unknown_witnesses_;
   bool primitive_observation_guard_enabled_ = false;

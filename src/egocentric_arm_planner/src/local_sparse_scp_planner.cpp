@@ -1,4 +1,8 @@
+// CARE_C1_READONLY_HEADER_BEGIN
+#include "c1_hold_probe.hpp"
+// CARE_C1_READONLY_HEADER_END
 #include "egocentric_arm_planner/normal_executable_limits.hpp"
+#include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/normal_executable_curve.hpp"
 #include "egocentric_arm_planner/observation_local_decision.hpp"
 #include "egocentric_arm_planner/executable_task_objective.hpp"
@@ -944,7 +948,7 @@ void LocalSparseSCPPlanner::jointStateCallback(
         state_residual_retry_raw_=0;
         state_evidence_retry_pending_.clear();state_evidence_retry_wait_.reset();
         evidence_event="state_evidence_context_changed";
-      } else if(ros::WallTime::now()<state_evidence_retry_deadline_ && !msg->header.stamp.isZero() &&
+      } else if(task_deadlines::now()<state_evidence_retry_deadline_ && !msg->header.stamp.isZero() &&
           age>=0. && age<=.05 && msg->velocity.size()==msg->name.size() &&
           (ros::Time::now()-latest_executed_command_received_).toSec()>=0. &&
           (ros::Time::now()-latest_executed_command_received_).toSec()<=.05) {
@@ -1678,6 +1682,9 @@ void LocalSparseSCPPlanner::gcdfExecutionHoldCallback(const std_msgs::BoolConstP
 void LocalSparseSCPPlanner::executionSummaryCallback(
     const std_msgs::StringConstPtr& msg) {
   if (!msg) return;
+// CARE_C1_READONLY_ENTRY_BEGIN
+  care_hold_accounting::Snapshot c1_snapshot(nh_);
+// CARE_C1_READONLY_ENTRY_END
   std::map<std::string, std::string> tracker_fields;
   std::istringstream tracker_input(msg->data);
   std::string tracker_word;
@@ -1730,6 +1737,35 @@ void LocalSparseSCPPlanner::executionSummaryCallback(
   unsigned long long normal_completion_replan_count_snapshot = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+// CARE_C1_READONLY_SAMPLE_BEGIN
+    if (c1_snapshot.enabled()) {
+      c1_snapshot.stream() << "v=1 ros_ns=" << ros::Time::now().toNSec()
+          << " mono_ns=" << ros::SteadyTime::now().toNSec()
+          << " running=" << (plan_running_)
+          << " requested=" << (plan_requested_)
+          << " await_local_cdf=" << (waiting_for_cdf_)
+          << " plan=" << (plan_sequence_)
+          << " joint_ready=" << (has_joint_state_)
+          << " reference_ready=" << (has_reference_)
+          << " fixed_state_hold=" << (fixed_start_clearance_hold_.armed)
+          << " ground_wait=" << (known_ground_hold_.blocked())
+          << " ground_resource=" << (ground_resource_blocked_)
+          << " vbc_no_progress=" << (final_vbc_no_progress_.progress.blocked())
+          << " repair_no_progress=" << (repair_no_progress_.blocked())
+          << " frontier=" << (safe_frontier_recovery_.blocked())
+          << " execution_block=" << (execution_response_monitor_.blocked)
+          << " state_retry=" << (!state_evidence_retry_pending_.empty())
+          << " replace=" << (candidate_replacement_pending_)
+          << " replace_trigger=" << (candidate_replacement_trigger_pending_)
+          << " request_reason=" << ((plan_request_reason_.empty() ? "none" : plan_request_reason_))
+          << " goal=" << (terminal_goal_revision_)
+          << " epoch=" << (mode_epoch_)
+          << " repair=" << (repair_mode_)
+          << " probe=" << (probe_mode_)
+          << " vbc_hold=" << (vbc_execution_hold_)
+          << " gcdf_hold=" << (gcdf_execution_hold_);
+    }
+// CARE_C1_READONLY_SAMPLE_END
 
     if(complete && has_execution_stamp && tracker_fields["execution_aborted"]=="0")
       known_ground_hold_.completed(execution_stamp_ns);
@@ -2407,8 +2443,8 @@ std::string LocalSparseSCPPlanner::groundContextLocked() const {
 }
 
 void LocalSparseSCPPlanner::checkKnownGroundHoldLocked() {
-  if(!primitive_observation_guard_.knownGroundEnabled() || !known_ground_hold_.due(ros::WallTime::now().toSec()))return;
-  const double now=ros::Time::now().toSec(),wall=ros::WallTime::now().toSec();
+  if(!primitive_observation_guard_.knownGroundEnabled() || !known_ground_hold_.due(task_deadlines::now().toSec()))return;
+  const double now=ros::Time::now().toSec(),wall=task_deadlines::now().toSec();
   Eigen::VectorXd q;double minimum=std::numeric_limits<double>::infinity();
   const double stamp=latest_joint_state_.header.stamp.toSec();
   bool valid=has_joint_state_ && stamp>0. && now>=stamp && now-stamp<=.05 &&
@@ -2446,7 +2482,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
       // must not schedule a competing motion or suppress this heartbeat.
       lock.unlock();publishSummary("goal_stop_heartbeat");return;
     }
-    if(!state_evidence_retry_pending_.empty() && ros::WallTime::now()>=state_evidence_retry_deadline_) {
+    if(!state_evidence_retry_pending_.empty() && task_deadlines::now()>=state_evidence_retry_deadline_) {
       const bool residual=state_residual_retry_raw_ && state_residual_retry_epoch_==mode_epoch_ &&
           state_residual_retry_token_==latest_observation_token_ && repair_mode_ && !probe_mode_ &&
           state_evidence_retry_pending_==std::to_string(mode_epoch_)+":"+safe_frontier_recovery_.key;
@@ -2468,7 +2504,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
       if (!applied && repair_mode_ && !probe_mode_ &&
           mode_epoch_ == candidate_replacement_epoch_ &&
           (candidate_replacement_execution_v2_ || ros::Time::now() < candidate_replacement_deadline_) &&
-          ros::WallTime::now() < candidate_replacement_wall_deadline_) return;
+          task_deadlines::now() < candidate_replacement_lease_deadline_) return;
       if(applied) {
         candidate_replacement_pending_ = false;
         safe_frontier_recovery_.finishViewReplacement(true);
@@ -2485,7 +2521,7 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
           mode_epoch_ == candidate_replacement_epoch_ &&
           latest_observation_token_ == candidate_replacement_trigger_observation_token_ &&
           ros::Time::now() < candidate_replacement_trigger_deadline_ &&
-          ros::WallTime::now() < candidate_replacement_trigger_wall_deadline_) return;
+          task_deadlines::now() < candidate_replacement_trigger_lease_deadline_) return;
       candidate_replacement_trigger_pending_ = false;
       requestPlanLocked("candidate_replacement_trigger_invalid_or_expired");
       ROS_WARN_STREAM("[candidate_replacement_trigger_retired] mode_epoch="<<mode_epoch_
@@ -2501,8 +2537,8 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
     }
 
     if (plan_running_ && waiting_for_cdf_ &&
-        current_query_wall_.toSec() > 0.0 &&
-        (ros::WallTime::now() - current_query_wall_).toSec() >
+        !current_query_lease_start_.isZero() &&
+        (task_deadlines::now() - current_query_lease_start_).toSec() >
             cdf_wait_timeout_s_) {
       should_abort = true;
     }
@@ -3008,7 +3044,7 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
   if (fields["action"] == "finish") {
     if (!candidate_replacement_pending_ || id != candidate_replacement_id_) return;
     if((!candidate_replacement_execution_v2_ && ros::Time::now()>=candidate_replacement_deadline_) ||
-        ros::WallTime::now()>=candidate_replacement_wall_deadline_) {
+        task_deadlines::now()>=candidate_replacement_lease_deadline_) {
       const auto event=finishReplacementLocked(true,"candidate_replacement_expired",true);
       lock.unlock();publishSummary(event);return;
     }
@@ -3122,13 +3158,15 @@ void LocalSparseSCPPlanner::candidateReplacementCallback(const std_msgs::StringC
     candidate_replacement_pending_=true; candidate_replacement_id_=id;
     candidate_replacement_epoch_=mode_epoch_; candidate_replacement_new_token_.clear();
     candidate_replacement_deadline_=ros::Time::now()+ros::Duration(candidate_replacement_execution_v2_?10.:2.);
-    candidate_replacement_wall_deadline_=ros::WallTime::now()+ros::WallDuration(candidate_replacement_execution_v2_?10.:3.);
+    candidate_replacement_lease_deadline_=task_deadlines::now()+ros::Duration(candidate_replacement_execution_v2_?10.:3.);
     ++plan_sequence_; plan_running_=false; waiting_for_cdf_=false;
     pending_batch_.reset(); plan_requested_=false;
     s << " deadline_ns=" << candidate_replacement_deadline_.toNSec();
     if(candidate_replacement_execution_v2_)
-      s << " lease_timing=wall_v2 wait_budget_s=3 generation_budget_s=6 deadline_wall_ns="
-        << candidate_replacement_wall_deadline_.toNSec();
+      s << " lease_timing=" << (task_deadlines::simulationEnabled() ? "sim_v1" : "wall_v2")
+        << " wait_budget_s=3 generation_budget_s=6 deadline_wall_ns="
+        << (task_deadlines::simulationEnabled() ? (ros::WallTime::now()+ros::WallDuration(10.)).toNSec()
+                                                : candidate_replacement_lease_deadline_.toNSec());
   } else if (matches_pending_trigger) {
     candidate_replacement_trigger_pending_ = false;
     requestPlanLocked("candidate_replacement_denied");
@@ -3161,7 +3199,7 @@ void LocalSparseSCPPlanner::admissionTerminalCallback(const CandidateTransferCon
       const auto original=it->second;
       if(original.goal!=terminal_goal_revision_ || original.epoch!=mode_epoch_ ||
           original.repair!=repair_mode_ || original.probe!=probe_mode_ ||
-          original.context!=groundContextLocked() || ros::WallTime::now()>=original.deadline ||
+          original.context!=groundContextLocked() || task_deadlines::now()>=original.deadline ||
           msg->planned_prefix_context!=original.planned.planned_prefix_context)return;
       auto received=msg->trajectory,published=original.planned.trajectory;
       received.header.seq=published.header.seq=0;if(received!=published)return;
@@ -3345,7 +3383,7 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
           state_evidence_retry_used_[key]=true;
           state_evidence_retry_pending_=key;
           state_evidence_retry_wait_.reset();
-          state_evidence_retry_deadline_=ros::WallTime::now()+ros::WallDuration(.5);
+          state_evidence_retry_deadline_=task_deadlines::now()+ros::Duration(.5);
           state_residual_retry_epoch_=mode_epoch_;state_residual_retry_token_=latest_observation_token_;
           if(residual) {
             state_residual_retry_raw_=raw;state_residual_retry_audit_=audited;
@@ -3537,8 +3575,8 @@ void LocalSparseSCPPlanner::finalVerificationCallback(const std_msgs::StringCons
       candidate_replacement_trigger_obligation_id_ = latest_vbc_obligation_id_;
       candidate_replacement_epoch_ = mode_epoch_;
       candidate_replacement_trigger_deadline_ = ros::Time::now()+ros::Duration(.5);
-      candidate_replacement_trigger_wall_deadline_ =
-          ros::WallTime::now()+ros::WallDuration(.75);
+      candidate_replacement_trigger_lease_deadline_ =
+          task_deadlines::now()+ros::Duration(.75);
       ++candidate_replacement_trigger_count_;
       std_msgs::String trigger;
       std::ostringstream s;
@@ -3614,7 +3652,7 @@ void LocalSparseSCPPlanner::gcdfRejectionFeedbackCallback(
         it->second.observation_token!=latest_observation_token_ ||
         msg->header.stamp<it->second.raw_stamp || msg->header.stamp>ros::Time::now() ||
         (ros::Time::now()-it->second.raw_stamp).toSec()>cdf_wait_timeout_s_ ||
-        ros::WallTime::now()>it->second.deadline ||
+        task_deadlines::now()>it->second.deadline ||
         !repair_no_progress_.current(it->second.identity.ticket)) return;
     gcdf_feedback_pending_.erase(it);  // one feedback per exact raw candidate
     const auto raw=msg->raw_candidate_stamp.toNSec();
@@ -3681,7 +3719,7 @@ void LocalSparseSCPPlanner::gcdfRejectionFeedbackCallback(
       candidate_replacement_trigger_obligation_id_=latest_vbc_obligation_id_;
       candidate_replacement_epoch_=mode_epoch_;
       candidate_replacement_trigger_deadline_=ros::Time::now()+ros::Duration(.5);
-      candidate_replacement_trigger_wall_deadline_=ros::WallTime::now()+ros::WallDuration(.75);
+      candidate_replacement_trigger_lease_deadline_=task_deadlines::now()+ros::Duration(.75);
       ++candidate_replacement_trigger_count_;
       std_msgs::String trigger;std::ostringstream s;
       s<<std::setprecision(17)<<"version=1 reason=final_gcdf_repeat mode_epoch="<<mode_epoch_
@@ -3927,7 +3965,7 @@ bool LocalSparseSCPPlanner::requestQpReplacementLocked(const std::string& reason
   // Keep the exact token/query handshake bounded, but allow the replacement
   // runtime enough time to restore and lock the still-live original owner.
   candidate_replacement_trigger_deadline_ = ros::Time::now()+ros::Duration(1.0);
-  candidate_replacement_trigger_wall_deadline_ = ros::WallTime::now()+ros::WallDuration(1.25);
+  candidate_replacement_trigger_lease_deadline_ = task_deadlines::now()+ros::Duration(1.25);
   ++candidate_replacement_trigger_count_;
   std_msgs::String trigger;
   std::ostringstream s;
@@ -4510,7 +4548,7 @@ void LocalSparseSCPPlanner::workerLoop() {
             plan_mode_epoch_ == mode_epoch_ && repair_no_progress_.current(plan_repair_ticket_) &&
             plan_observation_token_ == latest_observation_token_ &&
             batch->header.stamp == current_query_stamp_ && query_age >= 0. && query_age <= 1. &&
-            (ros::WallTime::now()-current_query_wall_).toSec() <= cdf_wait_timeout_s_ &&
+            (task_deadlines::now()-current_query_lease_start_).toSec() <= cdf_wait_timeout_s_ &&
             !repair_witness_requires_reobserve_ && has_joint_state_ &&
             !latest_joint_state_.header.stamp.isZero() && measured_age >= 0. && measured_age <= .2 &&
             extractMeasuredQ(latest_joint_state_, measured) &&
@@ -4625,7 +4663,7 @@ void LocalSparseSCPPlanner::workerLoop() {
         context->repair=repair;context->epoch=solve_mode_epoch;
         context->plan_sequence=solve_plan_sequence;context->goal_revision=terminal_goal_revision_;
         context->owner=latest_observation_token_;context->region=latest_observation_region_;
-        context->wall=ros::WallTime::now();context->measured_stamp=latest_joint_state_.header.stamp;
+        context->captured_at=task_deadlines::now();context->measured_stamp=latest_joint_state_.header.stamp;
         extractMeasuredQ(latest_joint_state_,context->measured);
         context->snapshot.witnesses=repair_unknown_witnesses_;
         context->snapshot.points=latest_vbc_obligation_points_;
@@ -4962,7 +5000,7 @@ void LocalSparseSCPPlanner::workerLoop() {
         if(result.status=="known_ground_start_clearance_hold") {
           plan_running_=false;waiting_for_cdf_=false;pending_batch_.reset();plan_requested_=false;
           known_ground_hold_.enter(terminal_goal_valid_ ? terminal_goal_revision_ : 0,
-              groundContextLocked(),ros::Time::now().toSec(),ros::WallTime::now().toSec(),latest_execution_stamp_ns_);
+              groundContextLocked(),ros::Time::now().toSec(),task_deadlines::now().toSec(),latest_execution_stamp_ns_);
           result.repair_feedback=known_ground_hold_.reason;
           ROS_INFO_STREAM("[GROUND_HOLD] event=enter goal="<<known_ground_hold_.goal
               <<" wakeups="<<known_ground_hold_.wakeups<<" ros_deadline="<<known_ground_hold_.ros_deadline
@@ -7532,6 +7570,7 @@ ros::Time LocalSparseSCPPlanner::publishQueryTrajectory(
         last_query_ros_time_ = now;
         current_query_stamp_ = stamp;
         current_query_wall_ = ros::WallTime::now();
+        current_query_lease_start_ = task_deadlines::now();
         waiting_for_cdf_ = true;
         request.header.stamp = stamp;
         request.header.frame_id = frame_id;
@@ -7712,7 +7751,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
       gcdf_feedback_pending_.erase(gcdf_feedback_pending_.begin());
     gcdf_feedback_pending_.emplace(msg.header.stamp.toNSec(),GcdfCandidate{
         FinalVbcNoProgress::Candidate{plan_repair_ticket_,mode_epoch_,plan_sequence_},observation_token,
-        msg.header.stamp,ros::WallTime::now()+ros::WallDuration(cdf_wait_timeout_s_)});
+        msg.header.stamp,task_deadlines::now()+ros::Duration(cdf_wait_timeout_s_)});
   }
   if (rejection_snapshots_enabled_ || (std::getenv("CARE_ROLLING_TASK_OBSERVATION") &&
       std::string(std::getenv("CARE_ROLLING_TASK_OBSERVATION"))=="true")) {
@@ -7795,7 +7834,7 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
       while(ground_admission_.size()>=64)ground_admission_.erase(ground_admission_.begin());
       ground_admission_.emplace(msg.header.stamp.toNSec(),GroundAdmission{
           planned,terminal_goal_revision_,mode_epoch_,plan_repair_mode_,plan_probe_mode_,
-          groundContextLocked(),ros::WallTime::now()+ros::WallDuration(cdf_wait_timeout_s_)});
+          groundContextLocked(),task_deadlines::now()+ros::Duration(cdf_wait_timeout_s_)});
     }
     planned_candidate_pub_.publish(planned);
   }

@@ -1,4 +1,5 @@
 #pragma once
+#include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/task_observation_context.hpp"
 #include <egocentric_arm_planner/CandidateTransfer.h>
 #include <care_velocity_controller/CommandStatus.h>
@@ -77,7 +78,7 @@ class PreparedExecutionState {
       if(pending)cancel("prepared_context_or_control_expired");
       return false;
     }
-    if(pending && (ns>=expires || std::chrono::steady_clock::now()>=wall_until)) {
+    if(pending && (ns>=expires || (!task_deadlines::simulationEnabled() && std::chrono::steady_clock::now()>=wall_until))) {
       cancel("execution_preparation_expired");return false;
     }
     return true;

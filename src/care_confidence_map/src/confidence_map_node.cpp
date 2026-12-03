@@ -1,13 +1,28 @@
+#include <thread>
+#include <condition_variable>
+#include <deque>
+#include <care_confidence_map/snapshot_receipt.hpp>
+#include <lz4.h>
+#include <fstream>
+#include <set>
 #include <cstring>
 #include <cstdlib>
 #include <array>
 #include <care_confidence_map/vbc_primitive_model.hpp>
+#include <care_confidence_map/tracking_evidence_grid.hpp>
 #include <care_confidence_map/analytic_ground_support.hpp>
+#include <care_confidence_map/ray_free_provenance.hpp>
+#include <boost/property_tree/json_parser.hpp>
+#include <openssl/sha.h>
+#include <iomanip>
 #include <care_confidence_map/gcdf_primitive_anchors.hpp>
 #include <ros/ros.h>
+#include "care_confidence_map/behavior_clock.hpp"
 #include <ros/callback_queue.h>
 #include <mutex>
 #include <memory>
+#include <atomic>
+#include <functional>
 
 #include <XmlRpcValue.h>
 
@@ -70,6 +85,7 @@ struct GridPoint
   // 1 = most recently observed as occupied. Confidence distinguishes
   // UNKNOWN (low confidence) from observed FREE (high confidence).
   float occupancy = 0.0f; // Raw legacy evidence, retained for diagnostics.
+  care_confidence_map::RayFreeProvenance free_provenance;
   uint32_t plane_candidate_hits=0,plane_compatible_hits=0,plane_generic_hits=0;
   float residual_confidence=0.,residual_visibility=0.,residual_occupancy=0.;
   double residual_last_seen=-1.;
@@ -100,9 +116,42 @@ struct CurrentBodyPriorSphere
   double radius = 0.0;
 };
 
+class MapPipelineTrace {
+ public:
+  MapPipelineTrace(bool enabled, const char* stage, const ros::Time& source)
+      : enabled_(enabled), stage_(stage), source_(source) {
+    if (enabled_) {start_=ros::SteadyTime::now();received_=ros::Time::now();}
+  }
+  void acquired() {if(enabled_)acquired_=ros::SteadyTime::now();}
+  ~MapPipelineTrace() {
+    if (!enabled_) return;
+    ROS_INFO_STREAM("[MAP_PIPELINE] stage=" << stage_ << " source_ns=" << source_.toNSec()
+        << " received_ros_ns=" << received_.toNSec() << " completed_ros_ns=" << ros::Time::now().toNSec()
+        << " begin_mono_ns=" << start_.toNSec() << " lock_mono_ns=" << acquired_.toNSec()
+        << " complete_mono_ns=" << ros::SteadyTime::now().toNSec());
+  }
+ private:
+  bool enabled_;
+  const char* stage_;
+  ros::Time source_,received_;
+  ros::SteadyTime start_,acquired_;
+};
+
 class ConfidenceMapNode
 {
 public:
+  struct ImmutableQueryView {
+    std::vector<GridPoint> cells;
+    std::string instance, receipt_hash;
+    uint64_t epoch=0, revision=0;
+    ros::Time update_stamp, clock_stamp;
+    bool clock_fault=false, evidence_fault=false, prior_active=false;
+  };
+  struct QueryViewCommit {
+    ConfidenceMapNode* node;
+    explicit QueryViewCommit(ConfidenceMapNode* n):node(n) {}
+    ~QueryViewCommit() { node->publishImmutableQueryView(); }
+  };
   ConfidenceMapNode()
     : nh_()
     , pnh_("~")
@@ -118,11 +167,41 @@ public:
     // with a request in flight. The default ROS queue remains single-threaded.
     snapshot_service_.shutdown();
     query_service_.shutdown();
+    if (tracking_spinner_) tracking_spinner_->stop();
     if (query_spinner_) query_spinner_->stop();
+    {std::lock_guard<std::mutex> lock(receipt_queue_mutex_);receipt_queue_stop_=true;}
+    receipt_queue_ready_.notify_all();
+    if(receipt_worker_.joinable())receipt_worker_.join();
   }
 
   bool initialize()
   {
+    const char* diagnostic_grid=std::getenv("CARE_TRACKING_GRID_DIAGNOSTICS");
+    const char* safety_grid=std::getenv("CARE_TRACKING_SAFETY_MARGIN");
+    tracking_diagnostic_only_ = diagnostic_grid && std::string(diagnostic_grid)=="true" &&
+        !(safety_grid && std::string(safety_grid)=="true");
+    ROS_INFO_STREAM("[TRACKING_GRID_DIAGNOSTICS] independent="<<tracking_diagnostic_only_);
+    const char* pipeline_trace=std::getenv("CARE_MAP_PIPELINE_DIAGNOSTICS");
+    map_pipeline_diagnostics_=pipeline_trace && std::string(pipeline_trace)=="true";
+    const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
+    near_guard_ = near_guard && std::string(near_guard) == "true";
+    const char* no_return = std::getenv("CARE_NO_RETURN_FREE");
+    no_return_free_ = no_return && std::string(no_return) == "true";
+    if (no_return_free_) {
+      bool sim = false;
+      nh_.getParam("/use_sim_time", sim);
+      if (!sim) {
+        ROS_ERROR("[NO_RETURN_FREE] map requires Gazebo simulation time");
+        return false;
+      }
+      strict_grid_pub_ = nh_.advertise<sensor_msgs::PointCloud2>(
+          tracking_diagnostic_only_ ? "/care_planner/diagnostics/tracking_strict_shadow" : "/care_planner/confidence_map/tracking_strict_shadow", 1, false);
+    }
+    ROS_INFO_STREAM("[NO_RETURN_FREE] map=" << no_return_free_);
+    const char* immutable_query=std::getenv("CARE_IMMUTABLE_MAP_SNAPSHOT");
+    immutable_query_enabled_=immutable_query && std::string(immutable_query)=="true";
+    ROS_INFO_STREAM("[IMMUTABLE_MAP_SNAPSHOT] enabled="<<immutable_query_enabled_);
+
     if (!loadConfidenceMapParams())
     {
       ROS_ERROR("[confidence_map_node] Failed to load confidence_map params.");
@@ -150,6 +229,10 @@ public:
       if(ground_partition_applied_ && !ground_support_.association_enabled) {
         ROS_ERROR("Analytic ground application requires an established source-bound contract");return false;
       }
+    }
+    if (no_return_free_ && (observation_mode_ != "tof_ray" || ground_partition_applied_)) {
+      ROS_ERROR("[NO_RETURN_FREE] expected ray mapping with analytic ground off");
+      return false;
     }
     generateGlobalGrid();
     if(ground_partition_applied_)for(auto& point:grid_points_) {
@@ -182,6 +265,26 @@ public:
         nh_.advertise<sensor_msgs::PointCloud2>(pointcloud_topic_, 1, true);
     e3_summary_pub_ =
         nh_.advertise<std_msgs::String>(e3_summary_topic_, 1, true);
+
+    const char* view=std::getenv("CARE_VIEWPOINT_GOAL");
+    if (view && std::string(view)=="true") {
+      view_map_pub_=nh_.advertise<std_msgs::String>("/care_planner/viewpoint/map_update",16);
+      view_watch_sub_=nh_.subscribe("/care_planner/viewpoint/request",8,&ConfidenceMapNode::viewWatch,this);
+    }
+    const char* tracking = std::getenv("CARE_TRACKING_SAFETY_MARGIN");
+    if ((tracking && std::string(tracking)=="true") || tracking_diagnostic_only_) {
+      tracking_grid_ = care_confidence_map::TrackingEvidenceGrid::make(
+          nx_,ny_,nz_,{{x_min_,y_min_,z_min_}},resolution_);
+      tracking_pub_=nh_.advertise<sensor_msgs::PointCloud2>(tracking_diagnostic_only_ ? "/care_planner/diagnostics/tracking_evidence" : care_confidence_map::tracking_grid_topic,1);
+      tracking_nh_.setCallbackQueue(&tracking_queue_);
+      if (care_confidence_map::behavior_clock::simulationEnabled()) {
+        tracking_timer_sim = tracking_nh_.createTimer(ros::Duration(.015), [this](const ros::TimerEvent&) { publishTrackingGrid(); });
+      } else {
+        tracking_timer_ = tracking_nh_.createWallTimer(ros::WallDuration(.015), [this](const ros::WallTimerEvent&) { publishTrackingGrid(); });
+      }
+      tracking_spinner_.reset(new ros::AsyncSpinner(1,&tracking_queue_));
+
+    }
 
     if (observation_mode_ == "tof_ray")
     {
@@ -240,6 +343,7 @@ public:
     snapshot_instance_ = std::to_string(ros::WallTime::now().toNSec()) + ":" + std::to_string(getpid());
     snapshot_update_stamp_ = snapshot_clock_stamp_ = ros::Time::now();
     // All initialization (including optional prior refresh) precedes readers.
+    if (tracking_spinner_) tracking_spinner_->start();
     if (dedicated_queries) {
       query_spinner_.reset(new ros::AsyncSpinner(1, &query_queue_));
       query_spinner_->start();
@@ -859,6 +963,7 @@ private:
           p.y = static_cast<float>(y);
           p.z = static_cast<float>(z);
           p.confidence = 0.0f;
+          p.free_provenance.occupied();
           p.bootstrap_confidence = 0.0f;
           p.test_known_free_confidence = 0.0f;
           p.current_visibility = 0.0f;
@@ -1219,6 +1324,37 @@ private:
     }
     }
 
+    // Diagnostic matched-prior experiment: retain only cells already proven by
+    // the ordinary geometric bootstrap. This can remove numerical boundary
+    // cells, but can never add FREE evidence or alter sensor provenance.
+    const char* matched_prior = std::getenv("CARE_DIAGNOSTIC_PRIOR_CELL_FILTER");
+    if (matched_prior && *matched_prior && last_body_prior_skipped_samples_ == 0)
+    {
+      const char* diagnostic = std::getenv("CARE_DIAGNOSTIC_RUN");
+      if (!diagnostic || std::string(diagnostic) != "true")
+        throw std::runtime_error("Matched bootstrap cell filter is diagnostic-only");
+      boost::property_tree::ptree input;
+      boost::property_tree::read_json(matched_prior, input);
+      if (input.get<int>("grid_cells") != static_cast<int>(grid_points_.size()) ||
+          input.get<double>("resolution_m") != resolution_)
+        throw std::runtime_error("Matched bootstrap filter grid mismatch");
+      std::vector<bool> keep(grid_points_.size(), false);
+      int count = 0;
+      for (const auto& entry : input.get_child("cells"))
+      {
+        const int id = entry.second.get_value<int>();
+        if (id < 0 || id >= static_cast<int>(keep.size()) || keep[id] ||
+            grid_points_[id].bootstrap_confidence == 0.0f)
+          throw std::runtime_error("Matched prior must be a distinct subset of geometric bootstrap");
+        keep[id] = true;
+        ++count;
+      }
+      for (std::size_t id=0; id<keep.size(); ++id)
+        if (!keep[id]) grid_points_[id].bootstrap_confidence = 0.0f;
+      last_body_prior_updated_cells_ = count;
+      ROS_WARN_STREAM("[DIAGNOSTIC_PRIOR_FILTER] file=" << matched_prior << " retained_cells=" << count);
+    }
+
     std::ostringstream oss;
     oss << "reason=" << reason
         << ", geometry_backend=" << current_body_prior_geometry_backend_
@@ -1422,10 +1558,27 @@ private:
     }
   }
 
+  void viewWatch(const std_msgs::StringConstPtr& msg) {
+    try {
+      boost::property_tree::ptree data; std::istringstream input(msg->data);
+      boost::property_tree::read_json(input,data);
+      const auto id=data.get<uint64_t>("id"); const auto action=data.get<std::string>("action");
+      if(action=="end" && view_id_==id) { view_index_=-1;return; }
+      if(action!="offer" || !id || id<=view_id_) return;
+      const auto& row=data.get_child("center"); if(row.size()!=3) return;
+      double v[3];size_t j=0;for(const auto& item:row)v[j++]=item.second.get_value<double>();
+      int index=-1;if(!positionToGridIndex(tf2::Vector3(v[0],v[1],v[2]),index))return;
+      view_id_=id;view_index_=index;
+    } catch(const std::exception& e){ROS_WARN_STREAM("[VIEWPOINT_MAP] invalid watch: "<<e.what());}
+  }
+
   void rayObservationCallback(
       const sensor_msgs::PointCloud2ConstPtr& msg)
   {
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_, "ray_write",msg ? msg->header.stamp : ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    pipeline.acquired();
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     if (!msg || observation_mode_ != "tof_ray")
     {
@@ -1444,7 +1597,21 @@ private:
       return;
     }
 
+    struct ViewRay { int row=-1,sensor=-1; uint64_t source_ns=0; };
+    ViewRay view_free,view_hit;
+    const bool view_unknown=view_index_>=0 && effectiveConfidence(grid_points_[view_index_])<=.5f &&
+        effectiveOccupancy(grid_points_[view_index_])<=.5f;
+    const char* prior_trace_flag=std::getenv("CARE_PRIOR_DEPENDENCY_TRACE");
+    const bool prior_trace=prior_trace_flag && std::string(prior_trace_flag)=="true";
+    std::vector<int> prior_main_updates,prior_strict_updates;
+    if(prior_trace && prior_first_main_.size()!=grid_points_.size()) {
+      prior_first_main_.assign(grid_points_.size(),0);prior_first_strict_.assign(grid_points_.size(),0);
+    }
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
+    std::vector<uint8_t> strict_free_mask(near_guard_ ? grid_points_.size() : 0, 0);
+    // CARE_GUARD_READONLY_BEGIN
+    std::array<uint32_t,8> diag_total{},diag_denied{},diag_strict_denied{};
+    // CARE_GUARD_READONLY_END
     std::array<double,8> unseen;unseen.fill(-1.);
     std::vector<std::array<double,8>> residual_free_source(grid_points_.size(),unseen);
     const auto mark_residual_free=[&](int index,const tf2::Vector3& position,double source) {
@@ -1529,11 +1696,32 @@ private:
 
       // Optional additive fields. Missing/malformed source time is recorded
       // as invalid; it never changes preexisting occupancy/free semantics.
-      const sensor_msgs::PointField *sec_field=nullptr,*nsec_field=nullptr;
+      const sensor_msgs::PointField *sec_field=nullptr,*nsec_field=nullptr,*evidence_field=nullptr;
       int sec_fields=0,nsec_fields=0;
+      int evidence_fields=0;
       for(const auto& f:msg->fields) {
         if(f.name=="source_stamp_sec"){sec_field=&f;++sec_fields;}
         if(f.name=="source_stamp_nsec"){nsec_field=&f;++nsec_fields;}
+        if(f.name=="evidence_kind"){evidence_field=&f;++evidence_fields;}
+      }
+      if (evidence_fields && (!no_return_free_ || evidence_fields != 1 || !evidence_field ||
+          evidence_field->datatype != sensor_msgs::PointField::UINT8 ||
+          evidence_field->count != 1 || evidence_field->offset >= msg->point_step)) {
+        ROS_ERROR_THROTTLE(1., "[NO_RETURN_FREE] reject unconfigured or malformed evidence_kind");
+        return;
+      }
+      const sensor_msgs::PointField* near_fields[4] = {nullptr,nullptr,nullptr,nullptr};
+      if (near_guard_) {
+        const char* names[] = {"near_x","near_y","near_z","near_self"};
+        for (const auto& field : msg->fields) for (int j=0;j<4;++j) if(field.name==names[j]) {
+          if(near_fields[j]) return;
+          near_fields[j]=&field;
+        }
+        for(int j=0;j<4;++j) if(!near_fields[j] || near_fields[j]->count!=1 ||
+            near_fields[j]->datatype!=(j==3?sensor_msgs::PointField::UINT8:sensor_msgs::PointField::FLOAT32) ||
+            near_fields[j]->offset+(j==3?1:4)>msg->point_step) {
+          ROS_ERROR_THROTTLE(1.,"[TOF_NEAR_GUARD] missing measured near-point evidence");return;
+        }
       }
       const bool source_layout=sec_fields==1 && nsec_fields==1 && !msg->is_bigendian &&
           sec_field->datatype==sensor_msgs::PointField::UINT32 && nsec_field->datatype==sensor_msgs::PointField::UINT32 &&
@@ -1598,6 +1786,38 @@ private:
               source<=msg->header.stamp && source<=ros::Time::now() && msg->header.stamp<=ros::Time::now() &&
               (last_ray_observation_stamp_.isZero() || msg->header.stamp>=last_ray_observation_stamp_) && msg->header.frame_id==map_frame_;
         }
+        uint8_t kind = 0;
+        if (evidence_field) {
+          if (source_offset + msg->point_step > msg->data.size()) continue;
+          kind = msg->data[source_offset + evidence_field->offset];
+          if (kind > 2 || (kind != 0 && hit) || (kind == 0 && !hit) ||
+              (kind == 2 && !plane_source_valid)) continue;
+        }
+        bool near_allowed=true, strict_near_allowed=true;
+        if (near_guard_) {
+          float point[3];
+          for(int j=0;j<3;++j)std::memcpy(&point[j],msg->data.data()+source_offset+near_fields[j]->offset,4);
+          const auto self=msg->data[source_offset+near_fields[3]->offset];
+          if(self>1 || !std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) continue;
+          near_allowed=strict_near_allowed=self==1;
+          int near_index=-1;
+          if(!near_allowed && positionToGridIndex(tf2::Vector3(point[0],point[1],point[2]),near_index)) {
+            const auto& cell=grid_points_[near_index];
+            near_allowed=effectiveOccupancy(cell)<=.5f && effectiveConfidence(cell)>.5f;
+            const bool prior=(current_body_prior_active_ && cell.bootstrap_confidence>.5f) || cell.test_known_free_confidence>.5f;
+            strict_near_allowed=near_allowed && (prior ||
+                !cell.free_provenance.dependsOnNoReturn(msg->header.stamp.toSec(),temporal_decay_time_*std::log(2.)));
+          }
+        }
+        // CARE_GUARD_READONLY_BEGIN
+        if(map_pipeline_diagnostics_ && sensor_id>=0 && sensor_id<8) {
+          ++diag_total[sensor_id];
+          if(!near_allowed)++diag_denied[sensor_id];
+          if(!strict_near_allowed)++diag_strict_denied[sensor_id];
+        }
+        // CARE_GUARD_READONLY_END
+        using Evidence = care_confidence_map::RayFreeProvenance;
+        const auto evidence_bit = kind == 2 ? Evidence::no_return : Evidence::finite;
         const Eigen::Vector3d endpoint_eigen(endpoint.x(),endpoint.y(),endpoint.z());
         const bool plane_candidate=ground_support_loaded_ && std::abs(ground_support_.height(endpoint_eigen))<=ground_support_.association_band;
         const bool plane_compatible=ground_support_loaded_ && ground_support_.compatibleEndpoint(endpoint_eigen,plane_source_valid);
@@ -1616,7 +1836,7 @@ private:
             free_end=std::min(range,std::max(free_end,support_entry-1e-6));
           }
         }
-        if (free_end >= ray_free_start_range_)
+        if (near_allowed && free_end >= ray_free_start_range_)
         {
           for (double d = ray_free_start_range_;
                d < free_end;
@@ -1626,7 +1846,10 @@ private:
             int index = -1;
             if (positionToGridIndex(p, index))
             {
-              free_mask[static_cast<std::size_t>(index)] = 1;
+              free_mask[static_cast<std::size_t>(index)] |= evidence_bit;
+              if(near_guard_ && strict_near_allowed && kind!=2) strict_free_mask[index]=1;
+              if (index==view_index_ && view_unknown && (hit || kind == 2) && plane_source_valid && view_free.row<0)
+                view_free={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
               if(plane_source_valid)mark_residual_free(index,p,double(source_sec_value)+1e-9*double(source_nsec_value));
               if (index == watched_index)
               {
@@ -1643,10 +1866,10 @@ private:
         // The fixed step lattice can stop just outside the last free cell.
         // Include the conservative, plane-clipped free-segment endpoint itself;
         // it remains above the support envelope and carries the original time.
-        if(hit && plane_compatible && ground_partition_applied_ && free_end>ray_free_start_range_) {
+        if(near_allowed && hit && plane_compatible && ground_partition_applied_ && free_end>ray_free_start_range_) {
           int index=-1;
           if(positionToGridIndex(origin+direction*free_end,index)) {
-            free_mask[index]=1;
+            free_mask[index] |= Evidence::finite;
             mark_residual_free(index,origin+direction*free_end,double(source_sec_value)+1e-9*double(source_nsec_value));
           }
         }
@@ -1656,6 +1879,8 @@ private:
           if (hit)
           {
             occupied_mask[static_cast<std::size_t>(endpoint_index)] = 1;
+            if(endpoint_index==view_index_ && view_unknown && plane_source_valid && view_hit.row<0)
+              view_hit={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
             auto& evidence=packet_hits[endpoint_index];
             const float z=static_cast<float>(endpoint.z());
             if (!evidence.count) evidence.z_min=evidence.z_max=z;
@@ -1700,9 +1925,9 @@ private:
               hotspot_last_hit_origin[endpoint_index][sensor_id] = origin;
             }
           }
-          else
+          else if (!near_guard_ && kind != 2)
           {
-            free_mask[static_cast<std::size_t>(endpoint_index)] = 1;
+            free_mask[static_cast<std::size_t>(endpoint_index)] |= evidence_bit;
             if(plane_source_valid)mark_residual_free(endpoint_index,endpoint,double(source_sec_value)+1e-9*double(source_nsec_value));
             if (endpoint_index == watched_index)
             {
@@ -1841,6 +2066,7 @@ private:
         gp.source_time_valid_count=add(gp.source_time_valid_count,evidence.source_valid);
         gp.source_time_invalid_count=add(gp.source_time_invalid_count,evidence.source_invalid);
         gp.occupancy = 1.0f;
+        gp.free_provenance.occupied();
         gp.current_visibility = 1.0f;
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
@@ -1848,6 +2074,15 @@ private:
       }
       else if (free_mask[i] != 0)
       {
+        const bool no_return_only = free_mask[i] == care_confidence_map::RayFreeProvenance::no_return;
+        if (no_return_only && gp.occupancy > 0.5f) {
+          ++occupied_free_clear_suppressed;
+          continue;
+        }
+        if (no_return_free_)
+          gp.free_provenance.free(near_guard_ ? (strict_free_mask[i] ?
+              care_confidence_map::RayFreeProvenance::finite : care_confidence_map::RayFreeProvenance::no_return) :
+              free_mask[i], stamp_sec, temporal_decay_time_ * std::log(2.));
         // Static-world safety mode: free-space traversal may refresh
         // visibility/confidence, but it cannot erase a previously observed
         // occupied voxel. This prevents last-observation-wins false frees.
@@ -1867,7 +2102,37 @@ private:
         gp.current_visibility = 1.0f;
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
+        if(prior_trace && gp.occupancy<=.5f) {
+          if(!prior_first_main_[i]) {prior_first_main_[i]=stamp.toNSec();prior_main_updates.push_back(i);}
+          const bool finite=(free_mask[i]&care_confidence_map::RayFreeProvenance::finite) &&
+              (!near_guard_ || strict_free_mask[i]);
+          if(finite && !prior_first_strict_[i]) {prior_first_strict_[i]=stamp.toNSec();prior_strict_updates.push_back(i);}
+        }
         ++free_cells;
+      }
+    }
+
+    // CARE_GUARD_READONLY_BEGIN
+    if(map_pipeline_diagnostics_)for(int head=0;head<8;++head)
+      ROS_INFO_STREAM("[NEAR_GUARD_COUNTS] source_ns=" << stamp.toNSec() << " head=" << head
+          << " rays=" << diag_total[head] << " denied=" << diag_denied[head]
+          << " strict_denied=" << diag_strict_denied[head]);
+    // CARE_GUARD_READONLY_END
+    if (view_unknown && (view_hit.row>=0 || view_free.row>=0) && !snapshot_clock_fault_ &&
+        !snapshot_evidence_fault_ && effectiveConfidence(grid_points_[view_index_])>.5f) {
+      const bool hit=occupied_mask[view_index_]!=0;
+      const auto& witness=hit?view_hit:view_free;
+      if(witness.row>=0) {
+        unsigned char hash[SHA256_DIGEST_LENGTH];
+        SHA256(msg->data.data(),msg->data.size(),hash);
+        std::ostringstream out;
+        out<<"id="<<view_id_<<" instance="<<snapshot_instance_<<" revision="<<snapshot_revision_
+           <<" map_ns="<<ros::Time::now().toNSec()<<" fused_ns="<<msg->header.stamp.toNSec()
+           <<" source_ns="<<witness.source_ns<<" sensor="<<witness.sensor<<" row="<<witness.row
+           <<" flat="<<view_index_<<" state="<<(hit?"occupied":"free")<<" filtered_sha=";
+        for(auto b:hash)out<<std::hex<<std::setw(2)<<std::setfill('0')<<int(b);
+        std_msgs::String evidence; evidence.data=out.str(); view_map_pub_.publish(evidence);
+        ROS_INFO_STREAM("[VIEWPOINT_MAP] "<<evidence.data);
       }
     }
 
@@ -2072,6 +2337,13 @@ private:
 
     applyTemporalDecay(stamp);
 
+    if(prior_trace) {
+      std::ostringstream record;record<<"[PRIOR_FIRST_FREE] source_ns="<<stamp.toNSec()<<" main=";
+      for(size_t j=0;j<prior_main_updates.size();++j){if(j)record<<',';record<<prior_main_updates[j];}
+      record<<" strict=";
+      for(size_t j=0;j<prior_strict_updates.size();++j){if(j)record<<',';record<<prior_strict_updates[j];}
+      ROS_INFO_STREAM(record.str());
+    }
     last_ray_observation_received_ = ros::Time::now();
     last_ray_observation_stamp_ = stamp;
     ++ray_packet_count_;
@@ -2172,11 +2444,214 @@ private:
     snapshot_update_stamp_ = now;
   }
 
+  void queueReceipt(std::function<void()> operation) noexcept {
+    if(!care_confidence_map::snapshotReceiptEnabled())return;
+    try {
+      std::lock_guard<std::mutex> lock(receipt_queue_mutex_);
+      if(receipt_queue_stop_ || receipt_queue_.size()>=512) {
+        ROS_ERROR_THROTTLE(1.,"[DR_SNAPSHOT] diagnostic queue overflow; capture unqualified");return;
+      }
+      receipt_queue_.push_back(std::move(operation));
+      if(!receipt_worker_.joinable())receipt_worker_=std::thread([this] {
+        while(true) {
+          std::function<void()> work;
+          {std::unique_lock<std::mutex> lock(receipt_queue_mutex_);
+           receipt_queue_ready_.wait(lock,[this]{return receipt_queue_stop_ || !receipt_queue_.empty();});
+           if(receipt_queue_.empty() && receipt_queue_stop_)break;
+           work=std::move(receipt_queue_.front());receipt_queue_.pop_front();}
+          try{work();}catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] async recording failed="<<e.what());}
+        }
+      });
+      receipt_queue_ready_.notify_one();
+    }catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] queue failed="<<e.what());}
+  }
+
+  std::string currentReceiptIdentity() noexcept {
+    if(!care_confidence_map::snapshotReceiptEnabled())return "";
+    const auto view=std::atomic_load(&immutable_query_view_);
+    if(view && view->revision==snapshot_revision_ && view->epoch==snapshot_epoch_)return view->receipt_hash;
+    // A missing immutable publication must remain visible as missing evidence;
+    // recording is never allowed to select a different map for control.
+    ROS_ERROR_THROTTLE(1.,"[DR_SNAPSHOT] exact immutable view unavailable; capture unqualified");return "";
+  }
+
+  std::string recordFloatSnapshotImpl(const std::vector<GridPoint>& cells,const std::string& instance,
+      uint64_t epoch,uint64_t revision,bool prior_active,const std::string& key) {
+    if(!care_confidence_map::snapshotReceiptEnabled())return "";
+    const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+    if(!prefix || !*prefix){ROS_ERROR_THROTTLE(1.,"[DR_SNAPSHOT] missing output prefix");return "";}
+    std::string bytes;bytes.reserve(cells.size()*64);
+    using care_confidence_map::receiptScalar;
+    receiptScalar(bytes,uint32_t(1));receiptScalar(bytes,resolution_);
+    receiptScalar(bytes,x_min_);receiptScalar(bytes,y_min_);receiptScalar(bytes,z_min_);
+    receiptScalar(bytes,nx_);receiptScalar(bytes,ny_);receiptScalar(bytes,nz_);
+    receiptScalar(bytes,temporal_decay_time_);receiptScalar(bytes,uint8_t(prior_active));
+    for(const auto& v:cells) {
+      receiptScalar(bytes,v.x);receiptScalar(bytes,v.y);receiptScalar(bytes,v.z);
+      receiptScalar(bytes,v.confidence);receiptScalar(bytes,v.bootstrap_confidence);
+      receiptScalar(bytes,v.test_known_free_confidence);receiptScalar(bytes,v.current_visibility);
+      receiptScalar(bytes,v.occupancy);receiptScalar(bytes,v.last_seen_time);
+      receiptScalar(bytes,v.residual_confidence);receiptScalar(bytes,v.residual_visibility);
+      receiptScalar(bytes,v.residual_occupancy);receiptScalar(bytes,v.residual_last_seen);
+      for(double t:v.residual_child_seen)receiptScalar(bytes,t);
+      receiptScalar(bytes,v.residual_seen_mask);receiptScalar(bytes,v.residual_required_mask);
+      receiptScalar(bytes,v.free_provenance.last_finite);receiptScalar(bytes,uint8_t(v.free_provenance.only_no_return));
+    }
+    const auto hash=care_confidence_map::receiptHash(bytes);
+    std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+    if(snapshot_receipt_hashes_.insert(instance+":"+hash).second) {
+      std::string compressed(LZ4_compressBound(bytes.size()),'\0');
+      const int size=LZ4_compress_default(bytes.data(),&compressed[0],bytes.size(),compressed.size());
+      std::ofstream journal(std::string(prefix)+".lz4blocks",std::ios::binary|std::ios::app);
+      const auto offset=journal.tellp();uint64_t raw_size=bytes.size(),packed_size=size>0?size:0;
+      journal.write(reinterpret_cast<const char*>(&raw_size),sizeof(raw_size));
+      journal.write(reinterpret_cast<const char*>(&packed_size),sizeof(packed_size));
+      if(size>0)journal.write(compressed.data(),size);journal.flush();
+      std::ofstream index(std::string(prefix)+".index.jsonl",std::ios::app);
+      index<<"{\"schema\":\"r18_float_snapshot_v1_le\",\"instance\":\""<<instance
+           <<"\",\"epoch\":"<<epoch<<",\"revision\":"<<revision<<",\"sha256\":\""<<hash
+           <<"\",\"offset\":"<<offset<<",\"raw_bytes\":"<<raw_size<<",\"packed_bytes\":"<<packed_size<<"}\n";
+      if(!journal || !index || size<=0)ROS_ERROR("[DR_SNAPSHOT] journal write failed; capture unqualified");
+    }
+    std::ofstream versions(std::string(prefix)+".versions.jsonl",std::ios::app);
+    versions<<"{\"snapshot_key\":\""<<key<<"\",\"instance\":\""<<instance<<"\",\"epoch\":"<<epoch<<",\"revision\":"<<revision
+      <<",\"sha256\":\""<<hash<<"\",\"ros_ns\":\""<<ros::Time::now().toNSec()<<"\"}\n";
+    return hash;
+  }
+
+  template<class Request,class Response> void recordQueryReceipt(const char* service,
+      const std::string& hash,const Request& req,const Response& res) noexcept {
+    try { recordQueryReceiptImpl(service,hash,req,res); }
+    catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] query_recording_failed="<<e.what());}
+  }
+  template<class Request,class Response> void recordQueryReceiptImpl(const char* service,
+      const std::string& hash,const Request& req,const Response& res) {
+    if(!care_confidence_map::snapshotReceiptEnabled())return;
+    const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");if(!prefix)return;
+    std::vector<uint8_t> in(ros::serialization::serializationLength(req)),out(ros::serialization::serializationLength(res));
+    ros::serialization::OStream si(in.data(),in.size()),so(out.data(),out.size());
+    ros::serialization::serialize(si,req);ros::serialization::serialize(so,res);
+    std::lock_guard<std::mutex> receipt_lock(snapshot_query_receipt_mutex_);
+    std::ofstream f(std::string(prefix)+".queries.jsonl",std::ios::app);
+    f<<"{\"service\":\""<<service<<"\",\"snapshot_key\":\""<<hash
+      <<"\",\"request_sha256\":\""<<care_confidence_map::receiptHash(std::string(in.begin(),in.end()))
+      <<"\",\"response_sha256\":\""<<care_confidence_map::receiptHash(std::string(out.begin(),out.end()))
+      <<"\",\"ros_ns\":\""<<ros::Time::now().toNSec()<<"\",\"wall_ns\":\""<<ros::WallTime::now().toNSec()<<"\"}\n";
+  }
+
+  void publishImmutableQueryView() noexcept {
+    if(!immutable_query_enabled_)return;
+    try {
+      auto next=std::make_shared<ImmutableQueryView>();
+      next->cells=grid_points_;
+      next->instance=snapshot_instance_;next->epoch=snapshot_epoch_;next->revision=snapshot_revision_;
+      next->update_stamp=snapshot_update_stamp_;next->clock_stamp=snapshot_clock_stamp_;
+      next->clock_fault=snapshot_clock_fault_;next->evidence_fault=snapshot_evidence_fault_;
+      next->prior_active=current_body_prior_active_;
+      if(care_confidence_map::snapshotReceiptEnabled())next->receipt_hash=next->instance+":view:"+std::to_string(++receipt_view_sequence_);
+      std::shared_ptr<const ImmutableQueryView> frozen=next;
+      std::atomic_store(&immutable_query_view_,frozen);
+      if(care_confidence_map::snapshotReceiptEnabled())queueReceipt([this,frozen] {
+        recordFloatSnapshotImpl(frozen->cells,frozen->instance,frozen->epoch,frozen->revision,frozen->prior_active,frozen->receipt_hash);
+      });
+    } catch(const std::exception& error) {
+      // No stale-success fallback after a failed publication. The legacy
+      // synchronized path remains the authoritative fail-closed fallback.
+      std::atomic_store(&immutable_query_view_,std::shared_ptr<const ImmutableQueryView>());
+      ROS_ERROR_STREAM("[IMMUTABLE_MAP_SNAPSHOT] publication_failed="<<error.what());
+    }
+  }
+
+  bool handleImmutableQuerySnapshot(
+      care_confidence_map::QueryConfidenceSnapshot::Request& req,
+      care_confidence_map::QueryConfidenceSnapshot::Response& res) {
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_,"snapshot_query_immutable",ros::Time());
+    const auto view=std::atomic_load(&immutable_query_view_);
+    if(!view)return false;
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_snapshot_immutable",view->receipt_hash,req,res);}};
+    ros::Time now;
+    {
+      // Readers serialize only their clock observation, never against map
+      // integration. A rewind uses the existing sticky-fault implementation.
+      std::lock_guard<std::mutex> clock_lock(immutable_query_clock_mutex_);
+      now=ros::Time::now();
+      if(now<immutable_query_last_clock_ || now<view->clock_stamp)return false;
+      immutable_query_last_clock_=now;
+    }
+    pipeline.acquired();
+    res.instance = view->instance; res.epoch = view->epoch;
+    res.revision = view->revision; res.snapshot_stamp = now;
+    res.map_update_stamp = view->update_stamp; res.frame = map_frame_;
+    res.resolution = resolution_;
+    res.map_min.x = x_min_; res.map_min.y = y_min_; res.map_min.z = z_min_;
+    res.map_max.x = x_max_; res.map_max.y = y_max_; res.map_max.z = z_max_;
+    res.grid_size[0] = nx_; res.grid_size[1] = ny_; res.grid_size[2] = nz_;
+    res.observation_mode = observation_mode_; res.clock_fault = view->clock_fault;
+    res.future_free_space_guaranteed = false;
+    res.horizon_s = req.horizon_s; res.temporal_decay_time = temporal_decay_time_;
+    const auto n = req.points.size();
+    res.inside_map.assign(n, 0); res.confidence_now.assign(n, 0.);
+    res.confidence_at_horizon.assign(n, 0.); res.occupancy.assign(n, 0.);
+    res.last_seen_s.assign(n, -1.); res.provenance.assign(n, 0);
+    res.model_free_at_horizon.assign(n, 0);
+    res.valid = false;
+    if (!std::isfinite(req.horizon_s) || req.horizon_s < 0. ||
+        !std::isfinite(now.toSec() + req.horizon_s) ||
+        !std::isfinite(req.minimum_confidence) || req.minimum_confidence <= 0. ||
+        req.minimum_confidence > 1.) { res.reason = "invalid_request"; return true; }
+    if (now.isZero() || view->clock_fault || view->evidence_fault ||
+        !std::isfinite(temporal_decay_time_) || temporal_decay_time_ <= 0.) {
+      res.reason = "invalid_evidence_time_restart_required"; return true;
+    }
+    if (!req.expected_instance.empty() &&
+        (req.expected_instance != res.instance || req.expected_epoch != res.epoch ||
+         req.expected_revision != res.revision)) {
+      res.reason = "version_mismatch"; return true;
+    }
+    for (size_t i=0; i<n; ++i) {
+      const auto& p = req.points[i];
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      // Bound finite coordinates before llround/integer conversion. This API
+      // treats the configured map bounds strictly; never certify a clipped box.
+      if (p.x < x_min_ || p.x > x_max_ || p.y < y_min_ || p.y > y_max_ ||
+          p.z < z_min_ || p.z > z_max_) continue;
+      int index = -1;
+      if (!positionToGridIndex(tf2::Vector3(p.x,p.y,p.z), index)) continue;
+      const auto& v = view->cells[index];
+      res.inside_map[i] = 1; res.occupancy[i] = effectiveOccupancy(v);
+      const double last_seen=effectiveLastSeen(v);
+      res.last_seen_s[i] = last_seen;
+      // Recompute decay at the query time, even if cached visibility is stale.
+      const bool sensor = last_seen >= 0. && last_seen <= now.toSec();
+      const double age = sensor ? now.toSec()-last_seen : 0.;
+      const double sensor_now = sensor ? std::exp(-age/temporal_decay_time_) : 0.;
+      const double sensor_end = sensor ? std::exp(-(age+req.horizon_s)/temporal_decay_time_) : 0.;
+      const double bootstrap = view->prior_active ? v.bootstrap_confidence : 0.;
+      const double prior = std::max(bootstrap, static_cast<double>(v.test_known_free_confidence));
+      res.provenance[i] = (sensor ? 1 : 0) | (bootstrap > 0. ? 2 : 0) |
+                          (v.test_known_free_confidence > 0. ? 4 : 0);
+      res.confidence_now[i] = std::max(sensor_now, prior);
+      res.confidence_at_horizon[i] = std::max(sensor_end, prior);
+      res.model_free_at_horizon[i] = effectiveOccupancy(v) <= .5f &&
+          std::max(sensor_end, prior) >= req.minimum_confidence;
+    }
+    res.valid = true;
+    res.reason = "conditional_projection_no_future_lease";
+    return true;
+  }
+
   bool handleQuerySnapshot(
       care_confidence_map::QueryConfidenceSnapshot::Request& req,
       care_confidence_map::QueryConfidenceSnapshot::Response& res)
   {
+    if(immutable_query_enabled_ && handleImmutableQuerySnapshot(req,res))return true;
+    MapPipelineTrace pipeline(map_pipeline_diagnostics_, "snapshot_query",ros::Time());
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    pipeline.acquired();
+    const auto receipt_hash=currentReceiptIdentity();
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_snapshot_locked",receipt_hash,req,res);}};
     const ros::Time now = ros::Time::now();
     observeSnapshotClock(now);
     res.instance = snapshot_instance_; res.epoch = snapshot_epoch_;
@@ -2246,6 +2721,9 @@ private:
   {
     // One current, coherent map version per response; no cached SAFE answer.
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    const auto receipt_hash=currentReceiptIdentity();
+    struct ReceiptEnd {std::function<void()> call;~ReceiptEnd(){call();}} receipt_end{
+      [&]{recordQueryReceipt("query_confidence",receipt_hash,req,res);}};
     res.confidence.clear();
     res.current_visibility.clear();
     res.inside_map.clear();
@@ -2450,6 +2928,7 @@ private:
       std_srvs::Trigger::Response& res)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     std::string message;
     const bool ok = refreshCurrentBodyPrior(
@@ -2465,6 +2944,7 @@ private:
       std_srvs::Trigger::Response& res)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     std::size_t cleared_cells = 0;
     std::size_t preserved_sensor_cells = 0;
@@ -3070,9 +3550,72 @@ private:
     return ready_count > 0;
   }
 
+  void publishTrackingGrid() {
+    const bool publish_strict = no_return_free_ && strict_grid_pub_.getNumSubscribers();
+    if (!tracking_pub_.getNumSubscribers() && !publish_strict) return;
+    const bool trace=care_confidence_map::trackingInputTraceEnabled();
+    const auto enter=trace?ros::SteadyTime::now():ros::SteadyTime();
+    std::lock_guard<std::mutex> lock(map_query_mutex_);
+    const auto acquired=trace?ros::SteadyTime::now():ros::SteadyTime();
+    const ros::Time now=ros::Time::now();
+    if (!tracking_diagnostic_only_) observeSnapshotClock(now);
+    if (now.isZero() || snapshot_clock_fault_ || snapshot_evidence_fault_ ||
+        observation_mode_!="tof_ray" || !(temporal_decay_time_>0.)) return;
+    tracking_grid_.header.stamp=now;
+    tracking_grid_.header.frame_id=map_frame_;
+    // Same native prior, hit veto and sensor-decay law as query_snapshot.
+    // Require the cell to stay above 0.5 through the maximum reader age.
+    const double last_free_age=temporal_decay_time_*std::log(2.)-care_confidence_map::tracking_grid_max_age_s;
+    size_t i=0;
+    for (int x=0;x<nx_;++x) for(int y=0;y<ny_;++y) {
+      auto* state=&tracking_grid_.data[care_confidence_map::TrackingEvidenceGrid::offset(tracking_grid_,x,y,0)];
+      for(int z=0;z<nz_;++z,++i) {
+        const auto& cell=grid_points_[i];
+        const double seen=effectiveLastSeen(cell), age=now.toSec()-seen;
+        const bool free=(current_body_prior_active_ && cell.bootstrap_confidence>.5f) ||
+            cell.test_known_free_confidence>.5f || (seen>=0. && age>=0. && age<last_free_age);
+        state[z]=effectiveOccupancy(cell)>.5f ? 2 : free ? 1 : 0;
+      }
+    }
+    const auto send=trace?ros::SteadyTime::now():ros::SteadyTime();
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      const auto hash=currentReceiptIdentity();
+      if(care_confidence_map::snapshotVersionsEnabled())care_confidence_map::stampSnapshotVersion(tracking_grid_,care_confidence_map::receiptVersion(hash));
+      const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+      if(prefix) {
+        std::lock_guard<std::mutex> receipt_lock(snapshot_query_receipt_mutex_);
+        std::ofstream f(std::string(prefix)+".tracking.jsonl",std::ios::app);
+        f<<"{\"instance\":\""<<snapshot_instance_<<"\",\"epoch\":"<<snapshot_epoch_<<",\"revision\":"<<snapshot_revision_
+          <<",\"snapshot_key\":\""<<hash<<"\",\"map_version\":\""<<care_confidence_map::snapshotVersion(tracking_grid_)<<"\",\"tracking_bytes_sha256\":\""
+          <<care_confidence_map::receiptHash(std::string(tracking_grid_.data.begin(),tracking_grid_.data.end()))
+          <<"\",\"map_stamp_ns\":\""<<now.toNSec()<<"\"}\n";
+      }
+    }
+    tracking_pub_.publish(tracking_grid_);
+    if (publish_strict) {
+      auto shadow = tracking_grid_;
+      size_t cell_id = 0;
+      for (int x=0; x<nx_; ++x) for (int y=0; y<ny_; ++y) {
+        auto* state = &shadow.data[care_confidence_map::TrackingEvidenceGrid::offset(shadow,x,y,0)];
+        for (int z=0; z<nz_; ++z, ++cell_id) {
+          const auto& cell = grid_points_[cell_id];
+          const bool independent_prior = (current_body_prior_active_ && cell.bootstrap_confidence > .5f) ||
+                                         cell.test_known_free_confidence > .5f;
+          if (state[z] == 1 && !independent_prior &&
+              cell.free_provenance.dependsOnNoReturn(now.toSec(), last_free_age)) state[z] = 0;
+        }
+      }
+      strict_grid_pub_.publish(shadow);
+    }
+    if (trace) ROS_INFO_STREAM("[TRACKING_GRID_STAGE] source_ns="<<now.toNSec()<<" revision="<<snapshot_revision_
+                               <<" entered_mono_ns="<<enter.toNSec()<<" acquired_mono_ns="<<acquired.toNSec()
+                               <<" send_mono_ns="<<send.toNSec());
+  }
+
   void updateTimerCallback(const ros::TimerEvent&)
   {
     std::lock_guard<std::mutex> lock(map_query_mutex_);
+    QueryViewCommit commit(this);
     markSnapshotWrite(ros::Time::now());
     const ros::Time now = ros::Time::now();
 
@@ -3112,7 +3655,38 @@ private:
     publishCurrentBodyPriorMarkers();
 
     sensor_msgs::PointCloud2 cloud = makeGridPointCloudMsg();
+    if(care_confidence_map::snapshotVersionsEnabled())care_confidence_map::stampSnapshotVersion(cloud,care_confidence_map::receiptVersion(currentReceiptIdentity()));
     pointcloud_pub_.publish(cloud);
+    if(care_confidence_map::snapshotReceiptEnabled()) {
+      auto frozen_cloud=std::make_shared<sensor_msgs::PointCloud2>(std::move(cloud));
+      const auto instance=snapshot_instance_;const auto epoch=snapshot_epoch_,revision=snapshot_revision_;
+      queueReceipt([this,frozen_cloud,instance,epoch,revision] {
+      const auto& cloud=*frozen_cloud;
+      // Preserve the EXACT float-confidence PointCloud2 consumed by GCDF.
+      // Serialization is diagnostic; the original message was already published.
+      try {
+        const char* prefix=std::getenv("CARE_AUDIT_SNAPSHOT_PREFIX");
+        if(prefix) {
+          std::vector<uint8_t> wire(ros::serialization::serializationLength(cloud));
+          ros::serialization::OStream stream(wire.data(),wire.size());ros::serialization::serialize(stream,cloud);
+          const std::string bytes(wire.begin(),wire.end());
+          std::string packed(LZ4_compressBound(bytes.size()),'\0');
+          const int n=LZ4_compress_default(bytes.data(),&packed[0],bytes.size(),packed.size());
+          std::lock_guard<std::mutex> receipt_lock(snapshot_receipt_mutex_);
+          std::ofstream journal(std::string(prefix)+".clouds.lz4blocks",std::ios::binary|std::ios::app);
+          const auto offset=journal.tellp();uint64_t raw=bytes.size(),stored=n>0?n:0;
+          journal.write(reinterpret_cast<const char*>(&raw),8);journal.write(reinterpret_cast<const char*>(&stored),8);
+          if(n>0)journal.write(packed.data(),n);journal.flush();
+          std::ofstream index(std::string(prefix)+".clouds.jsonl",std::ios::app);
+          index<<"{\"instance\":\""<<instance<<"\",\"epoch\":"<<epoch
+               <<",\"revision\":"<<revision<<",\"map_stamp_ns\":\""<<cloud.header.stamp.toNSec()
+               <<"\",\"sha256\":\""<<care_confidence_map::receiptHash(bytes)<<"\",\"offset\":"<<offset
+               <<",\"raw_bytes\":"<<raw<<",\"packed_bytes\":"<<stored<<"}\n";
+          if(!journal || !index || n<=0)ROS_ERROR("[DR_SNAPSHOT] cloud recording failed; capture unqualified");
+        }
+      }catch(const std::exception& e){ROS_ERROR_STREAM("[DR_SNAPSHOT] cloud recording failed="<<e.what());}
+      });
+    }
 
     e3_summary_pub_.publish(makeE3SummaryMsg(ros::Time::now()));
   }
@@ -3200,7 +3774,34 @@ private:
   ros::NodeHandle query_nh_;
   ros::CallbackQueue query_queue_;
   std::unique_ptr<ros::AsyncSpinner> query_spinner_;
+  uint64_t view_id_=0; int view_index_=-1;
+  ros::Subscriber view_watch_sub_; ros::Publisher view_map_pub_;
+  ros::NodeHandle tracking_nh_;
+  ros::CallbackQueue tracking_queue_;
+  std::unique_ptr<ros::AsyncSpinner> tracking_spinner_;
+  ros::WallTimer tracking_timer_;
+  ros::Timer tracking_timer_sim;
+  ros::Publisher tracking_pub_;
+  ros::Publisher strict_grid_pub_;
+  bool no_return_free_ = false;
+  std::vector<uint64_t> prior_first_main_,prior_first_strict_;
+  bool near_guard_ = false;
+  bool map_pipeline_diagnostics_ = false;
+  bool tracking_diagnostic_only_ = false;
+  sensor_msgs::PointCloud2 tracking_grid_;
+  bool immutable_query_enabled_=false;
+  std::shared_ptr<const ImmutableQueryView> immutable_query_view_;
+  std::mutex immutable_query_clock_mutex_;
+  ros::Time immutable_query_last_clock_;
   std::mutex map_query_mutex_;
+  std::mutex snapshot_receipt_mutex_,snapshot_query_receipt_mutex_;
+  std::set<std::string> snapshot_receipt_hashes_;
+  std::thread receipt_worker_;
+  std::mutex receipt_queue_mutex_;
+  std::condition_variable receipt_queue_ready_;
+  std::deque<std::function<void()>> receipt_queue_;
+  bool receipt_queue_stop_=false;
+  std::atomic<std::uint64_t> receipt_view_sequence_{0};
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;

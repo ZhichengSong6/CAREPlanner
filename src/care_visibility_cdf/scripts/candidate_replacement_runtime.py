@@ -11,6 +11,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
+from task_deadlines import task_now, simulation_deadlines
 from bounded_visibility_recovery import region_key
 from observation_identity import observation_region_token, observation_token
 from observation_identity import observation_target_state
@@ -236,8 +237,13 @@ class CandidateReplacement:
             'audited_trajectory_stamp_ns')) + (tuple(sorted(
                 tuple(float(x) for x in p) for p in event['points'])),)
 
+    def _offered_age(self, pending):
+        if simulation_deadlines():
+            return self.now() - pending['offered_task']
+        return time.monotonic() - pending['offered_wall']
+
     def _prune_triggers_locked(self):
-        now, wall = self.now(), time.monotonic()
+        now, wall = self.now(), task_now(self.now)
         self.recent_triggers = {key: value for key, value in self.recent_triggers.items()
             if 0. <= now-value['query_ros_s'] <= value['max_age'] and
             wall < value['expires_wall']}
@@ -249,7 +255,7 @@ class CandidateReplacement:
         if identity not in self.recent_triggers:
             self.recent_triggers[identity] = dict(query_ros_s=event['query_ros_s'],
                 max_age=1.0 if event['reason'] in PLANNER_TARGET_REPLACEMENT_REASONS else .5,
-                expires_wall=(time.monotonic() if received_wall is None else received_wall)+1.25)
+                expires_wall=(task_now(self.now) if received_wall is None else received_wall)+1.25)
 
     def _can_defer_trigger_locked(self, event):
         p = self.pending
@@ -273,7 +279,7 @@ class CandidateReplacement:
             return
         event = waiting['event']
         if (not 0. <= self.now()-event['query_ros_s'] <= 1.0 or
-                time.monotonic() >= waiting['expires_wall']):
+                task_now(self.now) >= waiting['expires_wall']):
             self.waiting_qp_trigger = None
             self.log('qp_trigger_deferred_expired',
                 query_stamp_ns=event['query_stamp_ns'],
@@ -286,7 +292,7 @@ class CandidateReplacement:
             lock = self.qp_owner_lock
             if lock is None:
                 return None
-            if time.monotonic() >= lock['expires_wall']:
+            if task_now(self.now) >= lock['expires_wall']:
                 self._release_qp_owner_locked('owner_lock_timeout')
                 return None
             return int(lock['owner_id'])
@@ -310,7 +316,7 @@ class CandidateReplacement:
             mode_epoch=int(event['mode_epoch']),
             observation_token=str(event['observation_token']),
             stage='reservation',
-            expires_wall=time.monotonic()+4.0)
+            expires_wall=task_now(self.now)+4.0)
         if restored_from is not None:
             self.log('qp_replacement_owner_restored', active_id=owner_id,
                      displaced_id=int(restored_from),
@@ -370,7 +376,7 @@ class CandidateReplacement:
                 for oid in tracked_ids},
             previous_q=np.asarray(published['q_vis']).copy(),
             previous_target=observation_target_state(published),
-            offered_wall=time.monotonic(), reason=reason)
+            offered_wall=time.monotonic(), offered_task=task_now(self.now), reason=reason)
         self._remember_trigger_locked(event)
         trigger_raw = int(event.get('raw_candidate_stamp_ns', 0))
         self.send(
@@ -406,7 +412,7 @@ class CandidateReplacement:
                 for oid in tracked_ids},
             previous_q=np.asarray(published['q_vis']).copy(),
             previous_target=observation_target_state(published),
-            offered_wall=time.monotonic(), reason=reason)
+            offered_wall=time.monotonic(), offered_task=task_now(self.now), reason=reason)
         trigger_raw = int(event.get('raw_candidate_stamp_ns', 0))
         self.send(
             'action=reserve_owner request_id={} reason={} '
@@ -475,6 +481,7 @@ class CandidateReplacement:
                      obligation_id=fields.get('obligation_id', 'unknown'))
 
         received_wall = time.monotonic() if _deferred is None else _deferred['received_wall']
+        received_task = task_now(self.now) if _deferred is None else _deferred.get('received_task', received_wall)
         fields = {}
         try:
             for word in text.split():
@@ -537,7 +544,7 @@ class CandidateReplacement:
             if _deferred is None and self.waiting_qp_trigger is not None:
                 reject('different_qp_trigger_already_waiting')
                 return
-            if time.monotonic() >= received_wall+1.25:
+            if task_now(self.now) >= received_task+1.25:
                 reject('trigger_transport_expired')
                 return
             if len(self.recent_triggers) >= 64 and identity not in self.recent_triggers:
@@ -555,8 +562,8 @@ class CandidateReplacement:
                         self.waiting_qp_trigger = dict(
                             text=text, event=event, identity=identity,
                             received_wall=received_wall,
-                            expires_wall=received_wall+1.25)
-                        self._remember_trigger_locked(event, received_wall)
+                            received_task=received_task, expires_wall=received_task+1.25)
+                        self._remember_trigger_locked(event, received_task)
                         self.log('qp_trigger_deferred',
                                  request_id=self.pending['request_id'],
                                  pending_reason=self.pending['reason'],
@@ -833,7 +840,7 @@ class CandidateReplacement:
                 live = {int(ob['id']) for ob in self.node._obligations}
                 if owner not in live:
                     self._release_qp_owner_locked('owner_obligation_resolved')
-                elif time.monotonic() >= self.qp_owner_lock['expires_wall']:
+                elif task_now(self.now) >= self.qp_owner_lock['expires_wall']:
                     self._release_qp_owner_locked('owner_lock_timeout')
             if self.pending is None:
                 return
@@ -844,7 +851,7 @@ class CandidateReplacement:
                          processing_delay_wall_s=p['first_process_wall']-p['offered_wall'],
                          grant_received_wall=p.get('grant_received_wall'))
             if self.grant is None and 'generation_grant' not in p:
-                if time.monotonic()-p['offered_wall'] > 3.:
+                if self._offered_age(p) > 3.:
                     self.pending = None
                     self.log('reservation_timeout', request_id=p['request_id'])
                     if p['reason'] in PLANNER_TARGET_REPLACEMENT_REASONS:
@@ -866,7 +873,7 @@ class CandidateReplacement:
                 except (ValueError, KeyError, OverflowError) as exc:
                     self._finish_generation(p, grant, 'generation_error', dict(error=str(exc)))
                     return
-                if self.now() >= int(grant['deadline_ns'])*1e-9 or time.monotonic()-p['offered_wall'] >= 2.5:
+                if self.now() >= int(grant['deadline_ns'])*1e-9 or self._offered_age(p) >= 2.5:
                     self._finish_generation(p, grant, 'generation_expired', dict(stage='waiting_for_stable_seed'))
                     return
                 with self.node._schedule_publish_lock, self.node._obligation_lock:
@@ -906,7 +913,7 @@ class CandidateReplacement:
             if new_token.startswith('care_obs_v1_') and self.qp_owner_lock is not None:
                 self.qp_owner_lock['observation_token'] = new_token
                 self.qp_owner_lock['stage'] = 'hard_qp'
-                self.qp_owner_lock['expires_wall'] = time.monotonic()+4.0
+                self.qp_owner_lock['expires_wall'] = task_now(self.now)+4.0
             else:
                 self._release_qp_owner_locked(reason)
         self.send('action=finish request_id={} new_token={} generation_result={}'.format(
@@ -931,7 +938,7 @@ class CandidateReplacement:
                     not 0 <= int(grant['attempts']) <= 5 or
                     not 0 <= int(grant['segments']) < 6):
                 raise ValueError('invalid owner-promotion grant')
-            if self.now() >= deadline or time.monotonic()-p['offered_wall'] >= 2.5:
+            if self.now() >= deadline or self._offered_age(p) >= 2.5:
                 reason = 'owner_promotion_expired'
                 return
             with n._schedule_publish_lock:
@@ -1000,7 +1007,7 @@ class CandidateReplacement:
                     self.qp_owner_lock = dict(
                         owner_id=cid, mode_epoch=int(p['event']['mode_epoch']),
                         observation_token=new_token, stage='hard_qp',
-                        expires_wall=time.monotonic()+4.0)
+                        expires_wall=task_now(self.now)+4.0)
                     reason = 'ancestor_owner_restored_requires_existing_gates'
                 else:
                     reason = 'owner_promotion_applied_requires_existing_gates'
@@ -1023,7 +1030,7 @@ class CandidateReplacement:
         try:
             deadline = int(grant['deadline_ns'])*1e-9
             self._validate_generation_grant(p, grant)
-            if self.now() >= deadline or time.monotonic()-p['offered_wall'] >= 2.5:
+            if self.now() >= deadline or self._offered_age(p) >= 2.5:
                 reason = 'generation_expired'; return
             with n._schedule_publish_lock:
                 with n._obligation_lock:
@@ -1085,7 +1092,7 @@ class CandidateReplacement:
                 poses = self.poses.setdefault(p['lineage'], [])
                 if any(np.max(np.abs(q-old)) <= .01 for old in [p['previous_q']]+poses):
                     reason = 'candidate_not_distinct'; return
-                if self.now() >= deadline or time.monotonic()-p['offered_wall'] >= 2.5:
+                if self.now() >= deadline or self._offered_age(p) >= 2.5:
                     reason = 'generation_expired'; return
                 live, live_stamp = getattr(n, '_trace_measured', (None, float('nan')))
                 detail.update(application_measured_stamp=live_stamp,

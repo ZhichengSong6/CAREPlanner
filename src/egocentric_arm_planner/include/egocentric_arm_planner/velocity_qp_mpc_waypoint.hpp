@@ -102,6 +102,7 @@ private:
   struct CDFQPSnapshot {
     ros::Time prediction_stamp;
     ros::WallTime created_wall;
+    ros::Time lease_start;
     Eigen::VectorXd q_current;
     Eigen::MatrixXd hessian;
     Eigen::VectorXd gradient;

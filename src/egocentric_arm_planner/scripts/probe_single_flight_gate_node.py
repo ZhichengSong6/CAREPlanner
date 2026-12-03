@@ -34,6 +34,7 @@ from trajectory_msgs.msg import JointTrajectory
 from geometry_msgs.msg import PoseStamped
 from egocentric_arm_planner.msg import CandidateTransfer
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_deadlines import task_now
 from candidate_admission import CandidateSender, WallWorker
 
 
@@ -198,7 +199,7 @@ class ProbeSingleFlightGate:
                 return
             self.probe_active = value
             if self.sender is not None:
-                actions = self.sender.invalidate(time.monotonic())
+                actions = self.sender.invalidate(task_now())
             if not value:
                 # Leaving PROBE cancels serialization immediately.  A REPAIR
                 # candidate is allowed to preempt the old probe execution.
@@ -213,7 +214,7 @@ class ProbeSingleFlightGate:
             if self._repair_active == bool(msg.data):
                 return
             self._repair_active = bool(msg.data)
-            actions = self.sender.invalidate(time.monotonic())
+            actions = self.sender.invalidate(task_now())
         self._emit_admission_actions(actions)
 
     def _goal_cb(self, msg):
@@ -223,14 +224,14 @@ class ProbeSingleFlightGate:
             if identity == self._goal_identity:
                 return
             self._goal_identity = identity
-            actions = self.sender.invalidate(time.monotonic())
+            actions = self.sender.invalidate(task_now())
         self._emit_admission_actions(actions)
 
     def _replacement_grant_cb(self, msg):
         if _tokens(msg.data).get("granted") != "1":
             return
         with self._lock:
-            actions = self.sender.invalidate(time.monotonic())
+            actions = self.sender.invalidate(task_now())
         self._emit_admission_actions(actions)
 
     def _admission_ping_cb(self, msg):
@@ -265,10 +266,10 @@ class ProbeSingleFlightGate:
                 boot = fields.get("receiver_boot_id", "")
                 if not re.fullmatch(r"[a-f0-9]{32}", boot):
                     return
-                actions = self.sender.pong(boot, time.monotonic())
+                actions = self.sender.pong(boot, task_now())
                 terminal = False
             else:
-                actions, terminal = self.sender.status(fields, time.monotonic())
+                actions, terminal = self.sender.status(fields, task_now())
             # Bind queued work before interpreting the old cancellation outcome.
             for action, transfer in actions:
                 if (action == "transfer" and transfer.action == "offer" and self.probe_active and
@@ -284,7 +285,7 @@ class ProbeSingleFlightGate:
 
     def _admission_tick(self):
         with self._lock:
-            actions = self.sender.tick(time.monotonic())
+            actions = self.sender.tick(task_now())
             self._publish_summary_locked()
         self._emit_admission_actions(actions)
 
@@ -296,7 +297,7 @@ class ProbeSingleFlightGate:
         with self._lock:
             if self.probe_active:
                 self._verifying_raw_stamp_ns = msg.header.stamp.to_nsec()
-            actions = self.sender.forward(msg, time.monotonic(), prefix_context) if self.sender else []
+            actions = self.sender.forward(msg, task_now(), prefix_context) if self.sender else []
         if self.sender is not None:
             self._emit_admission_actions(actions)
         else:

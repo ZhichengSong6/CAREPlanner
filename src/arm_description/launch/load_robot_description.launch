@@ -2,6 +2,8 @@
   <arg name="robot_urdf"
        default="$(find arm_description)/urdf/Arm.urdf" />
 
-  <param name="robot_description"
+  <arg name="enable_rgb" default="true" />
+  <param if="$(arg enable_rgb)" name="robot_description"
          textfile="$(arg robot_urdf)" />
+<param unless="$(arg enable_rgb)" name="robot_description" command="/usr/bin/python3 $(find arm_description)/scripts/render_sensor_urdf.py --without-rgb --tof-render-near $(optenv CARE_TOF_RENDER_NEAR 0.15) $(arg robot_urdf)" />
 </launch>

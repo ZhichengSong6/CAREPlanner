@@ -1,6 +1,7 @@
 <launch>
   <arg name="world_file" default="$(find arm_description)/worlds/maixsense_empty.world" />
   <arg name="robot_urdf" default="$(find arm_description)/urdf/Arm.urdf" />
+  <arg name="enable_rgb" default="$(optenv CARE_ENABLE_RGB true)" />
   <arg name="model_name" default="care_arm" />
   <arg name="paused" default="false" />
   <arg name="use_sim_time" default="true" />
@@ -38,6 +39,7 @@
 
   <include file="$(find arm_description)/launch/load_robot_description.launch">
     <arg name="robot_urdf" value="$(arg robot_urdf)" />
+    <arg name="enable_rgb" value="$(arg enable_rgb)" />
   </include>
 
   <include file="$(find arm_description)/launch/gazebo_maixsense_world.launch">

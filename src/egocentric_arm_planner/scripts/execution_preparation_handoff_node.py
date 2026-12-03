@@ -4,6 +4,7 @@ import json
 import copy
 import threading
 import time
+from task_deadlines import task_now
 import rospy
 from std_msgs.msg import String
 from care_velocity_controller.msg import CommandStatus
@@ -84,7 +85,7 @@ class ExecutionPreparationHandoffNode:
             now = rospy.Time.now().to_nsec()
             if now:
                 report = self.shadow.report(now)
-                wall = time.monotonic()
+                wall = task_now()
                 if self.shadow.pending and not self.native_acknowledged and wall-self.last_forward >= .02:
                     forwarded = copy.deepcopy(self.shadow.pending['message'])
                     forwarded.remaining_budget_s = (self.shadow.pending['expires_ns']-now)*1e-9

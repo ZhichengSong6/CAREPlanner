@@ -17,7 +17,7 @@ void LocalSparseSCPPlanner::alignedViewPreview(const std_msgs::StringConstPtr& m
           throw std::runtime_error("snapshot_busy");
         view_pending_context_.reset();view_pending_id_.clear();
         context=view_local_context_;
-        if(!context || (now-context->wall).toSec()>.2 ||
+        if(!context || (task_deadlines::now()-context->captured_at).toSec()>.2 ||
             context->epoch!=mode_epoch_ || context->goal_revision!=terminal_goal_revision_ ||
             context->owner!=latest_observation_token_ || context->region!=latest_observation_region_ ||
             context->q_bar.rows()!=dof_ || context->q_bar.cols()!=num_intervals_+1 ||
@@ -37,7 +37,7 @@ void LocalSparseSCPPlanner::alignedViewPreview(const std_msgs::StringConstPtr& m
          <<",\"source_obligation_points\":"<<context->obligation_points.size()
          <<",\"source_active_points\":"<<context->snapshot.points.size()
          <<",\"source_witnesses\":"<<context->snapshot.witnesses.size()
-         <<",\"source_age_s\":"<<(now-context->wall).toSec()<<",\"trust_radius\":"<<context->trust
+         <<",\"source_age_s\":"<<(task_deadlines::now()-context->captured_at).toSec()<<",\"trust_radius\":"<<context->trust
          <<",\"iteration\":"<<context->iteration<<",\"prefix_s\":"<<context->prefix.prefix_s
          <<",\"motion_authorized\":false}";
     } else if(phase=="evaluate") {

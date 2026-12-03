@@ -51,7 +51,8 @@ from egocentric_arm_planner.msg import CandidateTransfer, RepairPrefixSelection
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gcdf_rejection_feedback import rejection_points
 from occupied_clearance import occupied_violations
-from candidate_admission import payload_sha256, WallWorker
+from task_deadlines import simulation_deadlines, task_now
+from candidate_admission import payload_sha256, read_candidate_lease, WallWorker
 from initial_shell_recovery import context as shell_context, commit_check as shell_commit_check
 from recovery_motion import ramp_step, interpolate_motion, has_nodal_motion
 from handoff_schedule import terminal_hold_start, state_variation_ready, predict_held_motion
@@ -663,6 +664,9 @@ class OptimizedTrajectoryContinuityNode:
         for message in messages:self.candidate_discovery_pub.publish(message)
 
     def _admission_status_locked(self, entry, stage, tail=""):
+        if 'lease_deadline_ros_ns' in entry:
+            tail += ' lease_issued_ros_ns={} lease_deadline_ros_ns={}'.format(
+                entry['lease_issued_ros_ns'], entry['lease_deadline_ros_ns'])
         gate=getattr(self,'_candidate_discovery',None)
         if gate is not None:
             key=(entry['session'],entry['sequence'])
@@ -725,10 +729,14 @@ class OptimizedTrajectoryContinuityNode:
     def _admission_expire_locked(self):
         if not self.admission_enabled:
             return
-        wall = time.monotonic()
+        clock = task_now()
+        ros_ns = rospy.Time.now().to_nsec() if simulation_deadlines() else None
         for key, entry in list(self._admission_entries.items()):
+            expired = (ros_ns >= entry['lease_deadline_ros_ns']
+                       if ros_ns is not None and 'lease_deadline_ros_ns' in entry else
+                       clock >= entry['deadline'])
             if (entry["stage"] not in ("terminal", "cancelled", "expired", "rejected") and
-                    wall >= entry["deadline"]):
+                    expired):
                 self._admission_expiry_count += 1
                 self._admission_cancel_locked(key, "expired")
 
@@ -776,7 +784,7 @@ class OptimizedTrajectoryContinuityNode:
         entry = self._admission_entries.get(key)
         if (not self.admission_enabled or entry is None or
                 entry['stage'] in ('terminal', 'cancelled', 'expired', 'rejected') or
-                time.monotonic() >= entry['deadline']):
+                task_now() >= entry['deadline']):
             return False
         self._pending_raw, self._pending_raw_received = raw, received
         self._pending_transfer_key = key
@@ -809,6 +817,11 @@ class OptimizedTrajectoryContinuityNode:
         raw = msg.trajectory
         if not raw.points or raw.header.stamp.to_nsec() <= 0:
             return
+        try:
+            context, issued_ns, expiry_ns = read_candidate_lease(msg)
+            lease_error = None
+        except ValueError as exc:
+            context, issued_ns, expiry_ns, lease_error = None, None, None, str(exc)
         key = (msg.session, int(msg.sequence))
         with self._state_guard('_transfer_cb'):
             self._admission_expire_locked()
@@ -825,7 +838,7 @@ class OptimizedTrajectoryContinuityNode:
                 entry = dict(session=msg.session, sequence=int(msg.sequence),
                              digest=msg.payload_sha256,
                              raw_stamp=raw.header.stamp.to_nsec(), stage="new",
-                             deadline=time.monotonic(),
+                             deadline=task_now(),
                              view=("probe_prefix_brake_hold" if self._probe_active else
                                    "repair_prefix_brake_hold" if self._repair_active else "full_horizon"))
                 # At most 64 receipts; retire an old live identity under the
@@ -840,6 +853,11 @@ class OptimizedTrajectoryContinuityNode:
                         self._admission_cancel_locked(old_key)
                         del self._admission_entries[old_key]
                 self._admission_entries[key] = entry
+                cap = self.final_gcdf_timeout_s + self.verification_timeout_s
+                if issued_ns is not None:
+                    end = min(expiry_ns, issued_ns + int(round(cap * 1e9)))
+                    entry.update(lease_issued_ros_ns=issued_ns, lease_deadline_ros_ns=end,
+                                 deadline=end * 1e-9)
                 invalid_reason = None
                 if msg.action != "offer":
                     invalid_reason = "offer_action_invalid"
@@ -847,7 +865,13 @@ class OptimizedTrajectoryContinuityNode:
                     invalid_reason = "offer_budget_expired"
                 elif payload_sha256(raw, msg.planned_prefix_context) != msg.payload_sha256:
                     invalid_reason = "offer_payload_digest_mismatch"
-                elif not self._offer_prefix_valid_locked(entry, msg.planned_prefix_context):
+                elif lease_error:
+                    invalid_reason = lease_error
+                elif issued_ns is not None and rospy.Time.now().to_nsec() < issued_ns:
+                    invalid_reason = "offer_issuer_clock_in_future"
+                elif issued_ns is not None and rospy.Time.now().to_nsec() >= end:
+                    invalid_reason = "deadline_expired"
+                elif not self._offer_prefix_valid_locked(entry, context):
                     invalid_reason = entry.get('context_error', 'offer_prefix_context_invalid')
                 elif self._replacement_active_locked(rospy.Time.now()):
                     invalid_reason = "offer_replacement_in_progress"
@@ -856,16 +880,18 @@ class OptimizedTrajectoryContinuityNode:
                 valid_offer = invalid_reason is None
                 if msg.action == "cancel":
                     self._admission_cancel_locked(key)
+                elif invalid_reason == "deadline_expired":
+                    self._admission_expiry_count += 1
+                    self._admission_cancel_locked(key, "expired")
                 elif not valid_offer:
                     self._admission_cancel_locked(key, "rejected", invalid_reason)
                 else:
-                    entry["deadline"] = time.monotonic() + min(
-                        msg.remaining_budget_s,
-                        self.final_gcdf_timeout_s + self.verification_timeout_s)
+                    if issued_ns is None:
+                        entry["deadline"] = task_now() + min(msg.remaining_budget_s, cap)
                     self._admission_status_locked(entry, "offered")
             elif (entry["digest"] != msg.payload_sha256 or
                   entry["raw_stamp"] != raw.header.stamp.to_nsec() or
-                  payload_sha256(raw, msg.planned_prefix_context) != entry["digest"]):
+                  payload_sha256(raw, msg.planned_prefix_context) != entry["digest"] or lease_error):
                 self._admission_cancel_locked(key, "rejected", "payload_identity_mismatch")
             elif msg.action == "cancel":
                 self._admission_cancel_locked(key)
@@ -1783,7 +1809,7 @@ class OptimizedTrajectoryContinuityNode:
         fence = self._replacement_fence
         if fence is not None and ((not fence.get('wall_v2', False) and
                                    now.to_nsec() >= fence['deadline_ns']) or
-                                  time.monotonic() >= fence['wall_deadline']):
+                                  task_now() >= fence['wall_deadline']):
             self._replacement_close_locked(now)
         return self._replacement_fence is not None
 
@@ -1805,7 +1831,15 @@ class OptimizedTrajectoryContinuityNode:
                      ('request_id', 'mode_epoch', 'query_stamp_ns', 'deadline_ns')}
             if min(fence.values()) <= 0:
                 return
-            wall_v2 = fields.get('lease_timing') == 'wall_v2'
+            timing = fields.get('lease_timing')
+            wall_v2 = timing == 'wall_v2'
+            sim_v1 = timing == 'sim_v1'
+            if timing is not None and timing != ('sim_v1' if simulation_deadlines() else 'wall_v2'):
+                return
+            if sim_v1:
+                remaining = (fence['deadline_ns'] - rospy.Time.now().to_nsec()) / 1e9
+                if not 0 < remaining <= 10.:
+                    return
             if wall_v2:
                 remaining = int(fields['deadline_wall_ns'])/1e9-time.time()
                 if not 0 < remaining <= 10.:
@@ -1831,7 +1865,8 @@ class OptimizedTrajectoryContinuityNode:
                 if any(current[k] != fence[k] for k in fence):
                     return
             else:
-                fence['wall_deadline'] = time.monotonic() + (remaining if wall_v2 else 3.)
+                fence['wall_deadline'] = (fence['deadline_ns'] / 1e9 if sim_v1 else
+                                         task_now() + (remaining if wall_v2 else 3.))
                 fence['wall_v2'] = wall_v2
                 self._admission_invalidate_locked()
                 self._replacement_fence = fence
@@ -2387,7 +2422,9 @@ class OptimizedTrajectoryContinuityNode:
             self._timing('ground_begin',raw=str(raw.header.stamp.to_nsec()),ros_ns=rospy.Time.now().to_nsec())
             ground_entry=self._admission_entries.get(transfer_key)
             ground_deadline=ground_entry.get('deadline') if ground_entry is not None else None
-            ground=self._known_ground.check(candidate,deadline=ground_deadline)
+            # The FK calculation has its own physical CPU/transport budget.
+            # Re-read the robot-clock admission lease immediately after the calculation.
+            ground=self._known_ground.check(candidate,deadline=None if simulation_deadlines() else ground_deadline)
             self._timing('ground_end',raw=str(raw.header.stamp.to_nsec()),ros_ns=rospy.Time.now().to_nsec(),result=dict(ground))
             ground['locked_dispatch_to_check_end_s']=time.monotonic()-dispatch_entered
             ground['before_ground_s']=ground_started-dispatch_entered
@@ -3044,7 +3081,7 @@ class OptimizedTrajectoryContinuityNode:
         key = diag.get('transfer_key')
         entry = self._admission_entries.get(key)
         if (entry is None or entry['stage'] in ('terminal', 'cancelled', 'expired', 'rejected') or
-                time.monotonic() >= entry['deadline']):
+                task_now() >= entry['deadline']):
             return False
         raw = entry.get('continuation_raw')
         if raw is None or raw.header.stamp.to_nsec() != diag.get('raw_candidate_stamp_ns'):
@@ -3087,7 +3124,9 @@ class OptimizedTrajectoryContinuityNode:
         self._last_source = reason
         record = dict(event=reason,ros_ns=rospy.Time.now().to_nsec(),monotonic_s=time.monotonic(),
             raw_stamp_ns=raw.header.stamp.to_nsec(),rejected_audit_stamp_ns=diag.get('audited_trajectory_stamp_ns'),
-            original_deadline_wall=entry['deadline'],task_prefix_s=entry.get('continuation_prefix_s'),
+            original_deadline_clock=('ros' if simulation_deadlines() else 'monotonic'),
+            original_deadline_wall=(None if simulation_deadlines() else entry['deadline']),
+            original_deadline=entry['deadline'],task_prefix_s=entry.get('continuation_prefix_s'),
             task_prefix_retries=entry.get('continuation_attempts',0),
             handoff_rebuilds=entry.get('continuation_handoff_rebuilds',0),
             rejected_vbc_evidence=diag.get('vbc_evidence','none'),
@@ -3427,7 +3466,25 @@ class OptimizedTrajectoryContinuityNode:
                                     diag=diag)
                                 committed = None
                             else:
-                                self._verification_safe_count += 1
+                                deadline_ns = (self._admission_entries.get(
+                                    diag.get('transfer_key'), {}).get('lease_deadline_ros_ns')
+                                    if getattr(self, 'admission_enabled', False) and simulation_deadlines() else None)
+                                if deadline_ns is not None:
+                                    # Shell, map and start-continuity work can span the
+                                    # deadline while this thread owns the commit mutex.
+                                    now = rospy.Time.now()
+                                if deadline_ns is not None and max(
+                                        now.to_nsec(), self._last_execution_stamp_ns + 1) >= deadline_ns:
+                                    self._verification_timeout_count += 1
+                                    self._admission_expiry_count += 1
+                                    self._last_verification_result = 'timeout'
+                                    self._last_source = 'candidate_lease_expired_before_commit'
+                                    diag['failure_kind'] = 'issuer_lease_expired_before_commit'
+                                    event_to_publish = self._make_verification_event(seq, 'timeout', False,
+                                        verification_age, view, safety_gate='candidate_lease', diag=diag)
+                                    committed = None
+                                else:
+                                    self._verification_safe_count += 1
                             if committed is not None:
                                 if was_repair and view == "repair_prefix_brake_hold":
                                     self._repair_prefix_safe_count += 1

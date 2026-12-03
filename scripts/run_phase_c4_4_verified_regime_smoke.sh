@@ -293,6 +293,8 @@ fi
 
 if [[ -n "${CONDA_SH:-}" && -f "${CONDA_SH}" ]]; then
   :
+elif [[ -n "${CONDA_SH:-}" && -f "${CONDA_SH}" ]]; then
+  :
 elif [ -f "${HOME}/anaconda3/etc/profile.d/conda.sh" ]; then
   CONDA_SH="${HOME}/anaconda3/etc/profile.d/conda.sh"
 elif [ -f "${HOME}/miniconda3/etc/profile.d/conda.sh" ]; then

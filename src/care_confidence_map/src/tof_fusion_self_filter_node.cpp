@@ -1,4 +1,6 @@
 #include <boost/property_tree/json_parser.hpp>
+#include <boost/property_tree/xml_parser.hpp>
+#include "care_confidence_map/gazebo_ray_intrinsics.hpp"
 #include <openssl/sha.h>
 #include <sstream>
 #include <iomanip>
@@ -29,6 +31,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -79,7 +82,9 @@ struct NearestPrimitive
 struct RaySample
 {
   pcl::PointXYZ endpoint_base;
-  bool hit = false;
+  uint8_t hit = 0;
+  pcl::PointXYZ near_point;
+  uint8_t near_self = 0;
 };
 
 struct SensorState
@@ -237,6 +242,11 @@ public:
     pnh_.param("ray_horizontal_fov_deg", ray_horizontal_fov_deg_, 55.0);
     pnh_.param("ray_vertical_fov_deg", ray_vertical_fov_deg_, 72.0);
     pnh_.param("ray_max_forward_depth", ray_max_forward_depth_, 0.75);
+    const char* near_guard = std::getenv("CARE_TOF_NEAR_GUARD");
+    near_guard_ = near_guard && std::string(near_guard) == "true";
+    pnh_.param<std::string>("ray_no_return_intrinsics", no_return_intrinsics_, "legacy");
+    pnh_.param("no_return_free_max_depth", no_return_depth_, .75);
+    pnh_.param<std::string>("no_return_calibration_file", no_return_calibration_file_, "");
 
     pnh_.param(
         "debug_occupancy_watch_enabled",
@@ -317,6 +327,13 @@ public:
       return false;
     }
 
+    if ((no_return_intrinsics_ != "legacy" && no_return_intrinsics_ != "gazebo_square") ||
+        ((no_return_intrinsics_ == "gazebo_square" || near_guard_) && !configureGazeboIntrinsics()))
+    {
+      ROS_ERROR_STREAM("[NO_RETURN_FREE] invalid configuration model=" << no_return_intrinsics_);
+      return false;
+    }
+    ROS_INFO_STREAM("[NO_RETURN_FREE] fusion=" << no_return_intrinsics_ << " max_axial_m=" << no_return_depth_);
     if (!loadSelfFilterGeometry())
     {
       return false;
@@ -373,6 +390,148 @@ public:
   }
 
 private:
+  bool configureGazeboIntrinsics()
+  {
+    pnh_.setParam("no_return_ready", false);
+    pnh_.setParam("no_return_intrinsics_fault", false);
+    bool simulated = false;
+    std::string robot_description;
+    if (!nh_.getParam("/use_sim_time", simulated) || !simulated ||
+        !nh_.getParam("/robot_description", robot_description) || sensor_frames_.size() != 8 ||
+        !std::isfinite(no_return_depth_) || no_return_depth_ <= .15 || no_return_depth_ > .75)
+      return false;
+    try {
+      namespace pt = boost::property_tree;
+      if (no_return_depth_ != .75) {
+        pt::ptree calibration;
+        pt::read_json(no_return_calibration_file_, calibration);
+        for (const auto& status : {"saturated", "weak_signal", "invalid"})
+          if (!calibration.get<bool>(std::string("separate_status.") + status)) return false;
+        if (calibration.get<std::string>("darkest_material").empty() ||
+            !(calibration.get<double>("guaranteed_detection_m") >= no_return_depth_)) return false;
+      }
+      pt::ptree xml;
+      std::istringstream input(robot_description);
+      pt::read_xml(input, xml);
+      gazebo_intrinsics_.resize(sensor_frames_.size());
+      intrinsics_checks_.resize(sensor_frames_.size());
+      for (const auto& element : xml.get_child("robot")) {
+        if (element.first != "gazebo") continue;
+        for (const auto& child : element.second) {
+          if (child.first != "sensor") continue;
+          const auto& sensor = child.second;
+          for (const auto& component : sensor) {
+            if (component.first != "plugin") continue;
+            const auto& plugin = component.second;
+            const auto frame = plugin.get<std::string>("frameName", "");
+            const auto selected = std::find(sensor_frames_.begin(), sensor_frames_.end(), frame);
+            if (selected == sensor_frames_.end()) continue;
+            const auto i = static_cast<std::size_t>(selected - sensor_frames_.begin());
+            auto& intrinsics = gazebo_intrinsics_[i];
+            const auto& cam = sensor.get_child("camera");
+            const auto near = cam.get<double>("clip.near"), far = cam.get<double>("clip.far");
+            const auto minimum = plugin.get<double>("pointCloudCutoff"), maximum = plugin.get<double>("pointCloudCutoffMax");
+            const auto fov = cam.get<double>("horizontal_fov");
+            const auto width = cam.get<std::size_t>("image.width"), height = cam.get<std::size_t>("image.height");
+            if (intrinsics.width || plugin.get<std::string>("<xmlattr>.filename") != "libgazebo_ros_openni_kinect.so" ||
+                plugin.get<std::string>("pointCloudTopicName") != input_topics_[i] ||
+                near != (near_guard_ ? .02 : .15) || minimum != near || far != .75 || maximum != .75 ||
+                !width || height < 2 || !(fov > 0. && fov < kPi)) {
+              ROS_ERROR_STREAM("[NO_RETURN_CLIP] sensor=" << frame << " near=" << near
+                  << " cutoff=" << minimum << " far=" << far << " cutoff_max=" << maximum);
+              return false;
+            }
+            intrinsics = care_confidence_map::GazeboRayIntrinsics::fromHorizontalFov(width, height, fov);
+            ROS_INFO_STREAM("[NO_RETURN_CLIP] sensor=" << frame << " passed=1 near=" << near
+                << " cutoff=" << minimum << " far=" << far << " cutoff_max=" << maximum
+                << " width=" << width << " height=" << height << " focal_px=" << intrinsics.focal);
+          }
+        }
+      }
+      if (!std::all_of(gazebo_intrinsics_.begin(), gazebo_intrinsics_.end(),
+                       [](const auto& model) {return model.width > 0;})) return false;
+      // A fixed task start can have no finite pixels on an outward-facing
+      // head. Accept a pre-task Gazebo measurement for the identical loaded
+      // robot; every finite live frame still goes through the same threshold.
+      const char* optical_receipt = std::getenv("CARE_NO_RETURN_OPTICS_RECEIPT");
+      if (optical_receipt && *optical_receipt) {
+        pt::ptree receipt;
+        pt::read_json(optical_receipt, receipt);
+        unsigned char hash[SHA256_DIGEST_LENGTH];
+        SHA256(reinterpret_cast<const unsigned char*>(robot_description.data()), robot_description.size(), hash);
+        std::ostringstream hex;
+        for (auto byte : hash) hex << std::hex << std::setw(2) << std::setfill('0') << int(byte);
+        if (receipt.get<std::string>("robot_sha256") != hex.str() ||
+            receipt.get<std::string>("renderer").find("NVIDIA") == std::string::npos) return false;
+        for (std::size_t i = 0; i < sensor_frames_.size(); ++i) {
+          const auto& head = receipt.get_child("heads").get_child(sensor_frames_[i]);
+          const double error = head.get<double>("max_error_deg");
+          if (!head.get<std::size_t>("finite") || !std::isfinite(error) || error < 0. ||
+              !intrinsics_checks_[i].observe(error)) return false;
+        }
+        no_return_ready_ = true;
+        pnh_.setParam("no_return_ready", true);
+        ROS_INFO_STREAM("[NO_RETURN_FREE] directions_ready=1 exact_robot_preflight=" << optical_receipt);
+      }
+      return true;
+    } catch (const std::exception& error) {
+      ROS_ERROR_STREAM("[NO_RETURN_FREE] invalid Gazebo sensor or calibration: " << error.what());
+      return false;
+    }
+  }
+
+  void checkGazeboDirections(std::size_t sensor, const pcl::PointCloud<pcl::PointXYZ>& cloud,
+                             const std::string& frame)
+  {
+    auto& check = intrinsics_checks_[sensor];
+    const auto& model = gazebo_intrinsics_[sensor];
+    double max_error = 0.;
+    std::size_t compared = 0;
+    if (cloud.width != model.width || cloud.height != model.height ||
+        cloud.points.size() != model.width * model.height || frame != sensor_frames_[sensor]) {
+      max_error = std::numeric_limits<double>::infinity();
+      compared = 1;
+    } else {
+      for (std::size_t v = 0; v < model.height; ++v) {
+        for (std::size_t u = 0; u < model.width; ++u) {
+          const auto& p = cloud.points[v * model.width + u];
+          if (!finitePoint(p)) continue;
+          ++compared;
+          max_error = std::max(max_error, model.angularErrorSquared(u, v, p.x, p.y, p.z));
+        }
+      }
+      max_error = std::atan(std::sqrt(max_error)) * 180. / kPi;
+    }
+    if (!compared) return;
+    const bool first = !check.ready() && !check.failed();
+    const bool failed_before = check.failed();
+    const bool passed = check.observe(max_error);
+    if (!passed && !failed_before) {
+      ROS_ERROR_STREAM("[NO_RETURN_INTRINSICS] sensor=" << frame << " finite=" << compared
+          << " max_error_deg=" << max_error << " status=fault");
+      // Remove cached packets from before the fault before the next fused publish.
+      for (auto& state : sensor_states_) {
+        auto& rays = state.ray_samples;
+        rays.erase(std::remove_if(rays.begin(), rays.end(),
+                                  [](const RaySample& ray) {return ray.hit == 0;}), rays.end());
+      }
+      pnh_.setParam("no_return_intrinsics_fault", true);
+    } else if (first) {
+      ROS_INFO_STREAM("[NO_RETURN_INTRINSICS] sensor=" << frame << " finite=" << compared
+          << " max_error_deg=" << check.windowMax() << " status=pass");
+    }
+    if (passed && !first)
+      ROS_DEBUG_STREAM_THROTTLE(1., "[NO_RETURN_INTRINSICS] sensor=" << frame
+          << " finite=" << compared << " window_max_error_deg=" << check.windowMax());
+    const bool ready = std::all_of(intrinsics_checks_.begin(), intrinsics_checks_.end(),
+                                   [](const auto& row) {return row.ready();});
+    if (ready != no_return_ready_) {
+      no_return_ready_ = ready;
+      pnh_.setParam("no_return_ready", ready);
+      ROS_INFO_STREAM("[NO_RETURN_FREE] directions_ready=" << ready);
+    }
+  }
+
   bool loadSelfFilterGeometry()
   {
     urdf::Model model;
@@ -636,7 +795,7 @@ private:
   bool classifySelfPoint(
       const tf2::Vector3& point_base,
       const std::vector<TimedLinkGeometry>& timed,
-      NearestPrimitive* nearest = nullptr) const
+      NearestPrimitive* nearest = nullptr, double clearance = .001) const
   {
     bool is_self = false;
     NearestPrimitive best;
@@ -664,7 +823,10 @@ private:
           best.signed_distance = d;
         }
 
-        if (d <= 0.0)
+        // Finite returns within1mm of the rendered body surface are
+        // numerically ambiguous. Keep only the original25mm-truncated
+        // measured free prefix (hit2), never mark their endpoint FREE.
+        if (d <= clearance)
         {
           if (!nearest)
           {
@@ -714,6 +876,22 @@ private:
             debug_occupancy_watch_half_extent_;
   }
 
+  // CARE_PIPELINE_READONLY_BEGIN
+  struct PipelineFrameTrace {
+    const char* stage; std::size_t sensor; uint64_t source;
+    bool enabled=false; ros::SteadyTime start;
+    PipelineFrameTrace(const char* s,std::size_t i,uint64_t stamp):stage(s),sensor(i),source(stamp) {
+      const char* flag=std::getenv("CARE_MAP_PIPELINE_DIAGNOSTICS");
+      enabled=flag && std::string(flag)=="true";
+      if(enabled)start=ros::SteadyTime::now();
+    }
+    ~PipelineFrameTrace() {
+      if(enabled)ROS_INFO_STREAM("[MAP_PIPELINE] stage=" << stage << " sensor_id=" << sensor
+          << " source_ns=" << source << " begin_mono_ns=" << start.toNSec()
+          << " complete_mono_ns=" << ros::SteadyTime::now().toNSec());
+    }
+  };
+  // CARE_PIPELINE_READONLY_END
   void cloudCallback(
       const sensor_msgs::PointCloud2ConstPtr& msg,
       std::size_t sensor_index)
@@ -722,6 +900,9 @@ private:
     {
       return;
     }
+    // CARE_PIPELINE_READONLY_BEGIN
+    PipelineFrameTrace pipeline_trace("fusion_input",sensor_index,msg->header.stamp.toNSec());
+    // CARE_PIPELINE_READONLY_END
 
     // Raw simulated ToF clouds arrive at 30 Hz per sensor, while the fused
     // perception product is intentionally 15 Hz.  Throttle each sensor before
@@ -833,7 +1014,7 @@ private:
     std::size_t self_removed = 0;
     for (const auto& p_sensor : voxel->points)
     {
-      if (!finitePoint(p_sensor))
+      if (!finitePoint(p_sensor) || (near_guard_ && p_sensor.z < .15))
       {
         continue;
       }
@@ -866,6 +1047,8 @@ private:
 
     const std::size_t width = static_cast<std::size_t>(raw->width);
     const std::size_t height = static_cast<std::size_t>(raw->height);
+    const bool gazebo_square = no_return_intrinsics_ == "gazebo_square";
+    if (gazebo_square) checkGazeboDirections(sensor_index, *raw, source_frame);
 
     if (width > 0 &&
         height > 1 &&
@@ -972,6 +1155,13 @@ private:
             if (is_self)
             {
               ++ray_self_blocked;
+              // Retain the measured segment preceding a finite body return.
+              // Code2 is consumed only by the valid-interval adapter.
+              sample.endpoint_base.x = static_cast<float>(p_base.x());
+              sample.endpoint_base.y = static_cast<float>(p_base.y());
+              sample.endpoint_base.z = static_cast<float>(p_base.z());
+              sample.hit = 2;
+              ray_samples.push_back(sample);
               continue;
             }
 
@@ -985,18 +1175,19 @@ private:
           }
           else
           {
+            if (gazebo_square && !no_return_ready_) continue;
             const double x =
-                (static_cast<double>(u) - cx) / fx *
-                ray_max_forward_depth_;
+                gazebo_square ? gazebo_intrinsics_[sensor_index].x(u) * no_return_depth_ :
+                (static_cast<double>(u) - cx) / fx * ray_max_forward_depth_;
             const double y =
-                (static_cast<double>(v) - cy) / fy *
-                ray_max_forward_depth_;
+                gazebo_square ? gazebo_intrinsics_[sensor_index].y(v) * no_return_depth_ :
+                (static_cast<double>(v) - cy) / fy * ray_max_forward_depth_;
 
             const tf2::Vector3 p_base =
                 T_base_sensor * tf2::Vector3(
                     x,
                     y,
-                    ray_max_forward_depth_);
+                    gazebo_square ? no_return_depth_ : ray_max_forward_depth_);
 
             sample.endpoint_base.x =
                 static_cast<float>(p_base.x());
@@ -1022,6 +1213,16 @@ private:
         sample.endpoint_base = p;
         sample.hit = true;
         ray_samples.push_back(sample);
+      }
+    }
+
+    if (near_guard_) {
+      for (auto& ray : ray_samples) {
+        const tf2::Vector3 end(ray.endpoint_base.x, ray.endpoint_base.y, ray.endpoint_base.z);
+        const auto delta = end - T_base_sensor.getOrigin();
+        const auto near = T_base_sensor.getOrigin() + delta.normalized() * .02;
+        ray.near_point.x = near.x(); ray.near_point.y = near.y(); ray.near_point.z = near.z();
+        ray.near_self = classifySelfPoint(near, timed_geometry, nullptr, 0.);
       }
     }
 
@@ -1054,6 +1255,9 @@ private:
 
   void publishTimerCallback(const ros::TimerEvent&)
   {
+    // CARE_PIPELINE_READONLY_BEGIN
+    PipelineFrameTrace pipeline_trace("fusion_publish",sensor_states_.size(),ros::Time::now().toNSec());
+    // CARE_PIPELINE_READONLY_END
     const ros::WallTime publish_start = ros::WallTime::now();
 
     double publish_interval_s =
@@ -1283,8 +1487,7 @@ private:
         *ray_origin_z =
             static_cast<float>(state.sensor_origin_base.z());
         *ray_hit =
-            ray.hit ? static_cast<uint8_t>(1)
-                    : static_cast<uint8_t>(0);
+            static_cast<uint8_t>(ray.hit);
         // Exact integer source time survives heterogeneous fused packets.
         // This is the time used for TF; it is not a registration-error bound.
         *source_sec=state.cloud_stamp.sec;*source_nsec=state.cloud_stamp.nsec;
@@ -1299,6 +1502,33 @@ private:
         ++ray_origin_z;
         ++ray_hit;
       }
+    }
+
+    if (near_guard_) {
+      const auto old_step = ray_msg.point_step;
+      const auto new_step = old_step + 13;
+      const char* names[] = {"near_x", "near_y", "near_z", "near_self"};
+      for (int i=0; i<4; ++i) {
+        sensor_msgs::PointField field;
+        field.name=names[i];field.offset=old_step+4*i;field.count=1;
+        field.datatype=i==3?sensor_msgs::PointField::UINT8:sensor_msgs::PointField::FLOAT32;
+        ray_msg.fields.push_back(field);
+      }
+      std::vector<uint8_t> bytes(ray_observation_count*new_step);
+      std::size_t index=0;
+      for (const auto& state : states) {
+        if (!state.valid || !std::isfinite((now-state.received).toSec()) ||
+            (now-state.received).toSec()>sensor_timeout_) continue;
+        for (const auto& ray : state.ray_samples) {
+          auto* row=bytes.data()+index*new_step;
+          std::memcpy(row,ray_msg.data.data()+index*old_step,old_step);
+          const float near[] = {ray.near_point.x,ray.near_point.y,ray.near_point.z};
+          std::memcpy(row+old_step,near,12);row[old_step+12]=ray.near_self;
+          ++index;
+        }
+      }
+      ray_msg.data.swap(bytes);ray_msg.point_step=new_step;
+      ray_msg.row_step=ray_msg.width*new_step;
     }
 
     // Provenance has no mapping/authorization role. The payload digest binds
@@ -1438,6 +1668,13 @@ private:
   double ray_horizontal_fov_deg_ = 55.0;
   double ray_vertical_fov_deg_ = 72.0;
   double ray_max_forward_depth_ = 0.75;
+  std::string no_return_intrinsics_;
+  std::string no_return_calibration_file_;
+  double no_return_depth_ = .75;
+  bool no_return_ready_ = false;
+  bool near_guard_ = false;
+  std::vector<care_confidence_map::GazeboRayIntrinsics> gazebo_intrinsics_;
+  std::vector<care_confidence_map::IntrinsicsCheck> intrinsics_checks_;
 
   bool debug_occupancy_watch_enabled_ = false;
   double debug_occupancy_watch_x_ = 0.0;

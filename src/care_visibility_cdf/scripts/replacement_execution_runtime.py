@@ -1,10 +1,11 @@
-"""Wall-clock replacement lease; inference never holds publication/owner locks.
+"""Bounded replacement lease; inference never holds publication/owner locks.
 
 Produces a steering pose only. The existing fresh-state QP and execution
 checks still decide whether any prefix of the motion can be committed.
 """
 import time
 import os
+from task_deadlines import task_now, simulation_deadlines, grant_remaining
 import numpy as np
 from candidate_replacement_runtime import (
     CandidateReplacement, PLANNER_TARGET_REPLACEMENT_REASONS,
@@ -34,22 +35,25 @@ class ReplacementExecution(CandidateReplacement):
                 try:
                     self._validate_clock(self.grant)
                     if self.qp_owner_lock is not None:
-                        self.qp_owner_lock['expires_wall'] = time.monotonic() + max(
-                            0., int(self.grant['deadline_wall_ns'])*1e-9-time.time())
+                        self.qp_owner_lock['expires_wall'] = task_now(self.now) + max(0., grant_remaining(self.grant, self.now))
                 except (ValueError, KeyError, OverflowError):
                     pass  # process() sends a classified error for this exact request
 
-    @staticmethod
-    def _validate_clock(grant):
-        if (grant.get('lease_timing') != 'wall_v2' or
-                float(grant['wait_budget_s']) != 3. or
-                float(grant['generation_budget_s']) != 6. or
-                int(grant['deadline_wall_ns']) <= 0):
-            raise ValueError('inconsistent replacement lease')
+    def _grant_age(self, pending):
+        if simulation_deadlines():
+            return self.now() - pending['grant_received_ros_s']
+        return time.monotonic() - pending['grant_received_wall']
 
     @staticmethod
-    def _expired(grant, compute_start=None):
-        return (time.time() >= int(grant['deadline_wall_ns'])*1e-9 or
+    def _validate_clock(grant):
+        if (grant.get('lease_timing') != ('sim_v1' if simulation_deadlines() else 'wall_v2') or
+                float(grant['wait_budget_s']) != 3. or
+                float(grant['generation_budget_s']) != 6. or
+                int(grant['deadline_ns' if simulation_deadlines() else 'deadline_wall_ns']) <= 0):
+            raise ValueError('inconsistent replacement lease')
+
+    def _expired(self, grant, compute_start=None):
+        return (grant_remaining(grant, self.now) <= 0. or
                 (compute_start is not None and time.monotonic()-compute_start >=
                  float(grant['generation_budget_s'])))
 
@@ -67,7 +71,7 @@ class ReplacementExecution(CandidateReplacement):
                 self.log('reservation_first_processed', request_id=p['request_id'],
                          processing_delay_wall_s=p['first_process_wall']-p['offered_wall'])
             if self.grant is None and 'generation_grant' not in p:
-                if time.monotonic()-p['offered_wall'] >= 3.:
+                if self._offered_age(p) >= 3.:
                     self.pending = None
                     self._release_qp_owner_locked('reservation_timeout')
                     self.log('reservation_timeout', request_id=p['request_id'])
@@ -88,7 +92,7 @@ class ReplacementExecution(CandidateReplacement):
             except (ValueError, KeyError, OverflowError) as exc:
                 self._finish_generation(p, grant, 'generation_error', dict(error=str(exc)))
                 return
-            if (self._expired(grant) or time.monotonic()-p['grant_received_wall'] >=
+            if (self._expired(grant) or self._grant_age(p) >=
                     float(grant['wait_budget_s'])):
                 self._finish_generation(p, grant, 'generation_expired', dict(stage='seed_wait'))
                 return
@@ -170,8 +174,8 @@ class ReplacementExecution(CandidateReplacement):
                 n._seed_override, n._candidate_replacement_override = seed, override
                 try:
                     compute_start = time.monotonic()
-                    override['compute_deadline_monotonic_s'] = min(compute_start+6.,
-                        compute_start+int(grant['deadline_wall_ns'])*1e-9-time.time())
+                    override['compute_deadline_monotonic_s'] = (compute_start+6. if simulation_deadlines() else
+                        min(compute_start+6., compute_start+grant_remaining(grant, self.now)))
                     result = n._generate_active_set_waypoint(points, trajectory, .1, received)
                     compute_end = time.monotonic()
                 finally:
@@ -180,7 +184,7 @@ class ReplacementExecution(CandidateReplacement):
             detail = dict(hybrid=hybrid, points=points.tolist(), full_points=p['points'].tolist(),
                 measured_seed=seed.tolist(), measured_seed_stamp=stamp,
                 model_compute_wall_s=compute_end-compute_start, generation_started_wall=started,
-                generation_end_ros_s=self.now(), clock_policy='wall_v2')
+                generation_end_ros_s=self.now(), clock_policy=grant['lease_timing'])
             # A timed-out result is neither a geometric rejection nor a tried head.
             if self._expired(grant, compute_start):
                 reason = 'generation_expired'; return
