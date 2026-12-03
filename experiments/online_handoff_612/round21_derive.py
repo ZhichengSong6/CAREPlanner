@@ -67,7 +67,8 @@ def run(root,tag):
   from round15_execution_negatives import screen_window
   negative=screen_window(root,tag,study_number=21)
  if negative.get('online_stop',negative.get('global_stop',False)):
-  save(out/'online_stop.json',dict(tag=tag,reason='nominal after predicted<h'));raise RuntimeError('Global online stop')
+  if not (out/'online_stop.json').exists():save(out/'online_stop.json',dict(tag=tag,reason='nominal after predicted<h'))
+  raise RuntimeError('Global online stop retained; offline derivations above completed')
  print('R21 derived',tag,flush=True)
  return result
 
