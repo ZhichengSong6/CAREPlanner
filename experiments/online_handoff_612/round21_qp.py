@@ -1,0 +1,48 @@
+"""Remove only identified numerical velocity/position trust boxes in saved QPs."""
+import argparse,copy
+from pathlib import Path
+import numpy as np,yaml
+from scipy.optimize import linprog
+from round13_qp_conflicts import matrix
+from round21_protocol import stage,W,enabled
+from run_round8_regression import load,save,digest
+
+def assess(p):
+ a=matrix(p['A']);g=matrix(p['G']);n=g.shape[1];nq=a.shape[0];cfg=yaml.safe_load((W/'src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml').read_text())['mpc']
+ from brake_start_trials import joint_limits
+ from compute_fixed_mount_mask import RobotGeometry
+ geom=RobotGeometry(W/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf');limits=joint_limits(geom);names=geom.joints
+ vmax=np.array([cfg['joint_velocity_limits'][j] for j in names]);qlo=limits[:,0];qhi=limits[:,1]
+ # All rows, including continuous/executable joint-limit envelopes, stay exact.
+ # Keep terminal zero, physical velocity caps and joint hard-limit interiors.
+ low=np.array(p['x_l'],float);high=np.array(p['x_u'],float);original_low=low.copy();original_high=high.copy()
+ margin=float(cfg.get('joint_position_margin',0.));changes=[]
+ for k in range(nq//7):
+  for j in range(7):
+   qi=k*7+j;ui=nq+qi
+   low[qi]=min(low[qi],qlo[j]+margin);high[qi]=max(high[qi],qhi[j]-margin)
+   if not (original_low[ui]==original_high[ui]==0 and k==nq//7-1):low[ui]=-vmax[j];high[ui]=vmax[j]
+ for i in range(2*nq):
+  if low[i]!=original_low[i] or high[i]!=original_high[i]:changes.append(dict(index=i,kind='position_trust_box' if i<nq else 'velocity_algorithmic_box',old=[original_low[i],original_high[i]],new=[low[i],high[i]]))
+ from scipy.sparse import vstack
+ blocks=[];rhs=[]
+ for mat,vals,sign in [(a,p['b'],1),(a,p['b'],-1),(g,p['h_u'],1),(g,p['h_l'],-1)]:
+  v=np.array(vals,float);ok=np.isfinite(v)&(abs(v)<1e20);blocks.append(sign*mat[ok]);rhs.extend(sign*v[ok])
+ def solve(l,u):
+  return linprog(np.zeros(n),A_ub=vstack(blocks).tocsr(),b_ub=np.array(rhs),bounds=[(None if not np.isfinite(x) or x< -1e20 else x,None if not np.isfinite(y) or y>1e20 else y) for x,y in zip(l,u)],method='highs')
+ before=solve(original_low,original_high);after=solve(low,high)
+ if before.status not in (0,2) or after.status not in (0,2):raise RuntimeError('Feasibility solver unresolved')
+ return dict(original_feasible=before.success,without_nonphysical_boxes_feasible=after.success,artificially_infeasible=not before.success and after.success,changes=changes,
+  rows_unchanged=True,auxiliary_bounds_unchanged=True,terminal_zero_preserved=True,
+  scope='Counterfactual removes numerical position and velocity boxes only. All matrix rows and auxiliary bounds preserved. Source code provenance distinguishes executable-radius boxes from probe/ladder caps; this test does not deploy any widened bound.')
+def run(root):
+ enabled('CARE_ROUND21_OFFLINE');rows=[]
+ for i in (1,2,3):
+  tag='c630soldwlv3014e'+str(i)
+  for f in sorted((root/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime').glob('*/qp_conflict_*.json')):
+   dest=stage(root)/'qp/offline'/tag/(f.stem+'.json');r=load(dest) if dest.exists() else dict(assess(load(f)),tag=tag,source=str(f),sha256=digest(f));save(dest,r);rows.append(r)
+ if len(rows)!=118:raise ValueError('Expected118 retained QPs')
+ summary=dict(samples=len(rows),original_infeasible=sum(not r['original_feasible'] for r in rows),artificially_infeasible=sum(r['artificially_infeasible'] for r in rows),remaining_infeasible=sum(not r['without_nonphysical_boxes_feasible'] for r in rows),rows=rows)
+ save(stage(root)/'qp/summary.json',summary);print({k:v for k,v in summary.items() if k!='rows'},flush=True)
+if __name__=='__main__':
+ p=argparse.ArgumentParser();p.add_argument('root',type=Path);run(p.parse_args().root)
