@@ -14,8 +14,12 @@ def run(root,tags):
   archive=protected[0];signature=digest(archive);runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
   with ZipFile(archive) as z:
    names=set(z.namelist())
-   for run in (runtime/'outputs/c5_5_vbc_gcdf_regime').glob('*/run'):
-    for file in run.glob('*.csv'):
+   run_dirs=list((runtime/'outputs/c5_5_vbc_gcdf_regime').glob('*/run'))
+   scratch=root/'.runtime_tmp'/tag/'scratch'
+   run_dirs+=list(scratch.glob('packing/*/run'))+list(scratch.glob('careplanner_c5_bundle.*/run'))
+   for run in run_dirs:
+    for file in run.iterdir():
+     if not file.is_file() or file.suffix not in ('.csv','.log'):continue
      member='run/'+file.name
      if member not in names or z.getinfo(member).file_size!=file.stat().st_size:continue
      h=hashlib.sha256()
@@ -28,7 +32,7 @@ def run(root,tags):
      rows.append(dict(path=str(file.relative_to(root)),bytes=file.stat().st_size,sha256=h.hexdigest(),protected_archive=str(archive.relative_to(root)),archive_sha256=signature,member=member))
      save(receipt,dict(before_project_bytes=before,items=rows,unique_raw_deleted=False,new_archives=0,relocations=0))
      file.unlink()
-  print(tag,'duplicate CSV copies directly removed',sum(x['bytes'] for x in rows if tag in x['path']),flush=True)
+  print(tag,'duplicate CSV/log copies directly removed',sum(x['bytes'] for x in rows if tag in x['path']),flush=True)
  save(receipt,dict(before_project_bytes=before,after_project_bytes=project_bytes(root),items=rows,unique_raw_deleted=False,new_archives=0,relocations=0))
 
 if __name__=='__main__':

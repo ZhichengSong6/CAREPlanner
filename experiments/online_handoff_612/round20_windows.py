@@ -42,8 +42,10 @@ def prepare_conditional(root,group):
     main=prepare(root);out=stage(root);entries=[x for p in main.glob('attempts/*.json') for x in load(p) if x.get('armed') and not x['registered'].get('smoke_sim_s')]
     lv=[x for x in entries if x['registered']['group']=='WLV3'];xd=[x for x in entries if x['registered']['group']=='XD']
     if len(lv)<3 or len(xd)<3:raise ValueError('Conditional groups follow all main groups')
+    used=sum(bool(x.get('armed') and not x.get('registered',{}).get('smoke_sim_s')) for p in out.glob('*/attempts/*.json') for x in load(p))
+    remaining=13-used
     rows=[]
-    if any(x.get('strict_success') for x in lv):
+    if any(x.get('strict_success') for x in lv) and remaining>=3:
         if group not in ('SMOKEM','WLVM'):raise ValueError('Mainline-table followup has priority')
         template=next(x for x in load(main/'preregistration.json')['rows'] if x['group']=='WLV3')
         for g,smoke,count in [('SMOKEM',True,1),('WLVM',False,3)]:
@@ -53,6 +55,7 @@ def prepare_conditional(root,group):
                 if smoke:row['smoke_sim_s']=20.
                 rows.append(row)
     else:
+        if remaining<2:raise ValueError('No complete conditional group fits remaining formal starts')
         if group not in ('SMOKER2','XRR2'):raise ValueError('No conditional trigger')
         if not load(out/'r2/qualification.json')['passed']:raise ValueError('R2 unqualified')
         template=next(x for x in load(main/'preregistration.json')['rows'] if x['group']=='XR')
@@ -89,7 +92,11 @@ def execute(root,group,repeat):
     exposures=[r for p in out.glob('*/attempts/*.json') for r in load(p) if r.get('armed') and not r.get('registered',{}).get('smoke_sim_s')]
     if len(exposures)>=13:raise ValueError('Round19 thirteen-window exposure cap')
     with (root/STUDY/'612_round11/gazebo_series.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);gazebo_gate(root,5_000_000_000 if row["window_sim_s"]>60 else 3_500_000_000)
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        # Include transient unpacked bag + packaging + retained float maps.
+        # Initial5GB forecast understated the measured XR packaging peak.
+        forecast=8_000_000_000 if row['window_sim_s']>60 else 5_500_000_000 if not smoke else 3_500_000_000
+        gazebo_gate(root,forecast)
         os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
         if previous and previous[-1].get('armed') and previous[-1].get('archive_sha256') and not repeat_smoke:
             result=previous[-1] # Resume derivation, never re-expose an already armed diagnostic.

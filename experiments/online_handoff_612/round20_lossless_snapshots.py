@@ -1,11 +1,24 @@
 """Encode every completed snapshot in place; retain all raw floating bytes."""
-import argparse,json,os
+import argparse,json,os,hashlib,struct,zlib
 from pathlib import Path
 from round20_protocol import stage
-from round18_delta_maps import encode
 from round19_snapshots import records,blob,delta_blob
 from run_round8_regression import save,digest
 from project_storage_budget import project_bytes
+
+def encode(values,file):
+ # Low compression level avoids spending minutes compressing unchanged zeros.
+ # Container layout and decoded payloads are exactly the existing delta format.
+ offsets=[];previous=b'';previous_offset=-1;previous_sha=b'\0'*32
+ import numpy as np
+ with Path(file).open('wb') as f:
+  for i,value in enumerate(values):
+   use_base=bool(i%16 and len(value)==len(previous))
+   delta=np.bitwise_xor(np.frombuffer(value,np.uint8),np.frombuffer(previous,np.uint8)).tobytes() if use_base else value
+   packed=zlib.compress(delta,1);offset=f.tell()
+   f.write(struct.pack('<QQq32s',len(value),len(packed),previous_offset if use_base else -1,previous_sha if use_base else b'\0'*32));f.write(packed)
+   offsets.append(offset);previous=value;previous_offset=offset;previous_sha=hashlib.sha256(value).digest()
+ return offsets
 
 def run(root,tag):
  out=stage(root);prefix=out/'snapshots'/tag/'float_map';receipt=Path(str(prefix)+'.delta.json')
@@ -30,7 +43,7 @@ def run(root,tag):
   reports.append(dict(original=str(source),original_sha256=signature,original_bytes=stat.st_size,encoded=str(target),encoded_sha256=digest(target),encoded_bytes=target.stat().st_size,frames=len(rows),every_full_payload_sha256_equal=True))
   old.append(source)
  result=dict(tag=tag,files=reports,all_frames_retained=True,unread_frames_removed=0,unique_numerical_raw_deleted=False,
-  encoding='XOR previous raw frame and zlib6; full keyframe every16. Every original payload SHA verified after decoding.',
+  encoding='XOR previous raw frame and zlib1; full keyframe every16. Every original payload SHA verified after decoding.',
   original_indices_retained=True,native_original_zip_untouched=True,location='Same numerical-map directory, no relocation',before_project_bytes=before)
  save(receipt,result)
  for source in old:source.unlink()
