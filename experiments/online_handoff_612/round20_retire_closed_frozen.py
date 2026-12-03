@@ -6,7 +6,10 @@ from run_round8_regression import STUDY,load,save,digest
 from project_storage_budget import project_bytes
 
 TAGS=('c629vxg014e1','c629vxg014e2','c629xg014e1','c629exm014e1','c629exm014e2retry2',
- 'c629esmokexg014e1retry2','c629smokexg014e1retry3','c629vsmokexg014e1','c629esmokexm014e1')
+ 'c629esmokexg014e1retry2','c629smokexg014e1retry3','c629vsmokexg014e1','c629esmokexm014e1',
+ 'c629esmokec014e1','c629esmokec014e1retry1','c629esmokelv2014e1retry1',
+ 'c629esmokexg014e1retry1','c629smokexg014e1retry2',
+ 'c629exm014e2','c629exm014e2retry1','c629exm014e3')
 
 def run(root):
  out=stage(root);inventory={x['tag']:x for x in load(out/'r1/native_brake_inventory.json')['rows']};used=set()
@@ -25,7 +28,7 @@ def run(root):
    if (s.st_dev,s.st_ino)!=(native.stat().st_dev,native.stat().st_ino):raise ValueError('Unexpected archive duplication')
    paths.append(str(native.relative_to(root)))
   rows.append(dict(tag=tag,paths=paths,bytes=s.st_size,sha256=digest(a),links=s.st_nlink,
-   reason='R19 reported unused frozen prototype or explicitly closed56-cell XM. R20 uses exact XG1-XG3 instead. No R1/R2 numerical stop source references this tag; inventory has no monitor-stop events. Prior reports, derived results and source/runtime geometry retained.'))
+   reason='R19 reported unused startup smoke/prototype or explicitly closed56-cell XM. R20 uses exact XG1-XG3 and C/V1-V3 instead. No R1/R2 numerical stop source references this tag; inventory has no monitor-stop events. Prior reports, derived results and source/runtime geometry retained.'))
  before=project_bytes(root);receipt=out/'disk'/('closed_frozen_retirement_'+str(time.time_ns())+'.json')
  report=dict(before_project_bytes=before,top10=sorted(rows,key=lambda r:r['bytes'],reverse=True)[:10],items=rows,new_archives=0,relocations=0,
   irreversible_old_raw_retirement=True,all_R20_minimum_originals_preserved=True,all_table_recheck_sources_preserved=True)

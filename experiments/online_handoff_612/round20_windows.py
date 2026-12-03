@@ -95,7 +95,10 @@ def execute(root,group,repeat):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         # Include transient unpacked bag + packaging + retained float maps.
         # Initial5GB forecast understated the measured XR packaging peak.
-        forecast=8_000_000_000 if row['window_sim_s']>60 else 5_500_000_000 if not smoke else 3_500_000_000
+        # First completed Pd17560s task: measured full-scan growth2.312GB,
+        # including native packaging.4GB is >1.5x that growth plus0.5GB;
+        # the independent10GB safety reserve remains mandatory.
+        forecast=8_000_000_000 if row['window_sim_s']>60 else 4_000_000_000 if not smoke else 3_500_000_000
         gazebo_gate(root,forecast)
         os.environ['CARE_DIAG_REBIND_RETAINED_MANIFEST']='true'
         if previous and previous[-1].get('armed') and previous[-1].get('archive_sha256') and not repeat_smoke:

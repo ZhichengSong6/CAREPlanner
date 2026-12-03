@@ -56,9 +56,14 @@ def run(root,tag):
  if entry['registered'].get('fixed_reference'):
   from round20_xr_ledger import run as xr_ledger
   xr_ledger(root,tag)
- from round15_execution_negatives import screen_window
- negative=screen_window(root,tag,study_number=20)
- if negative.get('online_stop'):
+ if legacy:
+  from round20_execution_reviews import run as execution_reviews
+  execution_reviews(root,tag)
+  negative=load(out/'s3/classified'/(tag+'.json'))
+ else:
+  from round15_execution_negatives import screen_window
+  negative=screen_window(root,tag,study_number=20)
+ if negative.get('online_stop',negative.get('global_stop',False)):
   save(out/'online_stop.json',dict(tag=tag,reason='nominal after predicted<h'));raise RuntimeError('Global online stop')
  print('R20 derived',tag,flush=True)
  return result
