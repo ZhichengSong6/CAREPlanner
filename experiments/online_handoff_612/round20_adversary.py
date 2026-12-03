@@ -7,12 +7,13 @@ from run_round8_regression import STUDY,load,save,immutable
 from brake_start_envelope import geometry
 from brake_start_trials import MODEL,kinematics,joint_limits,pose_floor
 
-def design(root):
-    out=enroll(root)/'rt';dest=out/'adversarial/design.json'
+def design(root,cohort="adversarial",seed=6302001,count=70,index_offset=0):
+    out=enroll(root)/'rt';dest=out/cohort/'design.json'
     if dest.exists():return load(dest)
-    g,solids=geometry(W/MODEL);links,levers=kinematics(g);lim=joint_limits(g);rng=np.random.default_rng(6302001)
+    g,solids=geometry(W/MODEL);links,levers=kinematics(g);lim=joint_limits(g);rng=np.random.default_rng(seed)
     template=load(root/STUDY/'612_round19/r1/main/design.json');rows=[]
-    for i in range(70):
+    for local_index in range(count):
+        i=index_offset+local_index
         link=links[i%7];points=np.concatenate([x[0] for x in solids[link]])
         for attempt in range(20000):
             q=rng.uniform(lim[:,0]+.15,lim[:,1]-.15)
@@ -38,7 +39,7 @@ def design(root):
             break
         else:raise RuntimeError('No safe outward stimulus')
         rows.append(row)
-    d=dict(template,rows=rows,poses=[dict(q=r['q_initial']) for r in rows],seed=6302001,cohort='adversarial',
+    d=dict(template,rows=rows,poses=[dict(q=r['q_initial']) for r in rows],seed=seed,cohort=cohort,
         near_zero_source_not_trigger=True,source_phase_selection='Audit all legal source phases within50ms; choose maximum material excursion among source speeds<=.01, and report trigger speed separately',
         use_for_fit=False,diagnostic_only=True,reference_acceleration_rad_s2=.5)
     immutable(dest,d);return d

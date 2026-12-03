@@ -114,9 +114,9 @@ def solve_group(data,dist,model,group,accel,velocity):
     invalid_edges=bad[:-1]|bad[1:];length=data['length_weights'] if 'length_weights' in data else np.diff(s);low=allowed_material[:-1]<.05
     return dict(group=group,strict_time_s=None if bad.any() or numerical else total,
        strict_status='infeasible' if bad.any() else 'numerical_failure' if numerical else 'feasible',feasible_piece_time_s=None if numerical and data.get('include_zero_speed_caps',False) else total,computed_piece_partial_s=total,
-       infeasible_points=int(bad.sum()),infeasible_length_rad=float(length[invalid_edges].sum()),infeasible_length_fraction=float(length[invalid_edges].sum()/s[-1]),
+       infeasible_points=int(bad.sum()),infeasible_length_rad=float(length[invalid_edges].sum()),infeasible_length_fraction=float(length[invalid_edges].sum()/max(length.sum(),1e-30)),
        active_length_fractions=dict(zip(['acceleration','joint_velocity','margin'],(active/max(covered,1e-30)).tolist())),
-       allowed_material_below_005_length_fraction=float(length[low&~invalid_edges].sum()/s[-1]),
+       allowed_material_below_005_length_fraction=float(length[low&~invalid_edges].sum()/max(length.sum(),1e-30)),
        numerical_failures=numerical,witnesses=witnesses,table_validated=group not in ('T3','T4f'),
        piece_boundary='Free boundary speeds where an infeasible gap was omitted; rest only at original mission endpoints. Piece sum is not an executable mission time.')
 
