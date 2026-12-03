@@ -8854,7 +8854,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       x_l[qi] = lo;
       x_u[qi] = hi;
       if(numerical_enabled && numerical_brake.valid)numerical_boxes_changed+=includeNumericalBrake(
-          numerical_brake.q(j,k-1),q_min_[j]+joint_position_margin_,q_max_[j]-joint_position_margin_,x_l[qi],x_u[qi]);
+          numerical_brake.q(j,k-1),q_min_[j]+joint_position_margin_,q_max_[j]-joint_position_margin_,x_l[qi],x_u[qi],trust_radius);
     }
   }
 
@@ -9331,6 +9331,12 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       // u_k is the END velocity of the kth constant-acceleration interval
       // in NORMAL. Stop within the existing horizon; q_K remains a soft target.
       if (nodal_motion && k == num_intervals_ - 1) x_l[ui] = x_u[ui] = 0.;
+      // Probe/retry/ladder caps are proposal policy, not hardware limits.
+      // Include the physical brake only; preserve every hard velocity cap,
+      // acceleration/safety row and the final zero-velocity requirement.
+      if(numerical_enabled && numerical_brake.valid && !(nodal_motion && k==num_intervals_-1))
+        numerical_boxes_changed+=includeNumericalBrake(numerical_brake.u(j,k),
+            -velocity_limits_[j],velocity_limits_[j],x_l[ui],x_u[ui]);
       const double numerical_cap_lower=x_l[ui],numerical_cap_upper=x_u[ui];
       if (executable_velocity_knots.count(k)) {
         // Discrete trapezoidal brake displacement is piecewise affine.
@@ -9341,7 +9347,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
         x_l[ui]=std::max(x_l[ui],u_bar(j,k)-radius);
         x_u[ui]=std::min(x_u[ui],u_bar(j,k)+radius);
         if(numerical_enabled && numerical_brake.valid)numerical_boxes_changed+=includeNumericalBrake(
-            numerical_brake.u(j,k),numerical_cap_lower,numerical_cap_upper,x_l[ui],x_u[ui]);
+            numerical_brake.u(j,k),numerical_cap_lower,numerical_cap_upper,x_l[ui],x_u[ui],radius);
       }
     }
   }

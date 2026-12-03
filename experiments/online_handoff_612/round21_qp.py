@@ -44,18 +44,19 @@ def assess(p):
   for j in range(7):
    qi=7*k+j;ui=nq+qi
    if qlo[j]+margin<=q[j]<=qhi[j]-margin:
-    restricted_low[qi]=min(restricted_low[qi],q[j]);restricted_high[qi]=max(restricted_high[qi],q[j])
-   # Symmetric bound is the cap before executable-radius intersection. An
-   # asymmetric box does not reveal a tighter probe cap: preserve max abs
-   # retained endpoint, and report this inference instead of claiming metadata.
-   cap=min(vmax[j],max(abs(original_low[ui]),abs(original_high[ui])))
+    qr=.5*(original_high[qi]-original_low[qi]);restricted_low[qi]=max(qlo[j]+margin,min(restricted_low[qi],q[j]-qr));restricted_high[qi]=min(qhi[j]-margin,max(restricted_high[qi],q[j]+qr))
+   # Probe/retry/ladder caps are nonphysical policy. Include the fastest
+   # brake under the hardware cap; terminal zero remains fixed. The saved
+   # asymmetric width estimates the old executable neighborhood, so this is
+   # a recorded-matrix counterfactual, not reconstructed absent u_bar metadata.
+   cap=0. if k==nq//7-1 and original_low[ui]==original_high[ui]==0. else vmax[j]
    if -cap<=v[j]<=cap:
-    restricted_low[ui]=min(restricted_low[ui],v[j]);restricted_high[ui]=max(restricted_high[ui],v[j])
+    ur=0. if abs(original_high[ui]+original_low[ui])<1e-12 else .5*(original_high[ui]-original_low[ui]);restricted_low[ui]=max(-cap,min(restricted_low[ui],v[j]-ur));restricted_high[ui]=min(cap,max(restricted_high[ui],v[j]+ur))
  restricted=solve(restricted_low,restricted_high)
  if restricted.status not in (0,2):raise RuntimeError('Restricted feasibility unresolved')
  if before.status not in (0,2) or after.status not in (0,2):raise RuntimeError('Feasibility solver unresolved')
  return dict(original_feasible=before.success,without_nonphysical_boxes_feasible=after.success,artificially_infeasible=not before.success and after.success,changes=changes,
-  restricted_brake_hull_feasible=restricted.success,restricted_dt_s=dt,restricted_nodal=nodal,
+  restricted_method="brake_neighborhood_v3",restricted_brake_hull_feasible=restricted.success,restricted_dt_s=dt,restricted_nodal=nodal,
   rows_unchanged=True,auxiliary_bounds_unchanged=True,terminal_zero_preserved=True,
   scope='Counterfactual removes numerical position and velocity boxes only. All matrix rows and auxiliary bounds preserved. Source code provenance distinguishes executable-radius boxes from probe/ladder caps; this test does not deploy any widened bound.')
 def run(root):
@@ -63,7 +64,7 @@ def run(root):
  for i in (1,2,3):
   tag='c630soldwlv3014e'+str(i)
   for f in sorted((root/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime').glob('*/qp_conflict_*.json')):
-   dest=stage(root)/'qp/offline'/tag/(f.stem+'.json');r=load(dest) if dest.exists() and 'restricted_brake_hull_feasible' in load(dest) else dict(assess(load(f)),tag=tag,source=str(f),sha256=digest(f));save(dest,r);rows.append(r)
+   dest=stage(root)/'qp/offline'/tag/(f.stem+'.json');r=load(dest) if dest.exists() and load(dest).get('restricted_method')=='brake_neighborhood_v3' else dict(assess(load(f)),tag=tag,source=str(f),sha256=digest(f));save(dest,r);rows.append(r)
  if len(rows)!=118:raise ValueError('Expected118 retained QPs')
  summary=dict(samples=len(rows),restricted_brake_hull_feasible=sum(r['restricted_brake_hull_feasible'] for r in rows),original_infeasible=sum(not r['original_feasible'] for r in rows),artificially_infeasible=sum(r['artificially_infeasible'] for r in rows),remaining_infeasible=sum(not r['without_nonphysical_boxes_feasible'] for r in rows),rows=rows)
  save(stage(root)/'qp/summary.json',summary);print({k:v for k,v in summary.items() if k!='rows'},flush=True)
