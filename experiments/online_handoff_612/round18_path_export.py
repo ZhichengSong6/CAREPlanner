@@ -9,8 +9,8 @@ from round18_protocol import stage,enabled
 from run_round8_regression import STUDY,load,save
 
 
-def run(root,custom=None):
-    enabled('CARE_ROUND18_P2');model,variants,pool=source_inputs(root);q=pool['q'];nw=int(pool['witness_size']);old=root/STUDY/'612_round17'
+def run(root,custom=None,*,modes=('h','r0'),source_override=None,edge_cache_override=None):
+    enabled('CARE_ROUND18_P2');model,variants,pool=source_inputs(root) if source_override is None else source_override;q=pool['q'];nw=int(pool['witness_size']);old=root/STUDY/'612_round17'
     directed=cKDTree(q).query(q,k=33)[1][:,1:]
     # PRM edges represent reversible geometric motions. The old directed kNN
     # table could lose a certified return route when starting from another view.
@@ -22,7 +22,7 @@ def run(root,custom=None):
     if custom:variants.update(custom)
     serial_retry=True
     for name in (list(custom) if custom else ('P1227','Pdep','Palpha0.75','M56')):
-      for mode in ('h','r0'):
+      for mode in modes:
         output=dest/(name+'_'+mode);output.mkdir(exist_ok=True)
         if (output/'result.json').exists():continue
         original=root/STUDY/'612_round16/p2/closure/G1'/(name+'_'+mode)
@@ -39,8 +39,8 @@ def run(root,custom=None):
             if not custom:raise ValueError('No positive donor sequence')
             goals=[int(np.argmin(np.linalg.norm(q-model.goal_q,axis=1)))]
         target=goals[-1];bits=pool['hard' if mode=='h' else 'reserve'];valid=(pool['valid']&(1 if mode=='h' else 2))!=0
-        cache={};file=old/'p2'/('edge_cache_'+mode+'.npz')
-        if file.exists():
+        cache={} if edge_cache_override is None else edge_cache_override[mode];file=old/'p2'/('edge_cache_'+mode+'.npz')
+        if edge_cache_override is None and file.exists():
           with np.load(file) as z:
             for key,b,ok in zip(z['keys'],z['bits'],z['valid']):cache[tuple(map(int,key))]=(b.copy(),bool(ok))
         def edge(a,b,kbits):
