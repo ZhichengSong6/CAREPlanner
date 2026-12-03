@@ -10,8 +10,16 @@ def run(root,tags):
  out=stage(root)/'disk';receipt=out/('duplicate_csv_'+str(time.time_ns())+'.json');rows=[];before=project_bytes(root)
  for tag in tags:
   protected=list((root/STUDY).glob('612_round*/retained/'+tag+'/native_original.zip'))
-  if len(protected)!=1:continue
-  archive=protected[0];signature=digest(archive);runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
+  runtime=root/'.runtime_tmp'/tag/'baseline/fixed/runtime'
+  if len(protected)==1:archive=protected[0]
+  elif not protected and tag.startswith(('c627','c628','c629')):
+   originals=list(runtime.glob('*live_'+tag+'.zip'))
+   if len(originals)!=1:continue
+   archive=originals[0]  # Old closed sole original stays in place, immutable.
+  else:continue
+  from zipfile import is_zipfile
+  if not is_zipfile(archive):continue
+  signature=digest(archive)
   with ZipFile(archive) as z:
    names=set(z.namelist())
    run_dirs=list((runtime/'outputs/c5_5_vbc_gcdf_regime').glob('*/run'))
