@@ -70,18 +70,20 @@ def run(root,tag):
   iteration=max(r['iteration'] for r in rows);final=[r for r in rows if r['iteration']==iteration and r['state']==0 and r['cell'] is not None]
   if final:row_by_plan[plan]=min(final,key=lambda r:r['applied_cap_mps'])
  segments=[(t['at_ns'],(ep['timeline'][i+1]['at_ns'] if i+1<len(ep['timeline']) else ep['end_ns']),t) for ep in lv['episodes'] for i,t in enumerate(ep['timeline'])]
- order=sorted(segments);start=[x[0] for x in order];seconds=Counter();unmapped=0.
+ order=sorted(segments);start=[x[0] for x in order];seconds=Counter();unmapped=0.;examples={}
  for tick in csv.DictReader(gzip.open(out/'ledger'/tag/'ticks.csv.gz','rt')):
   at=int(tick['measurement_ros_ns']);i=bisect_right(start,at)-1
   if i<0 or at>=order[i][1] or order[i][2]['code']!='f':continue
   dt=(int(tick['end_ros_ns'])-int(tick['start_ros_ns']))/1e9;plan=order[i][2].get('plan');r=row_by_plan.get(plan)
-  if r:seconds[(r['cell'],r['link'],r['k'],r['d_m'],r['applied_cap_mps'])]+=dt
+  if r:
+   seconds[(r['cell'],r['link'],r['k'],r['d_m'],r['applied_cap_mps'])]+=dt
+   if r['cell'] not in examples or r['applied_cap_mps']<examples[r['cell']]['row']['applied_cap_mps']:examples[r['cell']]=dict(measured_ns=at,plan=plan,row=r)
   else:unmapped+=dt
  cell_totals=defaultdict(list)
  for key,dt in seconds.items():cell_totals[key[0]].append((key,dt))
  f_cells=[]
  for cell,items in cell_totals.items():
-  f_cells.append(dict(cell=cell,seconds=sum(dt for key,dt in items),links=sorted({key[1] for key,dt in items}),
+  f_cells.append(dict(cell=cell,seconds=sum(dt for key,dt in items),links=sorted({key[1] for key,dt in items}),example=examples[cell],
     d_m_range=[min(key[3] for key,dt in items),max(key[3] for key,dt in items)],allowed_proxy_mps_range=[min(key[4] for key,dt in items),max(key[4] for key,dt in items)]))
  f_cells.sort(key=lambda r:-r['seconds'])
  result=dict(tag=tag,failure_classes=dict(failed_classes),failures=failures,maxiter_cases=maxiter,maxiter_primal_lt_1e3=nearconverged,
