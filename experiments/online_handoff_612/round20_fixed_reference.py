@@ -1,0 +1,109 @@
+"""Diagnostic fixed reference producer. Admission, audits and tracker retain authority."""
+import os,json,re,threading
+from pathlib import Path
+import numpy as np
+
+class Reference:
+    def __init__(self,file):
+        with np.load(file) as z:
+            self.t=z['t'];self.q=z['q'];self.v=z['dq']
+        self.end=float(self.t[-1]);self.acc=np.diff(self.v,axis=0)/np.diff(self.t)[:,None]
+        if np.max(abs(self.acc))>.5+1e-8:raise ValueError('Reference acceleration limit')
+        if np.max(abs(np.diff(self.q,axis=0)-.5*(self.v[:-1]+self.v[1:])*np.diff(self.t)[:,None]))>1e-9:raise ValueError('Reference native interpolation mismatch')
+    def at(self,s):
+        s=np.clip(np.asarray(s),0,self.end);i=np.clip(np.searchsorted(self.t,s,'right')-1,0,len(self.t)-2);d=s-self.t[i]
+        return self.q[i]+self.v[i]*d[...,None]+.5*self.acc[i]*d[...,None]**2,self.v[i]+self.acc[i]*d[...,None]
+    def nearest(self,q,lo,hi):
+        use=np.flatnonzero((self.t>=max(0,lo-.015))&(self.t<=min(hi,self.end)))
+        if not len(use):return lo
+        j=use[np.argmin(np.sum((self.q[use]-q)**2,axis=1))]
+        return max(lo,float(self.t[j]))
+    def segment(self,start,ramp=False):
+        # Ramps after a real stop only slow the fixed time law. This .08rad/s²
+        # reserve plus the existing .5/1.1² bound stays below .5rad/s².
+        D=max(1.,float(abs(self.v).max())/.08) if ramp else 0.
+        tt=np.linspace(0,.5,51)
+        phase=start+(tt**2/(2*D) if ramp else tt)
+        phase=np.minimum(phase,self.end)
+        q,v=self.at(phase)
+        if ramp:v=v*(tt/D)[:,None]
+        # Native-compatible trapezoid integration; no inverse differentiation.
+        q=np.vstack([q[0],q[0]+np.cumsum(.5*(v[:-1]+v[1:])*np.diff(tt)[:,None],axis=0)])
+        if abs(np.diff(v,axis=0)/.01).max()>.5+1e-8:raise ValueError('Segment acceleration exceeds .5')
+        return tt,q,v,float(phase[-1])
+
+def fields(text):return dict(re.findall(r'([A-Za-z_][\w]*)=([^\s]+)',text))
+
+def main():
+    if os.environ.get('CARE_FIXED_REFERENCE_REPLAY')!='true':return
+    if os.environ.get('CARE_DIAGNOSTIC_RUN')!='true':raise RuntimeError('Fixed reference is diagnostic only')
+    import rospy
+    from std_msgs.msg import String
+    from sensor_msgs.msg import JointState
+    from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
+    from egocentric_arm_planner.msg import CandidateTransfer
+    rospy.init_node('round20_fixed_reference',anonymous=False)
+    ref=Reference(os.environ['CARE_FIXED_REFERENCE_FILE']);log=Path(os.environ['CARE_FIXED_REFERENCE_LOG']);log.parent.mkdir(parents=True,exist_ok=True)
+    lock=threading.RLock();state=dict(armed=False,q=None,names=None,phase=0.,upper=0.,pending=None,last_sent=-1.,last_commit=-1.,tracker={},stopped=False,complete=False)
+    def emit(kind,**data):
+        with log.open('a') as f:f.write(json.dumps(dict(event=kind,ros_ns=rospy.Time.now().to_nsec(),**data),separators=(',',':'))+'\n')
+    def arm(msg):
+        with lock:
+            if not state['armed']:state['armed']=True;emit('armed',token=msg.data)
+    def joint(msg):
+        names=['joint1','joint2','joint3','joint4','wrist_joint1','wrist_joint2','wrist_joint3']
+        try:q=np.array([msg.position[msg.name.index(j)] for j in names])
+        except (ValueError,IndexError):return
+        with lock:state.update(q=q,names=names)
+    def tracker(msg):
+        f=fields(msg.data)
+        with lock:
+            state['tracker']=f
+            if f.get('execution_state')=='STOPPING':state['stopped']=True
+            if state['q'] is not None and state['upper']>state['phase']:
+                state['phase']=ref.nearest(state['q'],state['phase'],state['upper'])
+    def outcome(msg):
+        f=fields(msg.data)
+        with lock:
+            p=state['pending']
+            if p is None:return
+            if str(p['stamp']) not in (f.get('raw_stamp_ns'),f.get('raw_candidate_stamp_ns')):return
+            emit('audit_result',reference_start=p['start'],reference_end=p['end'],fields=f)
+            if f.get('committed') in ('1','true'):
+                state['upper']=p['end'];state['last_commit']=rospy.Time.now().to_sec();state['stopped']=False
+            state['pending']=None
+    rospy.Subscriber('/care_planner/benchmark/arm',String,arm,queue_size=1)
+    rospy.Subscriber('/joint_states',JointState,joint,queue_size=1)
+    rospy.Subscriber('/care_planner/execution/tracker_summary',String,tracker,queue_size=1)
+    rospy.Subscriber('/care_planner/verification_outcome',String,outcome,queue_size=30)
+    pub=rospy.Publisher('/care_planner/local_planner/candidate_trajectory/planned',CandidateTransfer,queue_size=1)
+    def tick(event):
+        with lock:
+            now=rospy.Time.now().to_sec()
+            if not state['armed'] or state['q'] is None or state['complete']:return
+            p=state['pending']
+            if p is not None:
+                if now-p['sent']>2.:emit('admission_no_terminal',raw_stamp=p['stamp']);state['pending']=None
+                else:return
+            f=state['tracker'];mode=f.get('execution_state','HOLD')
+            if mode=='STOPPING':return
+            if now-state['last_sent']<.1:return
+            if state['last_commit']>0 and mode=='EXECUTING' and float(f.get('phase_s','0'))<.20:return
+            start=state['phase']
+            if start>=ref.end-.02:
+                state['complete']=True;emit('reference_complete',phase=start);return
+            ramp=state['stopped'] or (state['last_commit']>0 and mode in ('HOLD','STOPPED_HOLD','STOPPED'))
+            tt,q,v,end=ref.segment(start,ramp=ramp)
+            msg=CandidateTransfer();msg.action='planned';traj=JointTrajectory();traj.header.stamp=rospy.Time.now();traj.joint_names=state['names']
+            for t,qq,vv in zip(tt,q,v):
+                point=JointTrajectoryPoint();point.positions=qq.tolist();point.velocities=vv.tolist();point.time_from_start=rospy.Duration.from_sec(float(t));traj.points.append(point)
+            msg.trajectory=traj;msg.planned_prefix_context=''
+            stamp=traj.header.stamp.to_nsec();state.update(last_sent=now,pending=dict(stamp=stamp,sent=now,start=start,end=end))
+            emit('reference_offer',raw_stamp=stamp,start=start,end=end,from_rest=ramp,start_error_inf=float(abs(q[0]-state['q']).max()),duration_s=.5)
+            pub.publish(msg)
+    rospy.Timer(rospy.Duration(.02),tick)
+    emit('producer_ready',reference_file=os.environ['CARE_FIXED_REFERENCE_FILE'],duration_s=ref.end,
+        authority='Existing single-flight bound transport -> GCDF -> exact VBC -> consistency -> committed tracker; original execution audit/monitor unchanged')
+    rospy.spin()
+
+if __name__=='__main__':main()

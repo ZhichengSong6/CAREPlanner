@@ -276,6 +276,9 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 18:
         from round18_runtime import install as install_round18
         install_round18(workspace,runtime,row,controls)
+    if row.get('round') == 20:
+        from round20_runtime import install as install_round20
+        install_round20(workspace,runtime,row,controls)
     if row.get('round') == 19:
         from round19_runtime import install as install_round19
         install_round19(workspace,runtime,row,controls)
@@ -397,7 +400,7 @@ def install_science(workspace, runtime, tree, row, native):
                 if not target.is_file() or digest(target) != digest(src):
                     put(runtime, rel, src.read_bytes(), src.stat().st_mode)
                     changes.append(rel)
-    if (row.get('round')==16 and row.get('intervention')=='F') or row.get('round') in (17,18) or (row.get('round')==19 and not old):
+    if (row.get('round')==16 and row.get('intervention')=='F') or row.get('round') in (17,18) or (row.get('round') in (19,20) and not old):
         for rel in native['round16_f_sources']:
             source=tree/rel
             put(runtime,rel,source.read_bytes(),source.stat().st_mode)
@@ -525,7 +528,7 @@ def install_science(workspace, runtime, tree, row, native):
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
         if row.get('round')==16 and row.get('intervention')=='F':
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg'])
-        if row.get('round') in (17,18,19):
+        if row.get('round') in (17,18,19,20):
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg',
                 '/care_planner/rolling_task/route_proposal','/care_planner/rolling_task/observed_route'])
         if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
@@ -586,6 +589,9 @@ def install_science(workspace, runtime, tree, row, native):
         changes.extend(install_goal_observer(runtime,row))
     if row.get('round')==18:
         from round18_runtime import install_goal_observer
+        changes.extend(install_goal_observer(runtime,row))
+    if row.get('round')==20:
+        from round20_runtime import install_goal_observer
         changes.extend(install_goal_observer(runtime,row))
     if row.get('round')==19:
         from round19_runtime import install_goal_observer

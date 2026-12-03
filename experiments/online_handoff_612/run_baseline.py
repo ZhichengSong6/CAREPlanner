@@ -568,7 +568,7 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
         deployment["handoff_612_changes"] = {
             str(rel): digest(runtime / rel) for rel in changed
         }
-        if registered and registered.get('round')==19 and registered['pipeline']=='LV2' and changes.get('CARE_DIAG_MODEL_SOURCE_BINDING')=='true':
+        if registered and registered.get('round') in (19,20) and registered['pipeline']=='LV2' and changes.get('CARE_DIAG_MODEL_SOURCE_BINDING')=='true':
             if not registered.get('diagnostic'):raise ValueError('Model source binding is diagnostic only')
             rel='src/care_visibility_cdf/scripts/vbc_deadline_waypoint_online_node.py'
             expected=report['changed_sources'][rel]
