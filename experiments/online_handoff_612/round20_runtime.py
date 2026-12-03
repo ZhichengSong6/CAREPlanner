@@ -43,7 +43,10 @@ def install(root,runtime,row,controls):
     if row['pipeline']=='phase_e':
         for key in ('CARE_HOLD_REENTRY','CARE_TASK_ATTEMPT_TRACE','CARE_PLAN_PHASE_TRACE','CARE_CONSTRAINT_MULTIPLIERS','CARE_TASK_FAILURE_CAPTURE'):
             controls['environment'][key]='false'
-    controls['environment'].update(CARE_DIAG_OLD_BRAKE_TABLE=str(bool(row.get('old_table'))).lower(),
+    controls['environment'].update(CARE_TOF_NEAR_GUARD=str(bool(row.get('near_guard'))).lower(),
+        CARE_TOF_RENDER_NEAR='.02' if row.get('near_guard') else '.15',
+        CARE_ROUTE_HINTS_ALL_FREE='false',CARE_KINEMATIC_FEASIBLE_BOUNDS='false',
+        CARE_DIAG_OLD_BRAKE_TABLE=str(bool(row.get('old_table'))).lower(),
         CARE_FIXED_REFERENCE_REPLAY=str(bool(row.get('fixed_reference'))).lower(),
         CARE_REPAIR_VIS_PARITY=str(bool(row.get('lv3'))).lower(),
         CARE_START_RECOVERY=str(bool(row.get('lv3'))).lower(),CARE_LV3_TRACE='true')
