@@ -21,7 +21,7 @@ def prepare(root):
         ('SMOKEXD',xf,1,True,False),('XD',xf,3,False,False)]:
         for repeat in range(1,count+1):
             legacy=template['pipeline']=='phase_e';replay=group.endswith('XR') or group=='XR'
-            row=dict(template,round=20,series='windows',group=group,repeat=repeat,
+            row=dict(template,round=20,series='windows_safe',group=group,repeat=repeat,
                 runtime_build_dir=str(root/('.runtime_tmp/c629_build/phase_e_exact' if legacy else '.runtime_tmp/c630_build/LV3_safe')),
                 near_guard=True,lv2=True,liveness_fix=True,lv3=fix,fixed_reference=replay,
                 old_table=not legacy,uniform_prior=legacy,
