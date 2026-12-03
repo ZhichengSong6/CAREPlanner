@@ -1,5 +1,5 @@
 """Round21 diagnostic protocol; no mainline table or bootstrap assumption change."""
-import argparse,os
+import argparse,os,time
 from pathlib import Path
 from run_round8_regression import STUDY,load,save,immutable,digest
 from project_storage_budget import record
@@ -24,6 +24,10 @@ def enroll(root):
 def gazebo_gate(root,expected):
  p=enroll(root)
  if (p/'online_stop.json').exists():raise RuntimeError('Round21 global online stop')
+ monitor=load(Path(root)/'outputs/storage_budget_20261202/live.json')
+ if time.time_ns()-monitor['wall_ns']>6000000000:raise RuntimeError('Two-second storage observer is stale')
+ if monitor['project_upper_bytes']>92000000000:raise RuntimeError('Pause starts: conservative observed upper above92GB')
+ if not (p/'disk/upper_every_2s.jsonl').exists():raise RuntimeError('Persistent two-second journal missing')
  r=record(root,reserve=expected+10000000000,label='round21_task_reservation')
  if r['project_bytes']>92000000000:raise RuntimeError('Pause starts above92GB')
  f=p/'disk/first_gazebo_gate.json'

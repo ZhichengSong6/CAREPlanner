@@ -34,6 +34,7 @@ def registration(root, stage, group, case, scene, repeat, *, study_number=11):
 def tag_for(row, attempt):
     scene = {"baseline": "e", "height_clutter": "h", "detour_box": "d"}[row["scene"]]
     group=row["group"].lower()
+    if row.get('round')==21 and row.get('old_table'):group='old'+group
     if row.get('round')==20 and row.get('round20_revision')=='safe':group='s'+('old' if row.get('old_table') and not row.get('smoke_sim_s') else '')+group
     if row.get('round')==18 and row.get('pipeline') in ('F18B','F18C','F18D','F18E','F18F','F18H'):group={'F18B':'a','F18C':'c','F18D':'d','F18E':'e','F18F':'f','F18H':'h'}[row['pipeline']]+('v' if row.get('attestation_revision')=='wire_v2' else '')+group
     if row.get('round')==17 and group=='wfprimesmoke':group='wfsmoke'
@@ -184,7 +185,7 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
             if any(old[k]!=new[k] for k in old if k!='calibration_control_identity'):
                 raise ValueError('Diagnostic envelope may change deployment fingerprint only, never empirical margins')
             calibration=alternative
-        if row.get('round')==20:
+        if row.get('round') in (20,21):
             env.update(CARE_DIAGNOSTIC_RUN='true',CARE_DIAG_OLD_BRAKE_TABLE=str(bool(row.get('old_table'))).lower())
             if row.get('r2_table'):
                 qualification=load(root/STUDY/'612_round20/r2/qualification.json')
@@ -213,12 +214,12 @@ def arguments(root, directory, pr, row, tag, *, renderer_settings=None):
         )
     if row["stage"] == "c5":
         env.update(c5_flags(root))
-    if row.get('round') in (17,18,19,20):
+    if row.get('round') in (17,18,19,20,21):
         observer=root/('.runtime_tmp/c6'+str(10+row['round'])+'_build/observer')
         env.update(CARE_LOADED_CODE_TRACE='true',
             CARE_LOADED_MODULE_DIRECTORY=str(out/'fingerprints'/tag/'python'),
             PYTHONPATH=str(observer)+':'+str(Path(__file__).resolve().parent)+':'+os.environ.get('PYTHONPATH',''))
-    if row.get('round')==20:
+    if row.get('round') in (20,21):
         checkout=Path(__file__).resolve().parents[2]
         env['PYTHONPATH']=':'.join([str(checkout/'src/egocentric_arm_planner/scripts'),str(checkout/'src/care_visibility_cdf/scripts'),env.get('PYTHONPATH',os.environ.get('PYTHONPATH',''))])
     return folder, cmd, env
@@ -256,7 +257,7 @@ def trial_score(root, directory, row, tag):
     timing = directory / "timing" / tag
     clock = load(timing / "task_clock.json")
     target_duration=float(row.get('window_sim_s',row.get('smoke_sim_s',60.)))
-    round17_duration=(row.get('round') in (17,18,19,20) and row.get('diagnostic') and
+    round17_duration=(row.get('round') in (17,18,19,20,21) and row.get('diagnostic') and
                       (target_duration in (60.,120.) or (target_duration==20. and row.get('smoke_sim_s')==20.)))
     if target_duration!=60. and not round17_duration and not (row.get('round')==16 and row.get('diagnostic') and target_duration==20.):
         raise ValueError('Only a preregistered Round16 diagnostic smoke may change task duration')
@@ -266,7 +267,7 @@ def trial_score(root, directory, row, tag):
     end = lo + round(target_duration*1e9)
     from round11_dual_clock import ClockPairs, registered_cutoff
 
-    if row.get('round') in (18,19,20):
+    if row.get('round') in (18,19,20,21):
         from round18_cutoff import registered_cutoff
     cutoff = registered_cutoff(clock,target_duration)
     try:
@@ -355,7 +356,7 @@ def trial_score(root, directory, row, tag):
                 )
             }
         )
-    n_wanted = len(load(Path(row["matched_prior_file"]))["cells"]) if row.get("round")==20 and row.get("matched_prior_file") else 291 if recorded_mode == "common_291" else 1227
+    n_wanted = len(load(Path(row["matched_prior_file"]))["cells"]) if row.get("round") in (20,21) and row.get("matched_prior_file") else 291 if recorded_mode == "common_291" else 1227
     if active_counts != [n_wanted]:
         reason.append("different_native_locked_prior")
     ray_topic = ids.get("parameters", {}).get(
