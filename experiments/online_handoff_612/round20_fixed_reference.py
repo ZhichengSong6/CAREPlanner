@@ -22,14 +22,14 @@ class Reference:
         # Ramps after a real stop only slow the fixed time law. This .08rad/s²
         # reserve plus the existing .5/1.1² bound stays below .5rad/s².
         D=max(1.,float(abs(self.v).max())/.08) if ramp else 0.
-        tt=np.linspace(0,.5,51)
+        tt=np.linspace(0,.5,26)
         phase=start+(tt**2/(2*D) if ramp else tt)
         phase=np.minimum(phase,self.end)
         q,v=self.at(phase)
         if ramp:v=v*(tt/D)[:,None]
         # Native-compatible trapezoid integration; no inverse differentiation.
         q=np.vstack([q[0],q[0]+np.cumsum(.5*(v[:-1]+v[1:])*np.diff(tt)[:,None],axis=0)])
-        if abs(np.diff(v,axis=0)/.01).max()>.5+1e-8:raise ValueError('Segment acceleration exceeds .5')
+        if abs(np.diff(v,axis=0)/.02).max()>.5+1e-8:raise ValueError('Segment acceleration exceeds .5')
         return tt,q,v,float(phase[-1])
 
 def fields(text):return dict(re.findall(r'([A-Za-z_][\w]*)=([^\s]+)',text))
@@ -37,6 +37,8 @@ def fields(text):return dict(re.findall(r'([A-Za-z_][\w]*)=([^\s]+)',text))
 def main():
     if os.environ.get('CARE_FIXED_REFERENCE_REPLAY')!='true':return
     if os.environ.get('CARE_DIAGNOSTIC_RUN')!='true':raise RuntimeError('Fixed reference is diagnostic only')
+    import ctypes,signal
+    ctypes.CDLL(None).prctl(1,signal.SIGTERM)  # Die with the owning benchmark watcher.
     import rospy
     from std_msgs.msg import String
     from sensor_msgs.msg import JointState
