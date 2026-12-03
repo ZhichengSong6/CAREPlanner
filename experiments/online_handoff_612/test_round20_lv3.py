@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from round20_protocol import W,stage
 from run_round8_regression import STUDY,load,save
 
-def evaluate(seconds,enabled):
+def evaluate(seconds,enabled,execution_hold_test=False):
  source=(W/'src/egocentric_arm_planner/scripts/c4_4_verified_regime_manager_node.py').read_text();tree=ast.parse(source)
  f=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='_timer_cb')
  clock=[0.];now=lambda:SimpleNamespace(to_sec=lambda:clock[0]);writes=[]
@@ -17,13 +17,20 @@ def evaluate(seconds,enabled):
  for p in ('trigger_pub','probe_active_pub','clear_pub','hold_pub'):setattr(n,p,SimpleNamespace(publish=lambda *a:None))
  def transition(state,reason,at):n.state=state;writes.append(dict(at_s=at.to_sec(),reason=reason))
  n._transition_locked=transition
- os.environ.update(CARE_LIVENESS_FIX_V2='true',CARE_REPAIR_VIS_PARITY='true' if enabled else 'false',CARE_FIXED_REFERENCE_REPLAY='false')
+ holds=[]
+ n.hold_pub=SimpleNamespace(publish=lambda msg:holds.append(msg['data']))
+ if execution_hold_test:n.execution_ready=True;n.tracker_active=True;n.tracker_execution_stamp_ns=123;n._fresh=lambda *a:False
+ os.environ.update(CARE_LIVENESS_FIX_V2='true',CARE_REPAIR_VIS_PARITY='true' if enabled else 'false',CARE_FIXED_REFERENCE_REPLAY='true' if execution_hold_test else 'false')
  for t in range(int(seconds/.025)+2):clock[0]=t*.025;env['_timer_cb'](n,None)
+ if execution_hold_test:
+  assert holds and all(holds), 'Replay must retain stale execution/tracker safety-hold publication'
+  assert not writes, 'Replay must not enter REPAIR or start a mode retry'
  return writes
 
 def run(root):
  assert abs(evaluate(12,False)[0]['at_s']-9.8)<.026
  assert abs(evaluate(12,True)[0]['at_s']-2.8)<.026
+ evaluate(2,True,execution_hold_test=True)
  from test_round20_prediction import run as prediction
  prediction()
  rows=[]

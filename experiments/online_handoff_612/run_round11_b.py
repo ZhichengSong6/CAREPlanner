@@ -34,6 +34,7 @@ def registration(root, stage, group, case, scene, repeat, *, study_number=11):
 def tag_for(row, attempt):
     scene = {"baseline": "e", "height_clutter": "h", "detour_box": "d"}[row["scene"]]
     group=row["group"].lower()
+    if row.get('round')==20 and row.get('round20_revision')=='safe':group='s'+('old' if row.get('old_table') and not row.get('smoke_sim_s') else '')+group
     if row.get('round')==18 and row.get('pipeline') in ('F18B','F18C','F18D','F18E','F18F','F18H'):group={'F18B':'a','F18C':'c','F18D':'d','F18E':'e','F18F':'f','F18H':'h'}[row['pipeline']]+('v' if row.get('attestation_revision')=='wire_v2' else '')+group
     if row.get('round')==17 and group=='wfprimesmoke':group='wfsmoke'
     if row.get('round')==19 and row.get('round19_inventory_revision')=='external_v2':group=('e' if row.get('geometry_revision') else 'v')+group

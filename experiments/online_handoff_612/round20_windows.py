@@ -7,7 +7,7 @@ from run_round8_regression import STUDY,load,save,immutable,digest
 from run_round11_b import run,tag_for
 
 def prepare(root):
-    out=enroll(root);folder=out/'windows'
+    out=enroll(root);folder=out/'windows_safe'
     xf_record=load(root/STUDY/'612_round19/c/native_xf_exact.json')
     save(out/'c/native_xf_exact.json',xf_record)
     old=load(root/STUDY/'612_round19/windows_exact/preregistration.json')['rows']
@@ -22,10 +22,10 @@ def prepare(root):
         for repeat in range(1,count+1):
             legacy=template['pipeline']=='phase_e';replay=group.endswith('XR') or group=='XR'
             row=dict(template,round=20,series='windows',group=group,repeat=repeat,
-                runtime_build_dir=str(root/('.runtime_tmp/c629_build/phase_e_exact' if legacy else '.runtime_tmp/c630_build/LV3')),
+                runtime_build_dir=str(root/('.runtime_tmp/c629_build/phase_e_exact' if legacy else '.runtime_tmp/c630_build/LV3_safe')),
                 near_guard=True,lv2=True,liveness_fix=True,lv3=fix,fixed_reference=replay,
                 old_table=not legacy,uniform_prior=legacy,
-                native_record='native_xf_exact.json' if legacy else 'native.json',
+                native_record='native_xf_exact.json' if legacy else 'native_safe.json',round20_revision='safe',
                 round19_inventory_revision='external_v2' if legacy else 'external_v3',
                 window_sim_s=20. if smoke else 60. if legacy else 120.,diagnostic=True,
                 matched_prior_file=str(root/STUDY/('612_round18/p2/uniform_dstar_prior.json' if legacy else '612_round14/matched_prior_1227.json')))
@@ -108,6 +108,11 @@ def execute(root,group,repeat):
         if faults:save(out/'online_stop.json',dict(tag=tag,reasons=faults))
         adapt_analyses(legacy);from round18_records import run as retain
         retain(root,tag)
+        # The mandatory protected raw ZIP is byte-exact; remove only its
+        # redundant unpacked working bag, never unique records or snapshots.
+        import round19_retire_duplicate_bags as duplicate_inputs
+        duplicate_inputs.stage=stage
+        duplicate_inputs.run(root,[tag])
         bf=load(out/'fingerprints'/tag/'snapshot.json')
         if smoke:
             from slow_motion_solves import trajectories

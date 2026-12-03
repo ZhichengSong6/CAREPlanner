@@ -54,7 +54,7 @@ def install(root,runtime,row,controls):
         CARE_FIXED_REFERENCE_REPLAY=str(bool(row.get('fixed_reference'))).lower(),
         CARE_REPAIR_VIS_PARITY=str(bool(row.get('lv3'))).lower(),
         CARE_START_RECOVERY=str(bool(row.get('lv3'))).lower(),CARE_LV3_TRACE='true')
-    if row['pipeline']!='phase_e':controls['environment']['CARE_ROUND19_CODE_COHORT']='LV2_external_v3_'+('XR' if row.get('fixed_reference') else 'LV3' if row.get('lv3') else 'C')
+    if row['pipeline']!='phase_e':controls['environment']['CARE_ROUND19_CODE_COHORT']='LV2_external_v3_'+('XR' if row.get('fixed_reference') else 'LV3' if row.get('lv3') else 'C')+('_safe' if row.get('round20_revision')=='safe' else '')
     if row.get('fixed_reference'):
         controls['environment']['CARE_ROLLING_TASK_OBSERVATION']='false'
         controls['environment']['CARE_FIXED_REFERENCE_FILE']=str(out/('xr_r2/paths' if row.get('r2_table') else 'xr/paths')/str(row['repeat'])/'reference.npz')

@@ -2395,21 +2395,22 @@ class C44VerifiedRegimeManager:
             self._lv2_last_progress = rospy.Time.now().to_sec()
 
     def _timer_cb(self, _event):
-        if os.getenv('CARE_FIXED_REFERENCE_REPLAY')=='true':return
+        fixed_reference = os.getenv('CARE_FIXED_REFERENCE_REPLAY')=='true'
         now = rospy.Time.now()
         with self._lock:
-            if (os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and self.state == self.REPAIR
-                    and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= (2.8 if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 9.8)):
-                rospy.logwarn('[LV2_REPAIR] no_progress_s=%.6f action=task_retry',
-                              now.to_sec()-self._lv2_last_progress)
-                self._transition_locked(self.NORMAL, 'lv3_bounded_view_search_no_progress' if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 'lv2_repair_no_progress_timeout', now)
-            self._pump_qp_retry_locked()
-            self._maybe_enter_observation_repair_locked(now, "timer")
-            if (self.task_stall_deadline is not None and
-                    task_now() >= self.task_stall_deadline):
-                self._finish_task_stall_locked(
-                    "QP_NO_PROGRESS_OBLIGATION_TIMEOUT" if self.task_stall_confirmed
-                    else "QP_NO_PROGRESS_EXACT_DIAGNOSTIC_TIMEOUT")
+            if not fixed_reference:
+                if (os.environ.get('CARE_LIVENESS_FIX_V2') == 'true' and self.state == self.REPAIR
+                        and now.to_sec()-getattr(self, '_lv2_last_progress', now.to_sec()) >= (2.8 if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 9.8)):
+                    rospy.logwarn('[LV2_REPAIR] no_progress_s=%.6f action=task_retry',
+                                  now.to_sec()-self._lv2_last_progress)
+                    self._transition_locked(self.NORMAL, 'lv3_bounded_view_search_no_progress' if os.getenv('CARE_REPAIR_VIS_PARITY')=='true' else 'lv2_repair_no_progress_timeout', now)
+                self._pump_qp_retry_locked()
+                self._maybe_enter_observation_repair_locked(now, "timer")
+                if (self.task_stall_deadline is not None and
+                        task_now() >= self.task_stall_deadline):
+                    self._finish_task_stall_locked(
+                        "QP_NO_PROGRESS_OBLIGATION_TIMEOUT" if self.task_stall_confirmed
+                        else "QP_NO_PROGRESS_EXACT_DIAGNOSTIC_TIMEOUT")
             trigger = self.execution_ready and self.state == self.REPAIR
             probe_active = self.execution_ready and self.state == self.PROBE_NORMAL
             clear = (
