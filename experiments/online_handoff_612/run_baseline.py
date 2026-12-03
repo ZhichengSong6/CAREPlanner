@@ -255,6 +255,9 @@ def run_window(workspace, tag, scene, stage, native, source_tree=None, safety_na
     speed=stage in SPEED_STAGES
     unified=stage in UNIFIED_STAGES
     if unified:
+        from unified_margin import runtime_table
+        unified_envelope=runtime_table(unified_envelope)
+        print("[BRAKE_TABLE] sha256="+digest(unified_envelope)+" old_table_diagnostic="+os.environ.get("CARE_DIAG_OLD_BRAKE_TABLE","false"),flush=True)
         if not calibrated_controller or not unified_envelope or not unified_envelope.is_file():
             raise ValueError("G2 requires the G1 controller and its frozen envelope")
         if digest(unified_envelope)!=digest(Path(os.environ["CARE_CALIBRATION_CONTROLLER_RECORD"])):

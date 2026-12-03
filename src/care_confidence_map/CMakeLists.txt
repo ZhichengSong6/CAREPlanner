@@ -344,3 +344,6 @@ add_library(care_certified_reference SHARED src/certified_reference.cpp)
 add_dependencies(care_certified_reference ${catkin_EXPORTED_TARGETS} ${${PROJECT_NAME}_EXPORTED_TARGETS})
 target_link_libraries(care_certified_reference trajectory_risk_evaluator ${catkin_LIBRARIES} pinocchio::pinocchio OpenSSL::Crypto)
 install(TARGETS care_certified_reference LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION})
+
+# Approved round20 mainline braking table, installed byte-for-byte.
+install(FILES config/brake_start_envelope_r1.json DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/config)

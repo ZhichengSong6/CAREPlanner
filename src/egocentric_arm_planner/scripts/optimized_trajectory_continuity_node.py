@@ -85,8 +85,9 @@ class OptimizedTrajectoryContinuityNode:
         self._unified_verification = None
         if os.environ.get("CARE_UNIFIED_MARGIN") == "true":
             from unified_verification import UnifiedVerification
+            from unified_margin import runtime_table
             self._unified_verification = UnifiedVerification.load(
-                os.environ["CARE_BRAKE_START_ENVELOPE_FILE"], os.environ["CARE_UNIFIED_COLLISION_URDF"])
+                runtime_table(), os.environ["CARE_UNIFIED_COLLISION_URDF"])
             rospy.loginfo("[UNIFIED_VERIFICATION] table_sha256=%s", self._unified_verification.table_sha)
         self._ladder_diagnostics = any(os.environ.get(flag) == 'true' for flag in
                                       ('CARE_REPLAN_LADDER', 'CARE_LIVENESS_WATCHDOG'))

@@ -38,12 +38,12 @@ public:
 class UnifiedMargin {
   struct Link {
     std::array<double,7> lever;
-    std::array<UnifiedRow,11> rows;
-    std::map<unsigned,std::array<UnifiedRow,11>> phases;
+    std::vector<UnifiedRow> rows;
+    std::map<unsigned,std::vector<UnifiedRow>> phases;
     double maximum=0.;
   };
   std::map<std::string,Link> links_;
-  const std::array<double,11> upper_{{1e-6,.01,.03,.08,.18,.4,1.,2.,4.,8.,16.}};
+  std::vector<double> upper_{1e-6,.01,.03,.08,.18,.4,1.,2.,4.,8.,16.};
   std::string sha_;
   std::string phase_sha_;
   double settle_=0., start_=0.;
@@ -54,6 +54,11 @@ class UnifiedMargin {
       result.push_back(val=="null" ? std::numeric_limits<double>::quiet_NaN() : item.second.get_value<double>());
     }
     return result;
+  }
+  static bool validEdges(const std::vector<double>& e) {
+    const std::vector<double> legacy{1e-6,.01,.03,.08,.18,.4,1.,2.,4.,8.,16.};
+    const std::vector<double> r1{0.,.01,.02,.04,.06,.08,.10,.13,.18,.25,.30,.4,1.,2.,4.,8.,16.};
+    return e==legacy || e==r1;
   }
 public:
   static constexpr double hardFloor() {return .005;}
@@ -73,11 +78,13 @@ public:
     if (tree.get<std::string>("schema")!="care_brake_start_v1" ||
         tree.get<std::string>("urdf_sha256")!=trackingUrdfDigest(urdf) || names!=joints ||
         joints!=expected_joints || floor!=hardFloor() || tree.get<double>("hard_floor_m")!=floor ||
-        edges.size()!=upper_.size() || !std::equal(edges.begin(),edges.end(),upper_.begin()) ||
+        !validEdges(edges) ||
         tree.get_child("links").size()!=7) throw std::runtime_error("unified calibration identity mismatch");
+    upper_=edges;
     std::map<std::string,Link> loaded;
     for (const std::string key:{"link1","link2","link3","link4","wrist_link1","wrist_link2","wrist_link3"}) {
       auto& link=loaded[key];
+      link.rows.resize(upper_.size());
       const auto& data=tree.get_child("links."+key);
       const auto lever=numbers(data,"lever_m"), e=numbers(data,"e_m"), s=numbers(data,"s_m"),
                  r=numbers(data,"r_m"), tau=numbers(data,"tau_s");
@@ -128,6 +135,7 @@ public:
          root.get<double>("max_calibrated_speed_mps")!=link.second.maximum || group.size()!=5)
           throw std::runtime_error("different phase calibration domain: "+link.first);
       for(unsigned p:{Hold,Start,Cruise,Decel,Brake}) {
+        link.second.phases[p].resize(upper_.size());
         const auto& rows=group.get_child(referencePhaseName(p));
         if(rows.size()!=upper_.size()) throw std::runtime_error("incomplete phase table");
         size_t index=0;
@@ -150,8 +158,17 @@ public:
   void loadEnvironment(const std::string& urdf,const std::vector<std::string>& joints) {
     const char* file=std::getenv("CARE_BRAKE_START_ENVELOPE_FILE");
     const char* floor=std::getenv("CARE_UNKNOWN_HARD_FLOOR_M");
-    if (!file || !*file) throw std::runtime_error("missing CARE_BRAKE_START_ENVELOPE_FILE");
-    load(file,urdf,joints,floor?boost::lexical_cast<double>(floor):hardFloor());
+    const std::string header=__FILE__;
+    const auto include=header.rfind("/include/care_confidence_map/");
+    const std::string selected=file&&*file ? file : include!=std::string::npos ?
+        header.substr(0,include)+"/config/brake_start_envelope_r1.json" : "src/care_confidence_map/config/brake_start_envelope_r1.json";
+    const auto digest=trackingUrdfDigest(selected);
+    const bool diagnostic=std::getenv("CARE_DIAGNOSTIC_RUN") && std::string(std::getenv("CARE_DIAGNOSTIC_RUN"))=="true";
+    const bool old=std::getenv("CARE_DIAG_OLD_BRAKE_TABLE") && std::string(std::getenv("CARE_DIAG_OLD_BRAKE_TABLE"))=="true";
+    if(digest!="77d983bfbdcbcecf5f72c8be97666a6e0e602b6dc75782628e53a8d08a616193" &&
+       !(diagnostic && old && digest=="fb9fc5df85b6f791aef9ea5e938b389e5de6d687d1c18354612b61f8dddb2c8b"))
+      throw std::runtime_error("unapproved brake table; old table requires explicit diagnostic flag");
+    load(selected,urdf,joints,floor?boost::lexical_cast<double>(floor):hardFloor());
     if(phaseEnvelopeEnabled()) {
       const char* phase=std::getenv("CARE_PHASE_ENVELOPE_FILE");
       if(!phase || !*phase) throw std::runtime_error("missing CARE_PHASE_ENVELOPE_FILE");
