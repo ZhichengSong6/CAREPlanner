@@ -26,6 +26,9 @@ def run(root,tag):
   if not target.exists():os.link(src,target)
   if digest(target)!=digest(src):raise ValueError('Task-floor evidence changed')
  import round18_score
+ if entry['registered'].get('fixed_reference') and not (dest/'metrics.json').exists():
+  from round20_replay_score import run as replay_score
+  replay_score(root,folder,entry)
  result=round18_score.run(root,tag)
  from round19_prior_check import run as prior
  prior(root,tag,entry['registered'],result['clock'])
@@ -33,7 +36,7 @@ def run(root,tag):
   from round19_snapshots import run as snapshots
   snapshots(root,tag)
  else:save(out/'snapshots'/tag/'frozen_exemption.json',dict(required=False,reason='Byte-frozen planner does not expose unique audit versions; explicitly exempt from DR'))
- if not legacy:
+ if not legacy and not entry['registered'].get('fixed_reference'):
   from round18_qp_boxes import run as qp
   from round18_ta import run as task
   from round19_liveness import run as lv
@@ -50,6 +53,9 @@ def run(root,tag):
  decay(root,tag)
  from round20_forensics import aging
  if not legacy:aging(root,tag,round_number=20)
+ if entry['registered'].get('fixed_reference'):
+  from round20_xr_ledger import run as xr_ledger
+  xr_ledger(root,tag)
  from round15_execution_negatives import screen_window
  negative=screen_window(root,tag,study_number=20)
  if negative.get('online_stop'):

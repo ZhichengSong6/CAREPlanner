@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from round20_protocol import W,stage
 from run_round8_regression import STUDY,load,save
 
-def evaluate(seconds,enabled,execution_hold_test=False):
+def evaluate(seconds,enabled,execution_hold_test=False,unsafe_token=False):
  source=(W/'src/egocentric_arm_planner/scripts/c4_4_verified_regime_manager_node.py').read_text();tree=ast.parse(source)
  f=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='_timer_cb')
  clock=[0.];now=lambda:SimpleNamespace(to_sec=lambda:clock[0]);writes=[]
@@ -19,7 +19,11 @@ def evaluate(seconds,enabled,execution_hold_test=False):
  n._transition_locked=transition
  holds=[]
  n.hold_pub=SimpleNamespace(publish=lambda msg:holds.append(msg['data']))
- if execution_hold_test:n.execution_ready=True;n.tracker_active=True;n.tracker_execution_stamp_ns=123;n._fresh=lambda *a:False
+ if execution_hold_test:
+  n.execution_ready=True;n.tracker_active=True;n.tracker_execution_stamp_ns=123
+  n._fresh=lambda *a:bool(unsafe_token)
+  n.vbc_unsafe_execution_stamp_ns=123 if unsafe_token else 0
+  n.execution_vbc_hold_tokenized=False
  os.environ.update(CARE_LIVENESS_FIX_V2='true',CARE_REPAIR_VIS_PARITY='true' if enabled else 'false',CARE_FIXED_REFERENCE_REPLAY='true' if execution_hold_test else 'false')
  for t in range(int(seconds/.025)+2):clock[0]=t*.025;env['_timer_cb'](n,None)
  if execution_hold_test:
@@ -31,6 +35,7 @@ def run(root):
  assert abs(evaluate(12,False)[0]['at_s']-9.8)<.026
  assert abs(evaluate(12,True)[0]['at_s']-2.8)<.026
  evaluate(2,True,execution_hold_test=True)
+ evaluate(2,True,execution_hold_test=True,unsafe_token=True)
  from test_round20_prediction import run as prediction
  prediction()
  rows=[]
