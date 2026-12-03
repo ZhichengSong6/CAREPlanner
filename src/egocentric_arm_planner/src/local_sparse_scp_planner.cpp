@@ -5744,6 +5744,10 @@ void LocalSparseSCPPlanner::holdReentryTickLocked(bool held,bool outside,bool me
 
 void LocalSparseSCPPlanner::requestPlanLocked(
     const std::string& reason) {
+  if(std::getenv("CARE_FIXED_REFERENCE_REPLAY") && std::string(std::getenv("CARE_FIXED_REFERENCE_REPLAY"))=="true") {
+    if(!std::getenv("CARE_DIAGNOSTIC_RUN") || std::string(std::getenv("CARE_DIAGNOSTIC_RUN"))!="true")throw std::runtime_error("Fixed replay is diagnostic only");
+    plan_requested_=false;plan_request_reason_="fixed_reference_replay_owns_motion";return;
+  }
   static std::atomic<std::uint64_t> request_trace_sequence{0};
   const auto request_trace_id=taskAttemptTraceEnabled()?++request_trace_sequence:0;
   if(taskAttemptTraceEnabled())ROS_INFO_STREAM("[TASK_REQUEST_BEGIN] request_id="<<request_trace_id
@@ -6858,6 +6862,7 @@ void LocalSparseSCPPlanner::stopWorker() {
 }
 
 void LocalSparseSCPPlanner::workerLoop() {
+  if(std::getenv("CARE_FIXED_REFERENCE_REPLAY") && std::string(std::getenv("CARE_FIXED_REFERENCE_REPLAY"))=="true")return;
   while (true) {
     care_collision_cdf::CollisionCDFConstraintBatchConstPtr batch;
     Eigen::MatrixXd q_bar, u_bar, q_ref, u_ref;
@@ -8681,9 +8686,10 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
         (now-map->header.stamp).toSec()>care_confidence_map::tracking_grid_max_age_s) {
       out.status="solver_margin_map_not_fresh";return out;
     }
-    Eigen::MatrixXd distances;
+    Eigen::MatrixXd distances;Eigen::MatrixXi limiting_states;
+    std::vector<Eigen::Matrix<int,3,Eigen::Dynamic>> limiting_cells;
     std::string error;
-    if(!geometry_guard.physicalSpeedClearances(q_bar,*map,solver_occupied_floors_,distances,error)) {
+    if(!geometry_guard.physicalSpeedClearances(q_bar,*map,solver_occupied_floors_,distances,error,&limiting_cells,&limiting_states)) {
       ROS_WARN_STREAM("[SOLVER_MARGIN] map_ns="<<map->header.stamp.toNSec()<<" error="<<error);
       out.status="solver_margin_geometry_error";return out;
     }
@@ -8697,7 +8703,27 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
         // interval also constrains the common endpoint, using its own geometry.
         const double nearest=distances.row(l).segment(k,2).minCoeff();
         const double physical=plan_speed_caps_.solverSpeedLimit(links[l],nearest,.5*dt_);
-        material_speed_caps(l,k)=std::max(0.,physical-2.*piqp_eps_abs_*material_levers.row(l).sum());
+        double applied=physical;
+        const bool recovery=care_confidence_map::startRecoveryEnabled() && nodal_motion && previous_command.size()==7 && previous_command.allFinite() && limiting_states(l,0)==0 &&
+            limiting_states(l,k)==0 && limiting_states(l,k+1)==0;
+        double brake_cap=-1.;
+        if(recovery) {
+          if(plan_speed_caps_.speed(links[l],previous_command)>plan_speed_caps_.cap(links[l])) {
+            out.status="solver_margin_unsupported_initial_speed";return out;
+          }
+          care_confidence_map::StartRecovery context;context.velocity=previous_command;
+          applied=context.solverLimit(plan_speed_caps_,links[l],physical,distances(l,0),k*dt_,&brake_cap);
+        }
+        material_speed_caps(l,k)=brake_cap>physical ? applied : std::max(0.,applied-2.*piqp_eps_abs_*material_levers.row(l).sum());
+        if(std::getenv("CARE_LV3_TRACE") && std::string(std::getenv("CARE_LV3_TRACE"))=="true") {
+          const int endpoint=distances(l,k)<=distances(l,k+1)?k:k+1;
+          const auto cell=limiting_cells[l].col(endpoint);
+          ROS_INFO_STREAM("[LV3_SPEED_ROW] plan="<<plan_sequence_<<" iteration="<<scp_iteration_
+              <<" link="<<links[l]<<" k="<<k<<" cell="<<cell.transpose()<<" state="<<limiting_states(l,endpoint)
+              <<" query_ns="<<batch.header.stamp.toNSec()<<" d0_m="<<distances(l,0)<<" initial_proxy_mps="<<(previous_command.size()==7?plan_speed_caps_.speed(links[l],previous_command):-1.)<<" d_m="<<std::setprecision(17)<<nearest<<" original_cap_mps="<<physical<<" applied_cap_mps="<<material_speed_caps(l,k)
+              <<" maximum_braking_cap_mps="<<brake_cap<<" map_version="<<care_confidence_map::snapshotVersion(*map)
+              <<" map_ns="<<map->header.stamp.toNSec()<<" ros_ns="<<ros::Time::now().toNSec());
+        }
       }
     }
     Eigen::Index limiting_link=0,knot=0;
@@ -9933,6 +9959,18 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
     for (int j = 0; j < dof_; ++j)
       out.u(j, k) = result.x[uIndex(k, j)];
 
+  if(constrain_margin && !preview && std::getenv("CARE_LV3_TRACE") && std::string(std::getenv("CARE_LV3_TRACE"))=="true") {
+    for(int l=0;l<dof_;++l)for(int k=0;k<num_intervals_;++k) {
+      const Eigen::VectorXd before=k?Eigen::VectorXd(out.u.col(k-1)):previous_command;
+      Eigen::VectorXd upper=out.u.col(k).cwiseAbs();
+      if(nodal_motion)upper=upper.cwiseMax(before.cwiseAbs());
+      const double value=material_levers.row(l).dot(upper);
+      ROS_INFO_STREAM("[LV3_SOLVED_SPEED] query_ns="<<batch.header.stamp.toNSec()<<" plan="<<plan_sequence_
+        <<" iteration="<<scp_iteration_<<" link="<<solverMarginLinks()[l]<<" k="<<k
+        <<" proxy_mps="<<std::setprecision(17)<<value<<" cap_mps="<<material_speed_caps(l,k)
+        <<" gap_mps="<<(material_speed_caps(l,k)-value)<<" ros_ns="<<ros::Time::now().toNSec());
+    }
+  }
   const char* all_duals=std::getenv("CARE_CONSTRAINT_MULTIPLIERS");
   if(all_duals && std::string(all_duals)=="true" && !preview && !force_diagnostic_slack) {
     const Eigen::VectorXd activity=G*result.x;

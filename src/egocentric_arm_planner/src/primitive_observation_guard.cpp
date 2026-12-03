@@ -351,7 +351,8 @@ bool PrimitiveObservationGuard::framePose(const Eigen::VectorXd& q,
 // only ignored solids. This proposal query never modifies the source map.
 bool PrimitiveObservationGuard::physicalSpeedClearances(const Eigen::MatrixXd& q,
     const sensor_msgs::PointCloud2& cloud,const std::map<std::string,double>& occupied_floors,
-    Eigen::MatrixXd& distance,std::string& error) const {
+    Eigen::MatrixXd& distance,std::string& error,
+    std::vector<Eigen::Matrix<int,3,Eigen::Dynamic>>* cells,Eigen::MatrixXi* states) const {
   const auto& names=solverMarginLinks();
   try {
     if (!impl_->ready || q.rows()!=7 || !q.allFinite() || !care_confidence_map::TrackingEvidenceGrid::valid(cloud) ||
@@ -367,6 +368,8 @@ bool PrimitiveObservationGuard::physicalSpeedClearances(const Eigen::MatrixXd& q
     pinocchio::Data data(p.model);
     const auto& original=p.voxel_primitives.primitives();
     distance=Eigen::MatrixXd::Constant(7,q.cols(),std::numeric_limits<double>::infinity());
+    if(cells)cells->assign(7,Eigen::Matrix<int,3,Eigen::Dynamic>::Constant(3,q.cols(),-1));
+    if(states)*states=Eigen::MatrixXi::Constant(7,q.cols(),-1);
     for (int k=0;k<q.cols();++k) {
       Eigen::VectorXd full=pinocchio::neutral(p.model);
       for(int j=0;j<7;++j)full[p.q_indices[j]]=q(j,k);
@@ -390,7 +393,12 @@ bool PrimitiveObservationGuard::physicalSpeedClearances(const Eigen::MatrixXd& q
             auto state=care_confidence_map::TrackingEvidenceGrid::state(cloud,x,y,z);
             if (state==1) continue;
             const Eigen::Vector3d pt=origin+res*Eigen::Vector3d(x,y,z);
-            best=std::min(best,body.signedDistance(pt)-(state==2?extra:0.));
+            const double candidate=body.signedDistance(pt)-(state==2?extra:0.);
+            if(candidate<best) {
+              best=candidate;const int li=std::distance(names.begin(),link);
+              if(cells)(*cells)[li].col(k)=Eigen::Vector3i(x,y,z);
+              if(states)(*states)(li,k)=state;
+            }
           }
           if(best<=radius)break;
         }

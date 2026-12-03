@@ -12,7 +12,7 @@ inline std::string auditUnifiedReference(const UnifiedMargin& table,
     const std::vector<Eigen::VectorXd>& q, const std::vector<int>& indices,
     const std::vector<double>& times, const std::vector<Eigen::VectorXd>& curves,
     const sensor_msgs::PointCloud2& cloud, const VbcGrid& grid, const TrackingMargins& occupied,
-    const ReferencePhaseSchedule& schedule, UnifiedWitness& receipt) {
+    const ReferencePhaseSchedule& schedule, UnifiedWitness& receipt,const StartRecovery* recovery=nullptr) {
   std::vector<VbcPrimitiveFrame> frames;
   std::vector<int> steps;
   std::vector<double> starts;
@@ -49,7 +49,7 @@ inline std::string auditUnifiedReference(const UnifiedMargin& table,
     for (size_t f=0;f<frames.size();++f) {
       const double until=f+1<frames.size()?starts[f+1]:times.back();
       const auto phases=table.phased()?schedule.covering(starts[f],until):allReferencePhases;
-      if (!unifiedFrame(table,frames[f],bounds[f],cloud,grid,occupied,signing,starts[f],receipt,phases)) {
+      if (!unifiedFrame(table,frames[f],bounds[f],cloud,grid,occupied,signing,starts[f],receipt,phases,recovery)) {
         return signing ? "path_tracking_clearance" : "path_stop_clearance";
       }
     }

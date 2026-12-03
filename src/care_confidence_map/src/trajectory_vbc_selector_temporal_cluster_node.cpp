@@ -3250,8 +3250,15 @@ private:
         if(!subcondition.empty()) {missing("issued_hold_physical_check");unified_witness_.result="state_evidence";return;}
         missing("measured_frame_check");unified_witness_=receipt;return;
       }
+      care_confidence_map::StartRecovery recovery;
+      recovery.initial=physical.front();recovery.velocity=vm;
+      // The optimizer's measured-position/previous-issued-velocity start is
+      // explicit in its first knot. Physical measured stopping was checked above.
+      if(trajectory.points.front().velocities.size()==trajectory.joint_names.size())
+        for(int j=0;j<7;++j)recovery.velocity[j]=trajectory.points.front().velocities[mapping[j]];
       const std::string outcome=care_confidence_map::auditUnifiedReference(unified_,speed_geometry_,evaluator_,
-          trajectory,mapping,q,indices,times,curves,*cloud,grid,tracking_margins_,schedule,receipt);
+          trajectory,mapping,q,indices,times,curves,*cloud,grid,tracking_margins_,schedule,receipt,
+          care_confidence_map::startRecoveryEnabled()?&recovery:nullptr);
       if (outcome!="pass") {
         missing(outcome.c_str());
         if (receipt.has_cell) unified_witness_=receipt;

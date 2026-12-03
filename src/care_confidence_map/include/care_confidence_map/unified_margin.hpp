@@ -260,6 +260,44 @@ struct UnifiedWitness {
   bool has_cell=false;
 };
 
+inline bool startRecoveryEnabled() {
+  const char* v=std::getenv("CARE_START_RECOVERY");
+  const char* d=std::getenv("CARE_DIAGNOSTIC_RUN");
+  return v && std::string(v)=="true" && d && std::string(d)=="true";
+}
+// Diagnostic recovery changes only a pre-existing UNKNOWN planning-margin
+// violation. Occupied checks and the physical h+s stopping test stay strict.
+struct StartRecovery {
+  VbcPrimitiveFrame initial;
+  Eigen::VectorXd velocity;
+  double acceleration=.5;
+  double maximumSpeed(const UnifiedMargin& table,const std::string& link,double t) const {
+    if(velocity.size()!=7 || !velocity.allFinite() || !std::isfinite(t) || t<0.)return -1.;
+    Eigen::VectorXd brake=(velocity.cwiseAbs().array()-acceleration*t).max(0.).matrix();
+    return table.speed(link,brake);
+  }
+  double solverLimit(const UnifiedMargin& table,const std::string& link,double original,
+      double initial_clearance,double phase,double* braking=nullptr) const {
+    if(braking)*braking=-1.;
+    if(!startRecoveryEnabled() || velocity.size()!=7 || !velocity.allFinite() || phase<0. ||
+       phase>velocity.cwiseAbs().maxCoeff()/acceleration+1e-9 || initial_clearance>=table.at(link,velocity).r)return original;
+    const double value=maximumSpeed(table,link,phase);
+    if(braking)*braking=value;
+    return std::max(original,value);
+  }
+  double reserve(const UnifiedMargin& table,const VbcPrimitive& body,const Eigen::Vector3d& point,
+      const Eigen::VectorXd& current,double phase,const UnifiedRow& row) const {
+    if(!startRecoveryEnabled() || velocity.size()!=7 || phase<0. ||
+       phase>velocity.cwiseAbs().maxCoeff()/acceleration+1e-9)return row.r;
+    double d0=std::numeric_limits<double>::infinity();
+    for(const auto& p:initial.primitives)if(p.link_name==body.link_name)d0=std::min(d0,p.signedDistance(point));
+    if(!std::isfinite(d0) || d0>=table.at(body.link_name,velocity).r ||
+       table.speed(body.link_name,current)>maximumSpeed(table,body.link_name,phase)+1e-9)return row.r;
+    // Never worsen the initial deficit, never remove the h+s stop enclosure.
+    return std::max(UnifiedMargin::hardFloor()+row.s,std::min(row.r,d0));
+  }
+};
+
 // Same rigid material geometry and 32-vertex cylinder rim correction as the
 // empirical calibration. At a physical hold the signed q must still own e_hold.
 inline double heldMaterialErrorUpper(const VbcPrimitive& measured,const VbcPrimitive& target) {
@@ -291,7 +329,7 @@ inline double heldMaterialErrorUpper(const VbcPrimitive& measured,const VbcPrimi
 inline bool unifiedFrame(const UnifiedMargin& table,const VbcPrimitiveFrame& frame,
     const Eigen::VectorXd& dq,const sensor_msgs::PointCloud2& cloud,const VbcGrid& grid,
     const TrackingMargins& occupied_floors,bool signing,double phase,UnifiedWitness& result,
-    unsigned phases=allReferencePhases) {
+    unsigned phases=allReferencePhases,const StartRecovery* recovery=nullptr) {
   struct Floors {double reserve,stop,occupied;};
   std::map<std::string,Floors> values;
   TrackingMargins query;
@@ -311,7 +349,9 @@ inline bool unifiedFrame(const UnifiedMargin& table,const VbcPrimitiveFrame& fra
     const double predicted=distance-f.stop;
     const bool stopping=state==2 ? predicted<std::max(UnifiedMargin::hardFloor(),occupied_floors.at(solid.link_name))
                                  : predicted<UnifiedMargin::hardFloor();
-    const bool cannot_sign=signing && distance<(state==2?f.occupied:f.reserve);
+    const auto row=table.at(solid.link_name,dq,phases);
+    const double reserve=state==0 && signing && recovery ? recovery->reserve(table,solid,point,dq,phase,row):f.reserve;
+    const bool cannot_sign=signing && distance<(state==2?f.occupied:reserve);
     if (!stopping && !cannot_sign) return true;
     result.result=stopping?"monitor_infeasible":"tracking_clearance";
     result.blocker=state==2?"occupied":"unknown";
