@@ -1,4 +1,5 @@
 #include <egocentric_arm_planner/kinematic_feasible_bounds.hpp>
+#include <egocentric_arm_planner/numerical_box_recovery.hpp>
 #include <pinocchio/fwd.hpp>
 #include "egocentric_arm_planner/request_invariant_state.hpp"
 #include "egocentric_arm_planner/named_failure_terminal.hpp"
@@ -8771,6 +8772,15 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
 
   const char* feasible_flag=std::getenv("CARE_KINEMATIC_FEASIBLE_BOUNDS");
   const bool feasible_enabled=feasible_flag && std::string(feasible_flag)=="true";
+  const char* numerical_flag=std::getenv("CARE_QP_FEAS_FIX");
+  const char* diagnostic_flag=std::getenv("CARE_DIAGNOSTIC_RUN");
+  const bool numerical_enabled=numerical_flag && std::string(numerical_flag)=="true" &&
+      diagnostic_flag && std::string(diagnostic_flag)=="true";
+  int numerical_boxes_changed=0;
+  KinematicBrakeBounds numerical_brake;
+  if(numerical_enabled)numerical_brake=kinematicBrakeBounds(q_bar.col(0),previous_command,
+      acceleration_limits_,velocity_limits_,q_min_.array()+joint_position_margin_,
+      q_max_.array()-joint_position_margin_,dt_,num_intervals_,nodal_motion);
   KinematicBrakeBounds feasible_brake;
   if(feasible_enabled)feasible_brake=kinematicBrakeBounds(q_bar.col(0),previous_command,
       acceleration_limits_,velocity_limits_,q_min_.array()+joint_position_margin_,
@@ -8837,12 +8847,14 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       const double hi = std::min(
           q_max_[j] - joint_position_margin_,
           q_bar(j, k) + trust_radius);
-      if (lo > hi && !(feasible_enabled && feasible_brake.valid)) {
+      if (lo > hi && !(feasible_enabled && feasible_brake.valid) && !(numerical_enabled && numerical_brake.valid)) {
         out.status = "trust_region_joint_limit_empty";
         return out;
       }
       x_l[qi] = lo;
       x_u[qi] = hi;
+      if(numerical_enabled && numerical_brake.valid)numerical_boxes_changed+=includeNumericalBrake(
+          numerical_brake.q(j,k-1),q_min_[j]+joint_position_margin_,q_max_[j]-joint_position_margin_,x_l[qi],x_u[qi]);
     }
   }
 
@@ -9319,6 +9331,7 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       // u_k is the END velocity of the kth constant-acceleration interval
       // in NORMAL. Stop within the existing horizon; q_K remains a soft target.
       if (nodal_motion && k == num_intervals_ - 1) x_l[ui] = x_u[ui] = 0.;
+      const double numerical_cap_lower=x_l[ui],numerical_cap_upper=x_u[ui];
       if (executable_velocity_knots.count(k)) {
         // Discrete trapezoidal brake displacement is piecewise affine.
         // Its local derivative cannot support a jump across many clipping
@@ -9327,9 +9340,15 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
         const double radius=executable_step_scale*repair_executable_settings_.acceleration[j]*repair_executable_settings_.brake_dt;
         x_l[ui]=std::max(x_l[ui],u_bar(j,k)-radius);
         x_u[ui]=std::min(x_u[ui],u_bar(j,k)+radius);
+        if(numerical_enabled && numerical_brake.valid)numerical_boxes_changed+=includeNumericalBrake(
+            numerical_brake.u(j,k),numerical_cap_lower,numerical_cap_upper,x_l[ui],x_u[ui]);
       }
     }
   }
+
+  if(numerical_enabled)ROS_INFO_STREAM("[QP_FEAS_FIX] query_ns="<<batch.header.stamp.toNSec()
+      <<" enabled=1 brake_valid="<<numerical_brake.valid<<" reason="<<numerical_brake.reason
+      <<" numerical_boxes_changed="<<numerical_boxes_changed<<" safety_rows_changed=0");
 
   // Certified-handoff boundary continuity. Keep this boundary-only term
   // active even when general intra-horizon smoothness is disabled.

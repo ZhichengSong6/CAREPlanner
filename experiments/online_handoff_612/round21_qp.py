@@ -31,8 +31,31 @@ def assess(p):
  def solve(l,u):
   return linprog(np.zeros(n),A_ub=vstack(blocks).tocsr(),b_ub=np.array(rhs),bounds=[(None if not np.isfinite(x) or x< -1e20 else x,None if not np.isfinite(y) or y>1e20 else y) for x,y in zip(l,u)],method='highs')
  before=solve(original_low,original_high);after=solve(low,high)
+ # Restricted repair: hull with the fastest discrete brake, keeping the
+ # original symmetric velocity caps and terminal zero. No matrix row changes.
+ dt=float(abs(a[0,nq]))*2 if abs(a[0,nq])>.000001 else .1
+ # A q_k - q_previous - dt/2*u_k: infer nodal interval directly.
+ nodal=bool(np.count_nonzero(abs(a[7,nq:2*nq].toarray())>1e-12)>1)
+ if not nodal:dt=float(abs(a[0,nq]))
+ q=np.array(p['initial_q'],float);v=np.array(p['initial_velocity'],float)
+ restricted_low=original_low.copy();restricted_high=original_high.copy();changes_restricted=[]
+ for k in range(nq//7):
+  nv=np.sign(v)*np.maximum(0.,abs(v)-.5*dt);q=q+dt*(.5*(v+nv) if nodal else nv);v=nv
+  for j in range(7):
+   qi=7*k+j;ui=nq+qi
+   if qlo[j]+margin<=q[j]<=qhi[j]-margin:
+    restricted_low[qi]=min(restricted_low[qi],q[j]);restricted_high[qi]=max(restricted_high[qi],q[j])
+   # Symmetric bound is the cap before executable-radius intersection. An
+   # asymmetric box does not reveal a tighter probe cap: preserve max abs
+   # retained endpoint, and report this inference instead of claiming metadata.
+   cap=min(vmax[j],max(abs(original_low[ui]),abs(original_high[ui])))
+   if -cap<=v[j]<=cap:
+    restricted_low[ui]=min(restricted_low[ui],v[j]);restricted_high[ui]=max(restricted_high[ui],v[j])
+ restricted=solve(restricted_low,restricted_high)
+ if restricted.status not in (0,2):raise RuntimeError('Restricted feasibility unresolved')
  if before.status not in (0,2) or after.status not in (0,2):raise RuntimeError('Feasibility solver unresolved')
  return dict(original_feasible=before.success,without_nonphysical_boxes_feasible=after.success,artificially_infeasible=not before.success and after.success,changes=changes,
+  restricted_brake_hull_feasible=restricted.success,restricted_dt_s=dt,restricted_nodal=nodal,
   rows_unchanged=True,auxiliary_bounds_unchanged=True,terminal_zero_preserved=True,
   scope='Counterfactual removes numerical position and velocity boxes only. All matrix rows and auxiliary bounds preserved. Source code provenance distinguishes executable-radius boxes from probe/ladder caps; this test does not deploy any widened bound.')
 def run(root):
@@ -40,9 +63,9 @@ def run(root):
  for i in (1,2,3):
   tag='c630soldwlv3014e'+str(i)
   for f in sorted((root/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime').glob('*/qp_conflict_*.json')):
-   dest=stage(root)/'qp/offline'/tag/(f.stem+'.json');r=load(dest) if dest.exists() else dict(assess(load(f)),tag=tag,source=str(f),sha256=digest(f));save(dest,r);rows.append(r)
+   dest=stage(root)/'qp/offline'/tag/(f.stem+'.json');r=load(dest) if dest.exists() and 'restricted_brake_hull_feasible' in load(dest) else dict(assess(load(f)),tag=tag,source=str(f),sha256=digest(f));save(dest,r);rows.append(r)
  if len(rows)!=118:raise ValueError('Expected118 retained QPs')
- summary=dict(samples=len(rows),original_infeasible=sum(not r['original_feasible'] for r in rows),artificially_infeasible=sum(r['artificially_infeasible'] for r in rows),remaining_infeasible=sum(not r['without_nonphysical_boxes_feasible'] for r in rows),rows=rows)
+ summary=dict(samples=len(rows),restricted_brake_hull_feasible=sum(r['restricted_brake_hull_feasible'] for r in rows),original_infeasible=sum(not r['original_feasible'] for r in rows),artificially_infeasible=sum(r['artificially_infeasible'] for r in rows),remaining_infeasible=sum(not r['without_nonphysical_boxes_feasible'] for r in rows),rows=rows)
  save(stage(root)/'qp/summary.json',summary);print({k:v for k,v in summary.items() if k!='rows'},flush=True)
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('root',type=Path);run(p.parse_args().root)
