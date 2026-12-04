@@ -19,6 +19,9 @@ def install(root,runtime,row,controls):
         raise RuntimeError('Never reset/reuse a live or latched experiment output gate')
     plus=row['stack']=='Fplus';env=controls['environment']
     env.update({name:str(plus).lower() for name in SWITCHES})
+    # Round23 correction: preserve F0's analytical FOV/LOS filtering in every
+    # formal mode. Learned-only search remains an independent future ablation.
+    env['CARE_VISCDF_ONLY_VIEW_SEARCH']='false'
     env.update(CARE_STOP_LATCH_FILE=str(latch),CARE_GLOBAL_STOP_FILE=str(OUT/'global_stop.json'),
         CARE_B3_ARM_FILE=str(folder/'monitor_arm.json'),CARE_PHYSICS_TRACE_FILE=str(folder/'physics.bin'),
         CARE_B3_TABLE=str(OUT/'B3/brake_table_B3.json'),CARE_B3_SHA256=sha(OUT/'B3/brake_table_B3.json'),
@@ -54,13 +57,12 @@ def install(root,runtime,row,controls):
 
 def install_goal_observer(runtime,row):
     from round11_runtime import put
-    # S3 needs the actuator-facing implementation that actually owns the
-    # shared output mutex. F0 uses the byte-frozen ROS stock controller.
-    # Selecting a library in the manifest alone never selects its ROS plugin.
+    # Round23: safety switches must NEVER select another controller. The
+    # stock controller is independently attested; no expiring/watchdog mode.
     entry=Path('scripts/run_phase_c4_4_verified_regime_smoke.sh')
     shell=(runtime/entry).read_text();anchor='ACTUATOR_COMMAND_WATCHDOG="${ACTUATOR_COMMAND_WATCHDOG:-false}"\n'
     if shell.count(anchor)!=1:raise RuntimeError('Unrecognized actuator selection point')
-    shell=shell.replace(anchor,anchor+'if [[ "${CARE_STOP_OUTPUT_LATCH:-false}" == "true" ]]; then ACTUATOR_COMMAND_WATCHDOG=true; fi\n')
+    shell=shell.replace(anchor,anchor+'if [[ "${ACTUATOR_COMMAND_WATCHDOG}" != "false" ]]; then echo "Round23 requires the F0 stock controller" >&2; exit 2; fi\n')
     put(runtime,entry,shell.encode(),0o755)
     rel=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/rel).read_text();anchor='    args = ap.parse_args()\n'
     if body.count(anchor)!=1:raise RuntimeError('Unrecognized frozen goal watcher arguments')

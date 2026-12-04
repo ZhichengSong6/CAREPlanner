@@ -124,7 +124,8 @@ private:
 
   Eigen::VectorXd clampVelocityCommand(const Eigen::VectorXd& dq_cmd) const;
 
-  void publishVelocityCommand(const Eigen::VectorXd& dq_cmd);
+  void publishVelocityCommand(const Eigen::VectorXd& dq_cmd,
+      std::uint64_t audit_kind = 1, std::uint64_t audit_owner = 0);
 
   void publishReferenceState(const Eigen::VectorXd& q_ref,
                              const Eigen::VectorXd& dq_ref);

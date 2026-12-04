@@ -1,6 +1,7 @@
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/velocity_qp_mpc_waypoint.hpp"
 #include <care_velocity_controller/shared_stop_latch.hpp>
+#include <care_velocity_controller/command_audit.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -1396,16 +1397,20 @@ Eigen::MatrixXd VelocityQPMPCWaypoint::reconstructPredictedQ(
   return q_pred;
 }
 
-void VelocityQPMPCWaypoint::publishVelocity(const Eigen::VectorXd& command) {
+void VelocityQPMPCWaypoint::publishVelocity(const Eigen::VectorXd& command,
+    std::uint64_t audit_kind,std::uint64_t audit_owner) {
   std_msgs::Float64MultiArray msg;
   msg.data.resize(static_cast<std::size_t>(dof_));
   for (int i = 0; i < dof_; ++i) {
     msg.data[static_cast<std::size_t>(i)] = command[i];
   }
   auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
-  auto source=care_velocity_controller::SharedStopLatch::NOMINAL;
+  auto source=static_cast<care_velocity_controller::SharedStopLatch::Kind>(audit_kind);
   if(stop&&stop->latched()){std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;}
+  const auto audit_begin=care_velocity_controller::CommandAudit::begin();
   velocity_command_pub_.publish(msg);
+  if(audit_begin)care_velocity_controller::CommandAudit::record(audit_begin,ros::Time::now().toNSec(),1,
+      source,audit_owner,msg.data);
   if(stop) {
     std::array<double,7> emitted{};std::copy_n(msg.data.begin(),std::min(std::size_t(7),msg.data.size()),emitted.begin());
     stop->record(1,source,ros::Time::now().toNSec(),emitted);
@@ -1420,7 +1425,7 @@ void VelocityQPMPCWaypoint::publishSafeStop(const std::string& reason) {
     else if (command[i] < -step) command[i] += step;
     else command[i] = 0.0;
   }
-  publishVelocity(command);
+  publishVelocity(command,care_velocity_controller::SharedStopLatch::BRAKE);
   previous_command_ = command;
   ROS_WARN_STREAM_THROTTLE(
       1.0, "[VelocityQPMPCWaypoint] safe stop: " << reason);

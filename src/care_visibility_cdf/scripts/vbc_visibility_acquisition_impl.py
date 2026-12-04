@@ -814,7 +814,8 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
         if token != self._trace_last_target:
             from viscdf_query_audit import selected as audit_selected_pose
             audit_selected_pose(self.model.full_model,token,region,q,ob['points'],
-                ob.get('per_sensor_selected_sensor_id',-1))
+                ob.get('per_sensor_selected_sensor_id',-1),joint_mask=joint_mask,
+                analytical_filters=ob.get('per_sensor_hybrid'))
             self._trace_last_target = token
             self._trace_observation("scheduled", observation_token=token,
                 generation_event_id=ob.get("generation_event_id", "legacy"),

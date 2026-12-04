@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import struct
 from pathlib import Path
 import time
 
@@ -55,12 +56,28 @@ class InputAudit:
         self.sequence = 0
         self.active = None
         self.started_pairs = self.finished_pairs = self.outside_pairs = self.failed = 0
+        self.payload_streams = None
+        if os.environ.get('CARE_MODEL_PAYLOAD_AUDIT_LOG','false') == 'true':
+            folder=Path(os.environ['CARE_MODEL_PAYLOAD_AUDIT_DIR'])
+            folder.mkdir(parents=True,exist_ok=True)
+            self.payload_streams={name:(folder/(name+'_'+str(os.getpid())+'.bin')).open('xb')
+                                  for name in ('inputs','outputs')}
         self.emit(dict(event='session', schema=2, pid=os.getpid(),
                        monotonic_clock_identity=clock_identity(),
                        attestation_sha256=sha_file(attestation_path),
                        domain_min_m=LOW.tolist(), domain_max_m=HIGH.tolist(), tolerance_m=TOL,
                        domain_reference='requested_workspace_not_verified_training_domain',
-                       scope='All received CQ01 batches; channel identity is absent from CQ01. Warmup excluded.'))
+                       scope='All received CQ01 batches; channel identity is absent from CQ01. Warmup excluded.',
+                       raw_payload_capture=self.payload_streams is not None))
+
+    def payload(self,kind,sequence,pairs,data):
+        if self.payload_streams is None:return
+        # Four uint64 followed by exact wire-value bytes. The request frame is
+        # CQ01 + uint32 pair_count + captured inputs. Output values are the
+        # little-endian float32 distance array then [N,7] input-q gradient.
+        stream=self.payload_streams[kind]
+        stream.write(struct.pack('<4Q',sequence,time.monotonic_ns(),pairs,len(data)))
+        stream.write(data);stream.flush()
 
     def emit(self, value):
         self.stream.write(json.dumps(dict(**value, **clock_stamp()),
@@ -74,6 +91,7 @@ class InputAudit:
         summary = domain_summary(rows)
         self.sequence += 1
         self.active = self.sequence
+        self.payload('inputs',self.active,summary['pairs'],payload)
         self.started_pairs += summary['pairs']
         self.outside_pairs += summary['outside_tolerance_rows']
         self.emit(dict(event='request', sequence=self.active,
@@ -84,6 +102,10 @@ class InputAudit:
         if self.active is None:
             raise RuntimeError('No active request')
         finite = bool(np.isfinite(distance).all() and np.isfinite(gradient).all())
+        if self.payload_streams is not None:
+            self.payload('outputs',self.active,pair_count,
+                np.asarray(distance,dtype='<f4').tobytes(order='C')+
+                np.asarray(gradient,dtype='<f4').tobytes(order='C'))
         self.emit(dict(event='result', sequence=self.active, pairs=pair_count,
                        finite_output=finite, input_audit_ms=input_audit_ms,
                        worker_total_ms_before_result_log=worker_total_ms))
@@ -100,6 +122,8 @@ class InputAudit:
                        finished_pairs=self.finished_pairs, outside_pairs=self.outside_pairs,
                        failed_requests=self.failed, unfinished_sequence=self.active))
         self.stream.close()
+        if self.payload_streams is not None:
+            for stream in self.payload_streams.values():stream.close()
 
 
 def attest_model(args, cdf, before_sha, worker_path, loader_path):

@@ -2,6 +2,7 @@
 #include <care_confidence_map/trajectory_motion.hpp>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
 #include <care_velocity_controller/shared_stop_latch.hpp>
+#include <care_velocity_controller/command_audit.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -635,7 +636,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   if(stopping) {
     const auto zero=makeZeroVelocityCommand();
-    publishVelocityCommand(zero);publishReferenceState(q_measured,zero);
+    publishVelocityCommand(zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);publishReferenceState(q_measured,zero);
     publishSummary(false,false,trajectory_seq,execution_stamp_ns,phase_s,remaining_s,0.,
         -1,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN(),source,now);
     return;
@@ -643,7 +644,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   if (external_safety_hold) {
     const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
-    publishVelocityCommand(dq_zero);
+    publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
     publishReferenceState(q_measured, dq_zero);
     publishSummary(
         active, complete, trajectory_seq, execution_stamp_ns,
@@ -669,7 +670,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       source = "initial_zero_hold";
       have_reference = true;
     } else {
-      publishVelocityCommand(dq_zero);
+      publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::HOLD,execution_stamp_ns);
       publishReferenceState(q_measured, dq_zero);
       publishSummary(
           false, false, 0, 0, 0.0, 0.0, 0.0,
@@ -788,7 +789,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
         replan_request_pending_execution_stamp_ns_ = execution_stamp_ns;
       }
       const auto zero = makeZeroVelocityCommand();
-      publishVelocityCommand(zero);
+      publishVelocityCommand(zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
       publishReferenceState(q_measured, zero);
       maybePublishReplanRequest(std::numeric_limits<double>::infinity());
       publishSummary(
@@ -810,7 +811,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
     if (hold_when_tracking_error_large_) {
       const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
-      publishVelocityCommand(dq_zero);
+      publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
       publishReferenceState(q_measured, dq_zero);
       publishSummary(
           active, complete, trajectory_seq, execution_stamp_ns,
@@ -826,7 +827,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
       computeVelocityCommand(q_ref, dq_ref, q_measured);
   dq_cmd = clampVelocityCommand(dq_cmd);
 
-  publishVelocityCommand(dq_cmd);
+  publishVelocityCommand(dq_cmd,source=="active_trajectory"?care_velocity_controller::SharedStopLatch::NOMINAL:
+      care_velocity_controller::SharedStopLatch::HOLD,execution_stamp_ns);
   publishReferenceState(q_ref, dq_ref);
   publishSummary(
       active, complete, trajectory_seq, execution_stamp_ns,
@@ -1117,16 +1119,19 @@ Eigen::VectorXd TrajectoryExecutionManager::clampVelocityCommand(
 }
 
 void TrajectoryExecutionManager::publishVelocityCommand(
-    const Eigen::VectorXd& dq_cmd) {
+    const Eigen::VectorXd& dq_cmd,std::uint64_t audit_kind,std::uint64_t audit_owner) {
   std_msgs::Float64MultiArray msg;
   msg.data.resize(static_cast<std::size_t>(dq_cmd.size()));
   for (int i = 0; i < dq_cmd.size(); ++i) {
     msg.data[static_cast<std::size_t>(i)] = dq_cmd[i];
   }
   auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
-  auto source=care_velocity_controller::SharedStopLatch::NOMINAL;
+  auto source=static_cast<care_velocity_controller::SharedStopLatch::Kind>(audit_kind);
   if(stop&&stop->latched()){std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;}
+  const auto audit_begin=care_velocity_controller::CommandAudit::begin();
   velocity_command_pub_.publish(msg);
+  if(audit_begin)care_velocity_controller::CommandAudit::record(audit_begin,ros::Time::now().toNSec(),2,
+      source,audit_owner,msg.data);
   if(stop) {
     std::array<double,7> emitted{};std::copy_n(msg.data.begin(),std::min(std::size_t(7),msg.data.size()),emitted.begin());
     stop->record(2,source,ros::Time::now().toNSec(),emitted);

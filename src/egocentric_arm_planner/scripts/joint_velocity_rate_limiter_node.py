@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from joint_position_envelope import cap_velocity
 from shared_stop_latch import SharedStopLatch, NOMINAL, BRAKE, SUPPRESSED
+import command_audit
 import threading
 
 import numpy as np
@@ -254,7 +255,11 @@ class JointVelocityRateLimiter:
                 return
             # Serialize publication with hold callbacks: an accepted hold cannot
             # be followed by an output computed from an older nonzero request.
+            audit_begin = command_audit.begin()
             self.pub.publish(msg)
+            command_audit.record(audit_begin, now.to_nsec(), 3,
+                BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else 8,
+                0, msg.data)
             if self.stamped_pub is not None:
                 stamped = JointState()
                 stamped.header.stamp = now

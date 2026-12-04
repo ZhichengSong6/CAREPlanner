@@ -218,7 +218,8 @@ private:
 
   Eigen::MatrixXd reconstructPredictedQ(const Eigen::VectorXd& q_current,
                                         const Eigen::VectorXd& u_stack) const;
-  void publishVelocity(const Eigen::VectorXd& command);
+  void publishVelocity(const Eigen::VectorXd& command,
+      std::uint64_t audit_kind = 1, std::uint64_t audit_owner = 0);
   void publishSafeStop(const std::string& reason);
   void publishPrediction(const Eigen::MatrixXd& q_pred,
                          const Eigen::VectorXd& u_stack,

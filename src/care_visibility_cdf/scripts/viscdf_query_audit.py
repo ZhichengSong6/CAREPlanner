@@ -20,6 +20,7 @@ class QueryAudit:
         # No ROS dependency for offline inference or imports.
         try:
             import rospy
+            if not rospy.rostime.is_rostime_initialized():return None
             return rospy.Time.now().to_nsec()
         except (ImportError,RuntimeError):return None
     def record(self,inputs,outputs,heads,began):
@@ -31,7 +32,7 @@ class QueryAudit:
                 head_ids=heads,inputs_p_then_q=x,outputs=y,model_ns=end-began,
                 role=getattr(self.local,'role','planner_query'))
             self.stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
-    def selected(self,full_model,token,region,q,points,sensor):
+    def selected(self,full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
         import torch
         device=next(full_model.parameters()).device
         p=torch.as_tensor(points,dtype=torch.float32,device=device).reshape(-1,3)
@@ -40,8 +41,17 @@ class QueryAudit:
         try:
             with torch.no_grad():values=full_model(torch.cat((p,qq),dim=-1)).detach().cpu().tolist()
         finally:self.local.role='planner_query'
-        row=dict(ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),observation_token=token,
-            region_token=region,q=list(map(float,q)),points=p.cpu().tolist(),heads=values,selected_sensor=int(sensor))
+        def plain(value):
+            import math
+            if value is None or isinstance(value,(str,bool,int)):return value
+            if isinstance(value,float):return value if math.isfinite(value) else None
+            if isinstance(value,dict):return {str(k):plain(v) for k,v in value.items()}
+            if isinstance(value,(list,tuple)):return [plain(v) for v in value]
+            if hasattr(value,'tolist'):return plain(value.tolist())
+            raise TypeError('Unsupported analytical audit field '+type(value).__name__)
+        row=dict(schema=2,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),observation_token=token,
+            region_token=region,q=list(map(float,q)),points=p.cpu().tolist(),heads=values,selected_sensor=int(sensor),
+            q_vis_joint_mask=plain(joint_mask),analytical_filters=plain(analytical_filters))
         with self.lock:self.selected_stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
 
 
@@ -49,6 +59,6 @@ def attach(full_model):
     if enabled():full_model._query_audit=QueryAudit()
 
 
-def selected(full_model,token,region,q,points,sensor):
+def selected(full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
     audit=getattr(full_model,'_query_audit',None)
-    if audit is not None:audit.selected(full_model,token,region,q,points,sensor)
+    if audit is not None:audit.selected(full_model,token,region,q,points,sensor,joint_mask,analytical_filters)
