@@ -1,5 +1,7 @@
 #include <fstream>
 #include <care_confidence_map/brake_safety_b3.hpp>
+#include <care_confidence_map/map_use_audit.hpp>
+#include <care_velocity_controller/command_audit.hpp>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
 #include <care_confidence_map/QueryConfidence.h>
@@ -63,13 +65,8 @@ public:
   {
     loadParams();
     care_confidence_map::startBrakeSignoffB3();
-    if(care_confidence_map::b3Flag("CARE_BRAKE_AWARE_SIGNOFF")) {
-      // B3 owns the full per-link/per-interval UNKNOWN requirement. The
-      // retained native verifier still checks its common geometric floor;
-      // using the minimum B3 radius prevents a residual fixed20mm rule from
-      // overriding lower B3 bins. Known-occupied GCDF stays at10mm.
-      swept_volume_margin_m_=care_confidence_map::BrakeSignoffB3::instance().minimumRadius();
-    }
+    // Round23 TB1 is an ADDITIONAL check. Preserve the original loaded VBC
+    // margin (20 mm in F0); a braking model must never lower this floor.
     // Midpoints without displacement bounds can skip initial shell points.
     // Keep that ablation in the offline geometry API, never a live verifier.
     if (geometry_backend_ == "primitive" && !continuous_motion_bound_enabled_) {
@@ -1427,6 +1424,8 @@ private:
       return false;
     }
     const std::size_t n = srv->request.points.size();
+    if(care_confidence_map::MapUseAudit::enabled())care_confidence_map::MapUseAudit::record(
+        *srv,current_eval_stamp_ns_,ros::this_node::getName(),ros::Time::now().toNSec(),ros::WallTime::now().toNSec());
     return srv->response.confidence.size() == n &&
            srv->response.current_visibility.size() == n &&
            srv->response.inside_map.size() == n;
@@ -1927,6 +1926,14 @@ private:
       const std::string& trajectory_source,
       const ros::Time& trajectory_epoch)
   {
+    // Passive decision-emission boundary, before any target/negative output.
+    // Stage9/kind4 means an executed prediction crossed h; proposals have no
+    // stop authority. This logger never suppresses or changes F0 decisions.
+    if(trajectory_source=="predicted" && representative.primitive_signed_distance_m<.005) {
+      const auto began=care_velocity_controller::CommandAudit::begin();
+      care_velocity_controller::CommandAudit::record(began,ros::Time::now().toNSec(),9,4,
+          current_eval_stamp_ns_,std::array<double,7>{});
+    }
     geometry_msgs::PointStamped target_msg;
     target_msg.header.stamp = trajectory_epoch.isZero()
         ? ros::Time::now() : trajectory_epoch;

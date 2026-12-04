@@ -161,6 +161,7 @@ class JointVelocityRateLimiter:
                 return
             self._desired = desired
             self._desired_received = rospy.Time.now()
+            command_audit.record(command_audit.begin(), self._desired_received.to_nsec(), 5, 8, 0, desired)
 
     def _set_hold(self, attribute, requested):
         with self._lock:

@@ -1,0 +1,112 @@
+"""External F0L supervisor: measured geometry/contact and emitter evidence.
+
+No braking table/model, search oracle, planner input or native timer is changed.
+All STOP markers are exclusive-created and retained.
+"""
+import ctypes as ct
+import json
+import os
+from pathlib import Path
+import threading
+import time
+import numpy as np
+import rospy
+from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import Bool,String
+
+WIRE=np.dtype([('ns','<i8'),('states','<f8',28),('contacts','<u4')])
+COMMAND=np.dtype([('seq','<u8'),('begin','<u8'),('end','<u8'),('sim','<u8'),('stage','<u8'),('kind','<u8'),('owner','<u8'),('pid','<u8'),('v','<f8',7)])
+
+def run():
+    folder=Path(os.environ['CARE_ROUND23_WINDOW_DIR']);marker=Path(os.environ['CARE_GLOBAL_STOP_FILE'])
+    arm=json.loads((folder/'monitor_arm.json').read_text())['ros_ns'];grids=[];mutex=threading.Lock()
+    rospy.init_node('round23_external_supervisor',disable_signals=True)
+    hold=rospy.Publisher('/care_planner/execution_gcdf/hard_hold',Bool,queue_size=1,latch=True)
+    ready=rospy.Publisher('/care_planner/execution/round23_supervisor',String,queue_size=10,latch=True)
+    def grid(m):
+        f={v.name:v for v in m.fields};field=f['state']
+        if (m.height,m.width,field.count)!=(38,38,23):raise RuntimeError('Wrong measured map geometry')
+        state=np.ndarray((38,38,23),np.uint8,buffer=m.data,offset=field.offset,strides=(m.row_step,m.point_step,1)).copy().reshape(-1)
+        with mutex:
+            grids.append((m.header.stamp.to_nsec(),state));grids[:]=grids[-400:]
+    sub=rospy.Subscriber('/care_planner/diagnostics/tracking_evidence',PointCloud2,grid,queue_size=100)
+    mask=json.loads(Path(os.environ['CARE_FIXED_MASK_FILE']).read_text())['voxels']
+    ids=np.array([np.ravel_multi_index(v['index'],(38,38,23)) for v in mask],np.int32)
+    if len(set(ids))!=22:raise RuntimeError('Fixed mask is not22 cells')
+    lib=ct.CDLL(os.environ['CARE_GEOMETRY_LIBRARY']);lib.wg_error.restype=ct.c_char_p
+    a=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS');b=np.ctypeslib.ndpointer(np.uint8,flags='C_CONTIGUOUS');i=np.ctypeslib.ndpointer(np.int32,flags='C_CONTIGUOUS')
+    lib.wg_init.argtypes=[ct.c_char_p];lib.wg_batch.argtypes=[a,ct.c_int,b,i,ct.c_int,a,i,i]
+    if lib.wg_init(os.environ['CARE_GEOMETRY_URDF'].encode()):raise RuntimeError(lib.wg_error().decode())
+    offset=0;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
+    last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[]
+    def stop(reason,event,**extra):
+        now=rospy.Time.now().to_nsec()
+        row=dict(reason=reason,event_sim_ns=int(event),detected_sim_ns=now,latency_sim_s=(now-int(event))*1e-9,**extra)
+        try:
+            with marker.open('x') as f:json.dump(row,f);f.flush();os.fsync(f.fileno())
+        except FileExistsError:pass
+        hold.publish(Bool(data=True))
+    while not rospy.is_shutdown():
+        now=rospy.Time.now().to_nsec()
+        if marker.exists():hold.publish(Bool(data=True));time.sleep(.005);continue
+        with mutex:maps=list(grids)
+        if not maps:
+            if time.monotonic()-started>10:stop('external_map_missing',now)
+            time.sleep(.005);continue
+        if not is_ready:
+            ready.publish(String(data='ready=1 mask=22 external=1 braking_model=none'))
+            is_ready=True
+        path=folder/'physics.bin'
+        with path.open('rb') as f:
+            f.seek(offset);raw=f.read(WIRE.itemsize*512)
+        complete=len(raw)//WIRE.itemsize;phy=np.frombuffer(raw[:complete*WIRE.itemsize],WIRE)
+        # Never evaluate a future physics frame with an older current clock.
+        usable=int(np.searchsorted(phy['ns'],now,'right'));phy=phy[:usable];offset+=usable*WIRE.itemsize
+        active=phy[phy['ns']>=arm]
+        if len(active):
+            if np.any(active['contacts']):stop('contact',active['ns'][np.flatnonzero(active['contacts'])[0]])
+            sample_ns=np.repeat(active['ns'],2);sample_ns[::2]-=1_000_000
+            q=np.ascontiguousarray(active['states'].reshape(-1,14)[:,:7]);eligible=sample_ns>=arm
+            sample_ns=sample_ns[eligible];q=np.ascontiguousarray(q[eligible])
+            stamps=np.array([m[0] for m in maps]);which=np.searchsorted(stamps,sample_ns,'right')-1
+            if np.any(which<0):stop('measured_map_missing_before_physics',int(sample_ns[np.flatnonzero(which<0)[0]]))
+            else:
+                for index in np.unique(which):
+                    chosen=which==index;part_q=np.ascontiguousarray(q[chosen]);part_ns=sample_ns[chosen];n=len(part_q)
+                    distances=np.empty(n);cells=np.empty(n,np.int32);links=np.empty(n,np.int32)
+                    if lib.wg_batch(part_q,n,maps[index][1],ids,22,distances,cells,links):raise RuntimeError(lib.wg_error().decode())
+                    count+=n;minimum=min(minimum,float(distances.min()))
+                    if np.any(distances<.005):
+                        k=int(np.argmin(distances));stop('d_min_below_h',int(part_ns[k]),distance_m=float(distances[k]),link=int(links[k]),cell=int(cells[k]))
+                checked=int(active['ns'][-1])
+        commands=[]
+        for file in sorted((folder/'command_audit').glob('commands_*.bin')):
+            start=command_offsets.get(str(file),0)
+            with file.open('rb') as f:f.seek(start);data=f.read()
+            n=len(data)//COMMAND.itemsize;command_offsets[str(file)]=start+n*COMMAND.itemsize
+            commands.extend(np.frombuffer(data[:n*COMMAND.itemsize],COMMAND).copy())
+        emissions+=len(commands);recent_commands.extend(commands)
+        cutoff=time.monotonic_ns()-2_000_000_000
+        recent_commands=[r for r in recent_commands if r['end']>=cutoff]
+        recent_commands.sort(key=lambda r:int(r['begin']))
+        for row in recent_commands:
+            if row['stage']==9 and row['kind']==4:
+                if negative is None:negative=dict(mono=int(row['begin']),sim=int(row['sim']))
+            elif negative is not None and row['end']>=negative['mono']:
+                if row['stage']==2 and row['kind']==1:
+                    stop('original_output_after_predicted_h',negative['sim'],stage=2,output_begin_mono_ns=int(row['begin']),decision_mono_ns=negative['mono'])
+                elif row['stage'] in (3,4,6,7) and row['kind']==8 and np.any(row['v']):
+                    # Unknown forwarded provenance cannot prove safe origin.
+                    # Abort conservatively, without claiming a demonstrated
+                    # nominal violation if the input could be a brake ramp.
+                    stop('forwarded_source_unresolved_after_negative',negative['sim'],stage=int(row['stage']),diagnostic_abort=True)
+        if now-checked>200_000_000 and now-arm>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True)
+        if time.monotonic()-last_report>.05:
+            report=dict(checked_physics_ns=checked,simulation_ns=now,backlog_sim_s=(now-checked)*1e-9,
+                checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22)
+            p=folder/'supervisor_live.json';t=p.with_suffix('.tmp');t.write_text(json.dumps(report));os.replace(t,p)
+            with (folder/'supervisor_heartbeat.jsonl').open('a') as f:f.write(json.dumps(report)+'\n')
+            last_report=time.monotonic()
+        time.sleep(.002)
+
+if __name__=='__main__':run()
