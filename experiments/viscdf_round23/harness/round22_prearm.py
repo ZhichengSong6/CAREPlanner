@@ -120,8 +120,13 @@ def poll_stop():
     if _monitor is None:return False
     marker=OUT/'online_stop.json'
     if _monitor.poll() is not None and not marker.exists():
+        # Loss of a diagnostic observer aborts this window. Only measured hard
+        # safety events belong in the round-wide safety-stop channel.
+        diagnostic=folder()/'diagnostic_abort.json'
         try:
-            with marker.open('x') as f:json.dump(dict(reason='external_supervisor_exited',wall_ns=time.time_ns(),diagnostic_abort=True),f)
+            with diagnostic.open('x') as f:
+                json.dump(dict(reason='external_supervisor_exited',wall_ns=time.time_ns(),diagnostic_abort=True),f)
+                f.flush();os.fsync(f.fileno())
         except FileExistsError:pass
     if not marker.exists() and not (folder()/'diagnostic_abort.json').exists():return False
     now=rospy.Time.now().to_sec()

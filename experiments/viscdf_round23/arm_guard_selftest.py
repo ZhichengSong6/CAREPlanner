@@ -1,6 +1,7 @@
 """Fault tests of the exact final-arm guard without any ROS/Gazebo process."""
 import ast
 import json
+import os
 from pathlib import Path
 import types
 import time
@@ -24,7 +25,29 @@ def run():
         except RuntimeError as e:error=str(e)
         if (error is None)!=(name=='healthy'):raise RuntimeError('Final-arm guard fault case failed '+name)
         rows.append(dict(case=name,allowed=error is None,reason=error))
-    result=dict(passed=True,rows=rows,production_guard_source_sha256=sha(source),
+    poll_node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='poll_stop')
+    poll_rows=[];poll_root=root/'poll';poll_root.mkdir()
+    for name in ('live_no_abort','dead_supervisor','existing_diagnostic','retained_hard_stop'):
+        folder=poll_root/name;folder.mkdir();window=folder/'window';window.mkdir();holds=[]
+        marker=folder/'online_stop.json';diagnostic=window/'diagnostic_abort.json'
+        if name=='retained_hard_stop':save(marker,dict(test_fixture=True,reason='contact'))
+        if name=='existing_diagnostic':save(diagnostic,dict(test_fixture=True,reason='previous_diagnostic'))
+        preserved={p:p.read_bytes() for p in (marker,diagnostic) if p.exists()}
+        ns=dict(OUT=folder,folder=lambda:window,json=json,os=os,time=time,_stationary=.9,_stop_start=0.,
+            _monitor=types.SimpleNamespace(poll=lambda:None if name=='live_no_abort' else 1),
+            _state=types.SimpleNamespace(velocity=[0.]*7),_token=0,_hold=types.SimpleNamespace(publish=holds.append),
+            Bool=lambda **values:values,rospy=types.SimpleNamespace(Time=types.SimpleNamespace(now=lambda:types.SimpleNamespace(to_sec=lambda:1.))))
+        exec(compile(ast.Module(body=[poll_node],type_ignores=[]),str(source),'exec'),ns)
+        stopped=ns['poll_stop']()
+        if stopped!=(name!='live_no_abort'):raise RuntimeError('Stop polling fault case failed '+name)
+        for path,contents in preserved.items():
+            if path.read_bytes()!=contents:raise RuntimeError('Retained marker changed '+name)
+        if name in ('dead_supervisor','existing_diagnostic'):
+            if marker.exists() or not diagnostic.exists():raise RuntimeError('Observer health failure polluted hard-stop channel')
+        if name=='retained_hard_stop' and diagnostic.exists():raise RuntimeError('Hard stop was relabelled diagnostic')
+        poll_rows.append(dict(case=name,stopped=stopped,hold_publications=len(holds),
+            hard_marker_present=marker.exists(),diagnostic_present=diagnostic.exists(),retained_marker_bytes_unchanged=True))
+    result=dict(passed=True,rows=rows,poll_cases=poll_rows,production_guard_source_sha256=sha(source),
         live_stop_files_touched=False,task_starts=0,scope='Exact production final-arm guard function, isolated filesystem/clock fixtures; all fixture markers retained')
     save(OUT/'checks/final_arm_guard.json',result);print(json.dumps(result,indent=2))
 

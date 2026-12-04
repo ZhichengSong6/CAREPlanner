@@ -108,19 +108,30 @@ def run():
                     # Abort conservatively, without claiming a demonstrated
                     # nominal violation if the input could be a brake ramp.
                     stop('forwarded_source_unresolved_after_negative',negative['sim'],stage=int(row['stage']),diagnostic_abort=True)
+        # Geometry and file processing may advance /clock substantially. Use
+        # a fresh clock sample for readiness/deadline decisions, not the one
+        # captured before that work.
+        now=rospy.Time.now().to_nsec()
+        announce_ready=False
         # Readiness means caught up with BOTH streams and successful geometry,
         # never merely "a first map arrived". The parent has no task authority
         # until this condition is published.
         if not is_ready and count and 0<=now-checked<=80_000_000 and not marker.exists() and not diagnostic.exists():
-            ready.publish(String(data='ready=1 mask=22 external=1 braking_model=none'))
-            is_ready=True
+            is_ready=True;announce_ready=True
         if is_ready and now-checked>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True)
         elif not is_ready and time.monotonic()-started>15:stop('external_startup_catchup_timeout',checked,diagnostic_abort=True)
-        if time.monotonic()-last_report>.05:
+        if announce_ready or time.monotonic()-last_report>.05:
             report=dict(checked_physics_ns=checked,simulation_ns=now,backlog_sim_s=(now-checked)*1e-9,
                 ready=is_ready,checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22)
-            p=folder/'supervisor_live.json';t=p.with_suffix('.tmp');t.write_text(json.dumps(report));os.replace(t,p)
+            p=folder/'supervisor_live.json';t=p.with_suffix('.tmp')
+            with t.open('w') as f:
+                json.dump(report,f);f.flush();os.fsync(f.fileno())
+            os.replace(t,p)
             with (folder/'supervisor_heartbeat.jsonl').open('a') as f:f.write(json.dumps(report)+'\n')
+            # The receiver reads this file immediately when readiness arrives.
+            # Publishing first races with the previous/missing status file.
+            if announce_ready:
+                ready.publish(String(data='ready=1 mask=22 external=1 braking_model=none status_file='+str(p)))
             last_report=time.monotonic()
         time.sleep(.002)
 

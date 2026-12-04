@@ -38,8 +38,17 @@ def run():
             rospy.set_param('/use_sim_time',True);rospy.init_node('p1_supervisor_fixtures',disable_signals=True)
             clock=rospy.Publisher('/clock',Clock,queue_size=100,latch=True)
             grids=rospy.Publisher('/care_planner/diagnostics/tracking_evidence',PointCloud2,queue_size=100,latch=True)
-            ready=[False]
-            sub=rospy.Subscriber('/care_planner/execution/round23_supervisor',String,lambda m:ready.__setitem__(0,'ready=1' in m.data))
+            ready=[False];ready_receipts=[];ready_errors=[]
+            def observe_ready(m):
+                if 'ready=1' not in m.data:return
+                try:
+                    fields=dict(part.split('=',1) for part in m.data.split() if '=' in part)
+                    status=Path(fields['status_file'])
+                    current=json.loads(status.read_text())
+                    if current.get('ready') is not True:raise RuntimeError('Ready topic preceded committed ready state')
+                    ready_receipts.append(str(status));ready[0]=True
+                except Exception as error:ready_errors.append(repr(error))
+            sub=rospy.Subscriber('/care_planner/execution/round23_supervisor',String,observe_ready)
             initial=np.load(OLD/'windows/c632f0002e1retry2/initial_native_state.npy')
             rows=[];wire=struct.Struct('<q28dI');command=struct.Struct('<8Q7d')
             for number,kind in enumerate(('normal','contact','distance','continuation','startup_backlog','diagnostic_stale')):
@@ -99,7 +108,11 @@ def run():
                     result=json.loads((case/'supervisor_live.json').read_text())
                     if result['d_min_m']<.005:raise RuntimeError('Normal fixture violated h')
                 rows.append(dict(kind=kind,passed=True,result=result));child.terminate();child.wait(timeout=5);logfile.close();physics.close()
-            result=dict(passed=True,rows=rows,supervisor_sha256=sha(WORKTREE/'experiments/viscdf_round23/window_supervisor.py'),
+            deadline=time.monotonic()+2
+            while len(set(ready_receipts))<len(rows) and not ready_errors and time.monotonic()<deadline:time.sleep(.01)
+            if ready_errors or len(set(ready_receipts))!=len(rows):raise RuntimeError('Ready publication/file ordering check failed '+str(ready_errors))
+            result=dict(passed=True,rows=rows,ready_receipts=ready_receipts,ready_preceded_status_errors=ready_errors,
+                supervisor_sha256=sha(WORKTREE/'experiments/viscdf_round23/window_supervisor.py'),
                 scope='P1 observer fixtures only; not production stock S4 qualification',Gazebo_starts=0,task_starts=0,stop_markers_retained=True)
             save(folder/'assessment.json',result);save(OUT/'checks/P1_supervisor.json',result)
             print(json.dumps(result,indent=2))
