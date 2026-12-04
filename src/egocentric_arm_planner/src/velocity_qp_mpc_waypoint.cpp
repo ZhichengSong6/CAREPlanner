@@ -1,5 +1,6 @@
 #include "egocentric_arm_planner/task_deadlines.hpp"
 #include "egocentric_arm_planner/velocity_qp_mpc_waypoint.hpp"
+#include <care_velocity_controller/shared_stop_latch.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -529,7 +530,9 @@ void VelocityQPMPCWaypoint::jointStateCallback(
 void VelocityQPMPCWaypoint::referenceCallback(
     const trajectory_msgs::JointTrajectoryConstPtr& msg) {
   if (!msg || msg->points.empty()) return;
+  auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
   std::lock_guard<std::mutex> lock(data_mutex_);
+  if(stop&&stop->latched()){latest_reference_.points.clear();has_reference_=false;return;}
   latest_reference_ = *msg;
   latest_reference_received_ = ros::Time::now();
   has_reference_ = true;
@@ -1399,7 +1402,14 @@ void VelocityQPMPCWaypoint::publishVelocity(const Eigen::VectorXd& command) {
   for (int i = 0; i < dof_; ++i) {
     msg.data[static_cast<std::size_t>(i)] = command[i];
   }
+  auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
+  auto source=care_velocity_controller::SharedStopLatch::NOMINAL;
+  if(stop&&stop->latched()){std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;}
   velocity_command_pub_.publish(msg);
+  if(stop) {
+    std::array<double,7> emitted{};std::copy_n(msg.data.begin(),std::min(std::size_t(7),msg.data.size()),emitted.begin());
+    stop->record(1,source,ros::Time::now().toNSec(),emitted);
+  }
 }
 
 void VelocityQPMPCWaypoint::publishSafeStop(const std::string& reason) {
@@ -1421,6 +1431,9 @@ void VelocityQPMPCWaypoint::publishPrediction(
     const Eigen::VectorXd& u_stack,
     const std::string& frame_id,
     const ros::Time& stamp) {
+  auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
+  if(stop&&stop->latched()){stop->record(1,care_velocity_controller::SharedStopLatch::SUPPRESSED,
+      ros::Time::now().toNSec(),{});return;}
   trajectory_msgs::JointTrajectory msg;
   msg.header.stamp = stamp.isZero() ? ros::Time::now() : stamp;
   msg.header.frame_id = frame_id;

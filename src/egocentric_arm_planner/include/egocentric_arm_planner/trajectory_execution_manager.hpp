@@ -32,6 +32,9 @@ namespace egocentric_arm_planner {
 // planner is free to run event-triggered or at a low rate; execution does not
 // require a fresh 20 Hz planning trajectory to keep moving.
 class TrajectoryExecutionManager {
+#ifdef CARE_STOP_LATCH_BENCH
+  friend struct StopLatchOutputBench;
+#endif
 public:
   TrajectoryExecutionManager() = default;
 

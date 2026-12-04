@@ -1,0 +1,13 @@
+{
+  "purpose": "New B3 requires fresh physical tracking e and independent stop trials; retain the validated read-only1ms ODE recorder and private stimulus harness. No612 planning/search/safety component is transplanted.",
+  "source_script": "/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612/scripts/calibrate_brake_and_start.py",
+  "source_sha256": "f020aee461e8370f8ba5c3e3db0cc955ce115ecb989a2642bbdae55bfe31afaa",
+  "observer_source_sha256": "7862d68d85fadd930483be7b4fa643c92b1634a200f556d38fbd495b4ebba01a",
+  "changes": [
+    "F0 source root",
+    "explicit frozen controller and catkin prefix",
+    "new round22 output",
+    "no legacy guard disabling environment"
+  ],
+  "safety_timers_disabled": false
+}

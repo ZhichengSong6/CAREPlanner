@@ -3,6 +3,7 @@
 import threading
 import types
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import numpy as np
@@ -32,6 +33,9 @@ class HoldTests(unittest.TestCase):
                  JointState=lambda:message(header=message())))
         n=self.node=cls()
         n._lock=threading.Lock(); n._stopping=False
+        n._output_latch=types.SimpleNamespace(guard=lambda:nullcontext(None))
+        n._position_envelope=False
+        n._position_limited_cycles=n._position_infeasible_cycles=n._position_unavailable_cycles=0
         n.dof=7; n.rate=100.; n.input_timeout=.1
         n._desired=np.zeros(7); n._desired_received=None; n._last_tick=None
         n._last_output=np.array([.12,-.12,0,0,0,0,0])

@@ -21,6 +21,7 @@ find_package(catkin REQUIRED COMPONENTS
   arm_trajectory
   care_collision_cdf
   care_confidence_map
+  care_velocity_controller
 )
 
 find_package(Eigen3 REQUIRED)
@@ -53,6 +54,7 @@ catkin_package(
     arm_trajectory
     care_collision_cdf
     care_confidence_map
+    care_velocity_controller
   DEPENDS EIGEN3
 )
 

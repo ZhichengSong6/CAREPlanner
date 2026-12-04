@@ -1,4 +1,5 @@
 #include <care_velocity_controller/expiring_velocity_core.hpp>
+#include <care_velocity_controller/shared_stop_latch.hpp>
 #include <care_velocity_controller/CommandStatus.h>
 #include <controller_interface/controller.h>
 #include <hardware_interface/joint_command_interface.h>
@@ -30,6 +31,7 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
       nh.param("max_braking_step", core_.max_step, .02);
       nh.param("stopped_velocity_tolerance", core_.stopped_tolerance, .001);
       core_.validate();
+      (void)SharedStopLatch::instance();
     } catch (const std::exception& exc) { ROS_ERROR("Controller configuration: %s",exc.what()); return false; }
     commands_.writeFromNonRT(ExpiringVelocityCore::Command());
     sub_=nh.subscribe("command_stamped",1,&ExpiringJointVelocityController::command,this,ros::TransportHints().tcpNoDelay());
@@ -40,11 +42,14 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
     return true;
   }
   void starting(const ros::Time& time) override {
+    auto stop=SharedStopLatch::instance().guard();
     core_.start(time.toSec()); rearm_requested_.store(false); last_publish_=time;
     integral_.fill(0.); integral_valid_=true; max_update_gap_=0.; integral_time_=time;
     for (auto& joint : joints_) joint.setCommand(0.);
+    if(stop)stop->record(4,SharedStopLatch::HOLD,time.toNSec(),{});
   }
   void update(const ros::Time& time,const ros::Duration& period) override {
+    auto stop=SharedStopLatch::instance().guard();
     ExpiringVelocityCore::Joints measured;
     // The previous output was held between the previous update and this pose.
     // Accumulate at control rate, independently of dropped status publications.
@@ -57,8 +62,14 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
     }
     integral_time_=time;
     for (size_t j=0;j<7;++j) measured[j]=joints_[j].getVelocity();
-    core_.update(time.toSec(),period.toSec(),*commands_.readFromRT(),rearm_requested_.exchange(false),measured);
+    const bool shared_stop=stop&&stop->latched();
+    if(shared_stop)core_.externalStop(time.toSec());
+    const bool rearm=rearm_requested_.exchange(false);
+    core_.update(time.toSec(),period.toSec(),*commands_.readFromRT(),rearm&&!shared_stop,measured);
     for (size_t j=0;j<7;++j) joints_[j].setCommand(core_.output[j]);
+    if(stop)stop->record(4,core_.mode==ExpiringVelocityCore::TRACKING?SharedStopLatch::NOMINAL:
+        shared_stop?SharedStopLatch::BRAKE:SharedStopLatch::HOLD,
+        time.toNSec(),core_.output);
     if (time < last_publish_ || (time-last_publish_).toSec() >= .01) {
       last_publish_=time;
       if (applied_->trylock()) {
@@ -79,21 +90,32 @@ class ExpiringJointVelocityController : public controller_interface::Controller<
       }
     }
   }
-  void stopping(const ros::Time&) override {
+  void stopping(const ros::Time& time) override {
+    auto stop=SharedStopLatch::instance().guard();
     // Controller-manager lifecycle stop has no further update cycles available.
     // Lifecycle switching is outside the active-controller braking contract.
     for (auto& joint : joints_) joint.setCommand(0.);
+    if(stop)stop->record(4,SharedStopLatch::HOLD,time.toNSec(),{});
   }
  private:
   void command(const sensor_msgs::JointStateConstPtr& msg) {
     std::lock_guard<std::mutex> lock(ingress_mutex_);
+    auto stop=SharedStopLatch::instance().guard();
     ExpiringVelocityCore::Command c;
     c.ingress=++ingress_; c.stamp=msg->header.stamp.toSec(); c.sequence=msg->header.seq;
+    if(stop&&stop->latched()) {
+      commands_.writeFromNonRT(c); // invalid, zero; discard queued trajectory input
+      stop->record(4,SharedStopLatch::SUPPRESSED,ros::Time::now().toNSec(),{});return;
+    }
     c.valid=msg->name==names_ && msg->velocity.size()==7 && !msg->header.stamp.isZero();
     if (c.valid) std::copy(msg->velocity.begin(),msg->velocity.end(),c.velocity.begin());
     commands_.writeFromNonRT(c);
   }
   bool rearm(std_srvs::Trigger::Request&,std_srvs::Trigger::Response& response) {
+    auto stop=SharedStopLatch::instance().guard();
+    if(stop&&stop->latched()) {
+      response.success=false;response.message="Shared execution stop is latched; no in-window rearm";return true;
+    }
     rearm_requested_.store(true);
     response.success=true;
     response.message="Rearm queued; inspect state.rearm_successes/rearm_rejections. Requires latched stop, fresh post-stop zero and measured rest.";

@@ -1,4 +1,5 @@
 #include <fstream>
+#include <care_confidence_map/brake_safety_b3.hpp>
 #include <iomanip>
 #include <care_confidence_map/trajectory_risk_evaluator.hpp>
 #include <care_confidence_map/QueryConfidence.h>
@@ -61,6 +62,14 @@ public:
   bool initialize()
   {
     loadParams();
+    care_confidence_map::startBrakeSignoffB3();
+    if(care_confidence_map::b3Flag("CARE_BRAKE_AWARE_SIGNOFF")) {
+      // B3 owns the full per-link/per-interval UNKNOWN requirement. The
+      // retained native verifier still checks its common geometric floor;
+      // using the minimum B3 radius prevents a residual fixed20mm rule from
+      // overriding lower B3 bins. Known-occupied GCDF stays at10mm.
+      swept_volume_margin_m_=care_confidence_map::BrakeSignoffB3::instance().minimumRadius();
+    }
     // Midpoints without displacement bounds can skip initial shell points.
     // Keep that ablation in the offline geometry API, never a live verifier.
     if (geometry_backend_ == "primitive" && !continuous_motion_bound_enabled_) {
@@ -2123,6 +2132,33 @@ private:
     if (identity_stamp.isZero()) identity_stamp = ros::Time::now();
     current_eval_stamp_ns_ = stampToNs(identity_stamp);
     current_eval_trigger_ = evaluation_trigger;
+
+    if(care_confidence_map::b3Flag("CARE_BRAKE_AWARE_SIGNOFF")) {
+      const auto audit=care_confidence_map::BrakeSignoffB3::instance().check(traj,
+          trajectory_source=="predicted"?"execution_audit":"signoff");
+      if(!audit.safe) {
+        current_eval_timing_.total_eval_ms=wallMs(eval_begin);last_swept_voxel_query_count_=audit.checked_centers;
+        if(audit.has_blocker) {
+          // A failed PROPOSAL must still create the native observation
+          // obligation. Rejecting it upstream would starve VisCDF of targets.
+          Candidate c;c.point_base=audit.point;c.sample_center_base=audit.body_center;c.link_name=audit.link;
+          c.source_type=audit.source_type;c.source_collision_name=audit.collision_name;c.source_collision_index=audit.collision_index;
+          c.primitive_signed_distance_m=audit.distance_m;c.candidate_margin_m=audit.required_m;
+          c.point_center_distance_m=(audit.point-audit.body_center).norm();c.initial_support_unknown=true;
+          c.sweep_eval_timestep=c.sweep_original_timestep=audit.interval;c.sweep_time_s=audit.time_s;
+          TemporalLayer layer;layer.start_eval_timestep=layer.end_eval_timestep=layer.start_original_timestep=layer.end_original_timestep=audit.interval;
+          layer.min_sweep_time_s=layer.max_sweep_time_s=audit.time_s;layer.member_indices={0};
+          SpatialRegion region;region.member_indices={0};region.centroid=audit.point;region.distinct_link_count=1;layer.regions={region};
+          selected_key_=candidateKey(c.point_base);has_selected_key_=true;
+          publishSelected(c,layer,{layer},{c},"B3_required_margin",trajectory_source,traj.header.stamp);
+        }else {
+          publishCandidateActive(true);std_msgs::String negative;
+          negative.data="vbc success=0 has_violation=1 reason=B3_input_or_evidence_unavailable trajectory_source="+
+              trajectory_source+" trajectory_stamp_ns="+std::to_string(current_eval_stamp_ns_);summary_pub_.publish(negative);
+        }
+        return;
+      }
+    }
 
     auto finalize_total = [this, &eval_begin]() {
       current_eval_timing_.total_eval_ms = wallMs(eval_begin);

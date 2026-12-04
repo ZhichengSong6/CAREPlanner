@@ -68,6 +68,9 @@ namespace egocentric_arm_planner {
  * are unchanged.
  */
 class VelocityQPMPCWaypoint {
+#ifdef CARE_STOP_LATCH_BENCH
+  friend struct StopLatchOutputBench;
+#endif
 public:
   VelocityQPMPCWaypoint() = default;
   ~VelocityQPMPCWaypoint();

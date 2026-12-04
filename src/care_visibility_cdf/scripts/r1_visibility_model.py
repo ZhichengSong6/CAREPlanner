@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 from typing import Tuple, Union
 
@@ -64,28 +65,40 @@ class PrivateTailCDF(nn.Module):
         return torch.cat((inputs, torch.sin(inputs), torch.cos(inputs)), dim=-1)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        audit=getattr(self,'_query_audit',None);began=time.perf_counter_ns() if audit is not None else 0
         h = self.early(self.encode(inputs))
         union = self.union_head(self.union_tail(h))
         sensors = [self.sensor_heads[s](self.sensor_tails[s](h))
                    for s in range(NUM_SENSORS)]
-        return torch.cat([union] + sensors, dim=1)
+        result=torch.cat([union] + sensors, dim=1)
+        if audit is not None:audit.record(inputs,result,list(range(9)),began)
+        return result
 
     def forward_union(self, inputs: torch.Tensor) -> torch.Tensor:
+        audit=getattr(self,'_query_audit',None);began=time.perf_counter_ns() if audit is not None else 0
         h = self.early(self.encode(inputs))
-        return self.union_head(self.union_tail(h)).squeeze(-1)
+        result=self.union_head(self.union_tail(h)).squeeze(-1)
+        if audit is not None:audit.record(inputs,result,[0],began)
+        return result
 
     def forward_sensor(self, inputs: torch.Tensor, sensor_id: int) -> torch.Tensor:
+        audit=getattr(self,'_query_audit',None);began=time.perf_counter_ns() if audit is not None else 0
         if not 0 <= sensor_id < NUM_SENSORS:
             raise ValueError("sensor_id must be in [0,7]")
         h = self.early(self.encode(inputs))
-        return self.sensor_heads[sensor_id](self.sensor_tails[sensor_id](h)).squeeze(-1)
+        result=self.sensor_heads[sensor_id](self.sensor_tails[sensor_id](h)).squeeze(-1)
+        if audit is not None:audit.record(inputs,result,[sensor_id+1],began)
+        return result
 
     def forward_sensors(self, inputs: torch.Tensor) -> torch.Tensor:
+        audit=getattr(self,'_query_audit',None);began=time.perf_counter_ns() if audit is not None else 0
         h = self.early(self.encode(inputs))
-        return torch.cat([
+        result=torch.cat([
             self.sensor_heads[s](self.sensor_tails[s](h))
             for s in range(NUM_SENSORS)
         ], dim=1)
+        if audit is not None:audit.record(inputs,result,list(range(1,9)),began)
+        return result
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -192,6 +205,8 @@ def load_r1_checkpoint(
     if full.parameter_count() != R1_PARAMETERS:
         raise RuntimeError("Unexpected R1 parameter count")
     full = full.to(device=device, dtype=torch.float32).eval().requires_grad_(False)
+    from viscdf_query_audit import attach
+    attach(full)
     # Freezing parameters does not disable input-q autograd.
     from geometry_visibility_backend import audit
     audit('backend_loaded', neural_loads=1, checkpoint_sha256=R1_SHA256, value_kind='learned_cspace_distance_rad')

@@ -1,0 +1,54 @@
+"""Lossless optional measurement stream; never a visibility decision source."""
+import json
+import os
+from pathlib import Path
+import threading
+import time
+
+
+def enabled():return os.environ.get('CARE_VISCDF_AUDIT_LOG','false')=='true'
+
+
+class QueryAudit:
+    def __init__(self):
+        folder=Path(os.environ['CARE_VISCDF_AUDIT_DIR']);folder.mkdir(parents=True,exist_ok=True)
+        self.stream=(folder/('queries_%d.jsonl'%os.getpid())).open('x',buffering=1)
+        self.selected_stream=(folder/('selected_%d.jsonl'%os.getpid())).open('x',buffering=1)
+        self.lock=threading.Lock();self.local=threading.local();self.sequence=0
+    @staticmethod
+    def stamp():
+        # No ROS dependency for offline inference or imports.
+        try:
+            import rospy
+            return rospy.Time.now().to_nsec()
+        except (ImportError,RuntimeError):return None
+    def record(self,inputs,outputs,heads,began):
+        # Detach copies only. Return tensor/autograd remain untouched.
+        end=time.perf_counter_ns();x=inputs.detach().cpu().tolist();y=outputs.detach().cpu().tolist()
+        with self.lock:
+            self.sequence+=1
+            row=dict(sequence=self.sequence,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),
+                head_ids=heads,inputs_p_then_q=x,outputs=y,model_ns=end-began,
+                role=getattr(self.local,'role','planner_query'))
+            self.stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
+    def selected(self,full_model,token,region,q,points,sensor):
+        import torch
+        device=next(full_model.parameters()).device
+        p=torch.as_tensor(points,dtype=torch.float32,device=device).reshape(-1,3)
+        qq=torch.as_tensor(q,dtype=torch.float32,device=device).reshape(1,7).expand(len(p),7)
+        self.local.role='selected_pose_measurement'
+        try:
+            with torch.no_grad():values=full_model(torch.cat((p,qq),dim=-1)).detach().cpu().tolist()
+        finally:self.local.role='planner_query'
+        row=dict(ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),observation_token=token,
+            region_token=region,q=list(map(float,q)),points=p.cpu().tolist(),heads=values,selected_sensor=int(sensor))
+        with self.lock:self.selected_stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
+
+
+def attach(full_model):
+    if enabled():full_model._query_audit=QueryAudit()
+
+
+def selected(full_model,token,region,q,points,sensor):
+    audit=getattr(full_model,'_query_audit',None)
+    if audit is not None:audit.selected(full_model,token,region,q,points,sensor)

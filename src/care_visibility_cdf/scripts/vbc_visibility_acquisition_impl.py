@@ -812,6 +812,9 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
                 size=7, stride=7))
         msg.layout.dim.append(MultiArrayDimension(label=region, size=7, stride=7))
         if token != self._trace_last_target:
+            from viscdf_query_audit import selected as audit_selected_pose
+            audit_selected_pose(self.model.full_model,token,region,q,ob['points'],
+                ob.get('per_sensor_selected_sensor_id',-1))
             self._trace_last_target = token
             self._trace_observation("scheduled", observation_token=token,
                 generation_event_id=ob.get("generation_event_id", "legacy"),

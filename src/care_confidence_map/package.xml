@@ -23,6 +23,7 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>sensor_msgs</depend>
+  <depend>care_velocity_controller</depend>
   <depend>geometry_msgs</depend>
   <depend>gazebo_msgs</depend>
   <depend>trajectory_msgs</depend>

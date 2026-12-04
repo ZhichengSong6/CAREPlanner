@@ -1,6 +1,7 @@
 #include "egocentric_arm_planner/trajectory_execution_manager.hpp"
 #include <care_confidence_map/trajectory_motion.hpp>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
+#include <care_velocity_controller/shared_stop_latch.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -407,7 +408,12 @@ void TrajectoryExecutionManager::trajectoryCallback(
   const ros::Time now = ros::Time::now();
   const uint64_t execution_stamp_ns = msg->header.stamp.toNSec();
   {
+    auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
     std::lock_guard<std::mutex> lock(data_mutex_);
+    if(stop&&stop->latched()) {
+      stop->record(2,care_velocity_controller::SharedStopLatch::SUPPRESSED,now.toNSec(),{});
+      return;
+    }
     if (external_safety_hold_) {
       ROS_WARN_STREAM_THROTTLE(.5, "Reject new execution during external safety hold");
       return;
@@ -469,6 +475,8 @@ void TrajectoryExecutionManager::trajectoryCallback(
 void TrajectoryExecutionManager::executionTimerCallback(
     const ros::TimerEvent&) {
   const ros::Time now = ros::Time::now();
+  bool shared_stop=false;
+  {auto stop=care_velocity_controller::SharedStopLatch::instance().guard();shared_stop=stop&&stop->latched();}
 
   // These diagnostics describe the current timer tick. Reset them before any
   // early-return hold path so a previous trajectory cannot be mistaken for
@@ -516,6 +524,8 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
+
+    if(shared_stop)external_safety_hold_=true;
 
     has_joint_state = has_joint_state_;
     has_received_trajectory = has_received_trajectory_;
@@ -1113,12 +1123,22 @@ void TrajectoryExecutionManager::publishVelocityCommand(
   for (int i = 0; i < dq_cmd.size(); ++i) {
     msg.data[static_cast<std::size_t>(i)] = dq_cmd[i];
   }
+  auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
+  auto source=care_velocity_controller::SharedStopLatch::NOMINAL;
+  if(stop&&stop->latched()){std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;}
   velocity_command_pub_.publish(msg);
+  if(stop) {
+    std::array<double,7> emitted{};std::copy_n(msg.data.begin(),std::min(std::size_t(7),msg.data.size()),emitted.begin());
+    stop->record(2,source,ros::Time::now().toNSec(),emitted);
+  }
 }
 
 void TrajectoryExecutionManager::publishReferenceState(
     const Eigen::VectorXd& q_ref,
     const Eigen::VectorXd& dq_ref) {
+  auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
+  if(stop&&stop->latched()) {stop->record(2,care_velocity_controller::SharedStopLatch::SUPPRESSED,
+      ros::Time::now().toNSec(),{});return;}
   sensor_msgs::JointState msg;
   msg.header.stamp = ros::Time::now();
   msg.name = joint_names_;

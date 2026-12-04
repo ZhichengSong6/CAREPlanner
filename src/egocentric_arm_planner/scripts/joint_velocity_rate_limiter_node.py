@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from joint_position_envelope import cap_velocity
+from shared_stop_latch import SharedStopLatch, NOMINAL, BRAKE, SUPPRESSED
 import threading
 
 import numpy as np
@@ -24,6 +25,7 @@ from sensor_msgs.msg import JointState
 class JointVelocityRateLimiter:
     def __init__(self):
         self._lock = threading.Lock()
+        self._output_latch = SharedStopLatch()
         self._stopping = False
 
         self.rate = float(rospy.get_param("~rate", 100.0))
@@ -145,8 +147,14 @@ class JointVelocityRateLimiter:
             rospy.logwarn_throttle(
                 1.0, "[joint_velocity_rate_limiter] non-finite desired command")
             return
-        with self._lock:
+        with self._lock, self._output_latch.guard() as stop:
             self._input_count += 1
+            if stop is not None and stop.latched:
+                self._desired = np.zeros(self.dof, dtype=np.float64)
+                self._desired_received = None
+                self._held_input_count += 1
+                stop.record(3,SUPPRESSED,rospy.Time.now().to_nsec())
+                return
             if self._vbc_hold or self._gcdf_hold:
                 self._held_input_count += 1
                 return
@@ -192,7 +200,11 @@ class JointVelocityRateLimiter:
 
     def _timer_tick(self, _event):
         now = rospy.Time.now()
-        with self._lock:
+        with self._lock, self._output_latch.guard() as stop:
+            shared_stop = stop is not None and stop.latched
+            if shared_stop:
+                self._desired = np.zeros(self.dof, dtype=np.float64)
+                self._desired_received = None
             desired = self._desired.copy()
             received = self._desired_received
             last = self._last_output.copy()
@@ -203,9 +215,10 @@ class JointVelocityRateLimiter:
                 dt = max(1e-4, min(2.0 / self.rate, (now - last_tick).to_sec()))
 
             fresh = received is not None and 0.0 <= (now - received).to_sec() <= self.input_timeout
-            if self._vbc_hold or self._gcdf_hold:
+            if shared_stop or self._vbc_hold or self._gcdf_hold:
                 desired = np.zeros(self.dof, dtype=np.float64)
-                status = "vbc_hold_ramp_to_zero" if self._vbc_hold else "gcdf_hold_ramp_to_zero"
+                status = ("shared_stop_ramp_to_zero" if shared_stop else
+                          "vbc_hold_ramp_to_zero" if self._vbc_hold else "gcdf_hold_ramp_to_zero")
             elif not fresh:
                 desired = np.zeros(self.dof, dtype=np.float64)
                 status = "stale_ramp_to_zero" if received is not None else "waiting_input"
@@ -249,6 +262,9 @@ class JointVelocityRateLimiter:
                 stamped.name = self.joint_names
                 stamped.velocity = msg.data
                 self.stamped_pub.publish(stamped)
+            if stop is not None:
+                stop.record(3,BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else NOMINAL,
+                            now.to_nsec(),msg.data)
             self._last_output = output
             self._last_tick = now
             self._output_count += 1

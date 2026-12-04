@@ -61,6 +61,7 @@ from candidate_discovery import CandidateDiscovery
 from repair_prefix_contract import parse as parse_prefix_contract, make as make_prefix_contract, construction as prefix_construction
 from geometric_restore import permits_unknown_conflicts, validate_fixed_start_reaudit
 from execution_motion_limits import effective_limits, violation as motion_limit_violation
+from shared_stop_latch import SharedStopLatch, NOMINAL, SUPPRESSED
 
 
 _TOKEN_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
@@ -81,6 +82,7 @@ def _as_bool(value):
 class OptimizedTrajectoryContinuityNode:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._output_latch = SharedStopLatch()
         self._timeline = None
         if os.environ.get('ROOT_OUT'):
             from ground_timeline import GroundTimeline
@@ -2509,11 +2511,18 @@ class OptimizedTrajectoryContinuityNode:
     def _publish_committed(self, msg, source, age_s):
         if msg is None or not msg.points:
             return
-        with self._state_guard('_publish_committed'):
+        with self._state_guard('_publish_committed'), self._output_latch.guard() as stop:
+            if stop is not None and stop.latched:
+                stop.record(5,SUPPRESSED,rospy.Time.now().to_nsec())
+                self._last_source = 'shared_stop_latched'
+                return
             if (self._replacement_active_locked(rospy.Time.now()) or
                     msg.header.stamp.to_nsec() <= self._replacement_raw_floor_ns):
                 return
             self.committed_pub.publish(msg)
+            if stop is not None:
+                velocity=msg.points[0].velocities
+                stop.record(5,NOMINAL,rospy.Time.now().to_nsec(),velocity if len(velocity)==7 else (0.,)*7)
             if self.execution_audit_enabled:
                 self._publish_execution_audit(
                     copy.deepcopy(msg), msg.header.stamp.to_nsec())

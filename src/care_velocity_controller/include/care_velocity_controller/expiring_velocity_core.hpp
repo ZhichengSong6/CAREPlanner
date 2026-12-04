@@ -44,6 +44,11 @@ class ExpiringVelocityCore {
     command_stamp=fault_stamp=stopped_stamp=0.; command_sequence=0;
     last_ingress_=0; rejected=rearm_successes=rearm_rejections=0;
   }
+  // Invoked only by the opt-in shared output latch. Invalidate every queued
+  // pre-stop lease; the ordinary update still performs the native brake ramp.
+  void externalStop(double now) {
+    latest_=Command();target_.fill(0.);floor_=std::max(floor_,now);fault(now);
+  }
   void update(double now, double period, const Command& incoming, bool rearm,
               const Joints& measured) {
     const bool bad_clock = !std::isfinite(now) || now < last_time_ ||

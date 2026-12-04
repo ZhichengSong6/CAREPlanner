@@ -965,11 +965,15 @@ class PerSensorVisibilityRuntime:
         }
 
     def _fov_objective(self, points_xyz, q, sensor_id):
+        from viscdf_only_search import enabled,learned_acceptance
+        if enabled():return learned_acceptance(self,points_xyz,q,sensor_id)['min_learned_value_rad']
         transform=fk_transform(self.sensor_chains[int(sensor_id)],q_row_to_map(DEFAULT_JOINT_NAMES,q))
         return min(float(sensor_margin(p,transform,self.cons_hfov,self.cons_vfov,self.cons_z_min,self.cons_z_max)[0]-self.cons_delta)
                    for p in np.asarray(points_xyz).reshape(-1,3))
 
     def _proposal_fov_objective(self, points_xyz, q, sensor_id, threshold):
+        from viscdf_only_search import enabled,learned_acceptance
+        if enabled():return learned_acceptance(self,points_xyz,q,sensor_id)['min_learned_value_rad']
         """Joint quality target: avoid improving conservative FOV at the
         expense of the nominal gate that will actually reject the proposal.
         No LOS/path acceptance is inferred from this optimization objective.
@@ -1001,6 +1005,11 @@ class PerSensorVisibilityRuntime:
         This return value has no acceptance field and cannot certify a proposal.
         Final candidates still pass the full _candidate_geometry below.
         """
+        from viscdf_only_search import enabled,learned_acceptance
+        if enabled():
+            result=learned_acceptance(self,points_xyz,q_row,sensor_id)
+            return dict(value_kind='learned_cspace_distance_rad',self_occlusion_tested=False,
+                per_point=[dict(nominal_margin=v,primitive_self_occluded=None) for v in result['predicted_values_rad']])
         points=np.asarray(points_xyz,dtype=np.float64).reshape(-1,3)
         q=np.asarray(q_row,dtype=np.float64).reshape(7)
         if not len(points) or not np.all(np.isfinite(points)) or not np.all(np.isfinite(q)):
@@ -1018,6 +1027,8 @@ class PerSensorVisibilityRuntime:
         self, points_xyz, q_row, sensor_id: int,
         minimum_conservative_g=None,
     ) -> Dict[str, object]:
+        from viscdf_only_search import enabled,learned_acceptance
+        if enabled():return learned_acceptance(self,points_xyz,q_row,sensor_id)
         points = np.asarray(points_xyz, dtype=np.float64).reshape(-1, 3)
         q = np.asarray(q_row, dtype=np.float64).reshape(7)
         if points.shape[0] < 1:
@@ -1148,6 +1159,8 @@ class PerSensorVisibilityRuntime:
         Sensor ranking is performed at branch_seed_row. Every branch solve starts
         independently from branch_seed_row; if omitted, q_zero is used.
         """
+        from viscdf_only_search import enabled,generate
+        if enabled():return generate(self,points_xyz,q_zero_row,branch_seed_row)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         tic = time.perf_counter()
