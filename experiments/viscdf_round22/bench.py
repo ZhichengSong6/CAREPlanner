@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Round22 calibration instrumentation, derived from the retained physical bench.
-# Needed to measure actual F0 tracking/stopping, never imported into task stacks.
-# Changes pin F0 source/tracker/controller, output directory and private prefix.
+# Pins F0 tracker/limiter sources and an explicitly selected expiring actuator.
+# Live inventory later showed XG/F0 uses the stock ROS velocity controller.
+# These trials alone therefore do NOT qualify actual F0 tracking/stopping.
+# B3/live_binding_audit.json records that failed requirement. No task imports.
 """Collect physical start/stop trials on a private, empty Gazebo, or score their measured streams."""
 
 import argparse

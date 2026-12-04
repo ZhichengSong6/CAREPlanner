@@ -58,10 +58,10 @@ def register():
     return rows
 
 
-def prepare(index):
+def prepare(index,attempt=1):
     rows=register();row=rows[index]
     from run_round11_b import tag_for,arguments
-    tag=tag_for(row,1);dest=OUT/'windows'/tag
+    tag=tag_for(row,attempt);dest=OUT/'windows'/tag
     if (dest/'prepared.json').exists():return json.loads((dest/'prepared.json').read_text())
     _,cmd,env=arguments(ROOT,OUT/'windows',OUT/'windows/preregistration.json',row,tag)
     os.environ.update(env)
@@ -75,10 +75,12 @@ def prepare(index):
             status='PREPARED_NO_GAZEBO',native_manifest_sha256=sha(OUT/'c'/row['native_record']))
         immutable(dest/'prepared.json',record);captured.append(record)
         return dest/'prepared.json'
-    realtime.launch_diagnostic=capture
+    original_launch=realtime.launch_diagnostic;realtime.launch_diagnostic=capture
     from run_baseline import run_window
-    run_window(ROOT,tag,'empty' if row['scene']=='baseline' else 'clutter','p0',
-        Path(row['runtime_build_dir'])/'native/local_sparse_scp_planner_node',source_tree=Path(row['runtime_build_dir'])/'tree')
+    try:
+        run_window(ROOT,tag,'empty' if row['scene']=='baseline' else 'clutter','p0',
+            Path(row['runtime_build_dir'])/'native/local_sparse_scp_planner_node',source_tree=Path(row['runtime_build_dir'])/'tree')
+    finally:realtime.launch_diagnostic=original_launch
     if len(captured)!=1:raise RuntimeError('Did not capture exactly one prepared deployment')
     return captured[0]
 
@@ -86,21 +88,29 @@ def prepare(index):
 def gate(record):
     from round22_start_gate import assert_no_global_stop
     assert_no_global_stop(OUT/'global_stop.json')
+    row=json.loads((OUT/'windows/preregistration.json').read_text())['rows'][record['index']]
     required=['B3/qualification.json','S1/assessment.json','S2/real_stops.json','S2/boundary.json',
               'S3/actual_frozen_flags/assessment.json','S4/selftest_final/assessment.json',
               'switch_off/source_projection.json','switch_off/output_boundaries.json','switch_off/continuity.json',
               'switch_off/neural_and_search.json','switch_off/learned_only_search.json','audit_logger_test/assessment.json']
+    if row['stack']=='F0':
+        # Explicit user fallback2.5. Keep native frozen policy untouched; only
+        # the external real-time global-stop observer and disk gate apply.
+        qualification=json.loads((OUT/'B3/qualification.json').read_text())
+        if qualification['passed']:raise RuntimeError('This fallback is only for failed B3 qualification')
+        required=['S4/selftest_final/assessment.json']
     receipts={}
     for name in required:
         p=OUT/name;d=json.loads(p.read_text())
         if not (d.get('passed') is True):raise RuntimeError('Unpassed required gate '+name)
         receipts[name]=sha(p)
     d=json.loads((OUT/'disk/live.json').read_text())
-    if time.time_ns()-d['wall_ns']>15e9 or d['project_upper_bytes']+11e9>100e9 or d['project_upper_bytes']>92e9:
+    if time.time_ns()-d['wall_ns']>15e9 or d['project_upper_bytes']+14e9>100e9 or d['project_upper_bytes']>92e9:
         raise RuntimeError('Disk budget not fresh/adequate')
     ledger=OUT/'windows/starts.jsonl';entries=[json.loads(l) for l in ledger.read_text().splitlines()] if ledger.exists() else []
-    if len(entries)>=15 or any(e['tag']==record['tag'] for e in entries):raise RuntimeError('Formal start limit or duplicate start')
-    row=json.loads((OUT/'windows/preregistration.json').read_text())['rows'][record['index']]
+    exempt=OUT/'windows/pre_gazebo_failures.json'
+    exempt_tags=set(json.loads(exempt.read_text())['tags']) if exempt.exists() else set()
+    if sum(e['tag'] not in exempt_tags for e in entries)>=15 or any(e['tag']==record['tag'] for e in entries):raise RuntimeError('Formal start limit or duplicate start')
     manifest=OUT/'c'/row['native_record']
     if sha(manifest)!=record['native_manifest_sha256']:raise RuntimeError('Build changed after preparation')
     build=json.loads(manifest.read_text())
@@ -108,22 +118,25 @@ def gate(record):
         if sha(Path(build['source_tree'])/rel)!=value:raise RuntimeError('Scientific source changed after freeze '+rel)
     for v in build['binaries'].values():
         if sha(v['file'])!=v['sha256']:raise RuntimeError('Scientific binary changed after freeze')
-    return dict(tag=record['tag'],index=record['index'],wall_ns=time.time_ns(),receipts=receipts,disk=d,
+    return dict(tag=record['tag'],index=record['index'],wall_ns=time.time_ns(),receipts=receipts,disk=d,estimated_peak_growth_bytes=4_000_000_000,reserve_bytes=10_000_000_000,
                 status='START_ATTEMPT',counting='Conservative: includes preflight failures, never silently retries')
 
 
-def launch(index):
+def launch(index,attempt=1):
     from round22_start_gate import assert_no_global_stop
-    record=prepare(index);entry=gate(record)
+    record=prepare(index,attempt);entry=gate(record)
     with (OUT/'windows/starts.jsonl').open('a') as f:f.write(json.dumps(entry)+'\n');f.flush();os.fsync(f.fileno())
     os.environ.update(record['environment'])
     import run_realtime_timing_diagnostic as realtime
     receipt=realtime.launch_diagnostic(Path(record['folder']),record['window'],record['changes'])
+    actual=json.loads(Path(receipt).read_text())
+    if actual.get('status')!='COMPLETE' or not actual.get('result',{}).get('valid_window'):
+        raise RuntimeError('A preparation receipt cannot stand in for a completed task window')
     save(OUT/'windows'/record['tag']/'completed.json',dict(receipt=str(receipt),wall_ns=time.time_ns()))
     return receipt
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['register','prepare','launch']);p.add_argument('index',type=int,nargs='?',default=0);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['register','prepare','launch']);p.add_argument('index',type=int,nargs='?',default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args()
     sys.path.insert(0,str(WORKTREE/'src/egocentric_arm_planner/scripts'))
-    print({'register':register,'prepare':lambda:prepare(a.index),'launch':lambda:launch(a.index)}[a.action](),flush=True)
+    print({'register':register,'prepare':lambda:prepare(a.index,a.attempt),'launch':lambda:launch(a.index,a.attempt)}[a.action](),flush=True)

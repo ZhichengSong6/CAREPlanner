@@ -26,6 +26,7 @@ _subs=[]
 _token=0
 _stop_start=None
 _stationary=None
+_native_negative_ns=None
 
 
 def digest(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -47,6 +48,32 @@ def tracker(m):
     global _token
     match=re.search(r'\bexecution_stamp_ns=(\d+)',m.data)
     if match:_token=int(match.group(1))
+    if os.environ.get('CARE_ROUND22_STACK')=='F0' and _native_negative_ns is not None:
+        fields=dict(x.split('=',1) for x in m.data.split() if '=' in x)
+        stamp=int(fields.get('sample_ros_ns','0'))
+        if stamp>=_native_negative_ns and fields.get('execution_state')=='EXECUTING' and fields.get('source')=='active_trajectory':
+            latch=SharedStopLatch(force=True)
+            with latch.guard() as gate:gate.record(2,1,stamp)
+            latch.close()
+            with (folder()/'f0_after_negative.jsonl').open('a') as f:
+                f.write(json.dumps(dict(native_emitter_sample_ns=stamp,negative_receipt_sim_ns=_native_negative_ns,summary=m.data))+'\n')
+def native_prediction(m):
+    global _native_negative_ns
+    if os.environ.get('CARE_ROUND22_STACK')!='F0':return
+    fields=dict(x.split('=',1) for x in m.data.split() if '=' in x)
+    # Only an execution prediction, never an uncommitted proposal, has stop authority.
+    if fields.get('trajectory_source')!='predicted' or fields.get('has_violation')!='1':return
+    try:negative=float(fields['primitive_signed_distance_m'])<.005
+    except (KeyError,ValueError):return
+    if not negative:return
+    now=rospy.Time.now().to_nsec()
+    if _native_negative_ns is None:_native_negative_ns=now
+    latch=SharedStopLatch(force=True)
+    with latch.guard() as gate:gate.trip_if_below(-1.,.005,now,0)
+    latch.close()
+    with (folder()/'f0_native_negative.jsonl').open('a') as f:
+        f.write(json.dumps(dict(receipt_sim_ns=now,wall_ns=time.time_ns(),summary=m.data,
+            timing_scope='Native message has no decision-emission timestamp; receiver time is retained explicitly.'))+'\n')
 def cleanup():
     if _monitor is not None and _monitor.poll() is None:
         _monitor.terminate()
@@ -60,15 +87,19 @@ def attest():
     nodes={'/local_sparse_scp_planner_node':'local_sparse_scp_planner_node',
            '/trajectory_vbc_selector_node':'trajectory_vbc_selector_temporal_cluster_node',
            '/execution_vbc_audit/trajectory_vbc_selector_node':'trajectory_vbc_selector_temporal_cluster_node',
-           '/confidence_map_node':'confidence_map_node','/gazebo':'libcare_velocity_controller.so'}
+           '/confidence_map_node':'confidence_map_node','/gazebo':'libcare_velocity_controller.so',
+           '/trajectory_execution_manager_node':'trajectory_execution_manager_node'}
     expected={Path(k).name:v['sha256'] for k,v in manifest['binaries'].items()}
+    if os.environ['CARE_ROUND22_STACK']=='F0':
+        nodes['/gazebo']='libvelocity_controllers.so'
+        expected['libvelocity_controllers.so']='2ea5870637e13d4ae7f17bfea992be95f9f91e577f45ea08b33c0e2c4e7fe7c6'
     for name,binary in nodes.items():
         answer=master.lookupNode('/round22_attestation',name)
         if answer[0]!=1:raise RuntimeError('Required live node absent '+name)
         pid=ServerProxy(answer[2]).getPid('/round22_attestation')[2]
         if name=='/gazebo':
             paths={line.split()[-1] for line in Path('/proc/'+str(pid)+'/maps').read_text().splitlines()
-                   if line.split() and line.split()[-1].endswith('/libcare_velocity_controller.so')}
+                   if line.split() and line.split()[-1].endswith('/'+binary)}
             if len(paths)!=1:raise RuntimeError('Controller library attribution ambiguous')
             path=Path(paths.pop())
         else:path=Path('/proc/'+str(pid)+'/exe').resolve()
@@ -106,7 +137,8 @@ def prearm():
     _subs=[rospy.Subscriber('/care_arm/joint_states',JointState,state,queue_size=1),
         rospy.Subscriber('/care_planner/diagnostics/tracking_evidence',PointCloud2,grid,queue_size=1),
         rospy.Subscriber('/care_planner/execution/b3_monitor_summary',String,summary,queue_size=100),
-        rospy.Subscriber('/care_planner/execution/tracker_summary',String,tracker,queue_size=10)]
+        rospy.Subscriber('/care_planner/execution/tracker_summary',String,tracker,queue_size=100),
+        rospy.Subscriber('/care_planner/execution_vbc/summary',String,native_prediction,queue_size=100)]
     deadline=time.monotonic()+40
     while _state is None or _grid is None:
         if time.monotonic()>deadline:raise RuntimeError('Native bootstrap state/grid unavailable')

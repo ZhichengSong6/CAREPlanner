@@ -1,4 +1,9 @@
-"""Read-only I1/material features from actual F0 ODE and control streams."""
+"""Read-only I1/material features; actuator identity qualification is separate.
+
+F0_context below identifies the geometry/source checkout only. The actual
+round22 expiring actuator differs from the stock XG/F0 controller; see the
+binding audit, which blocks B3 qualification without fresh actual-F0 evidence.
+"""
 import argparse
 import json
 from pathlib import Path

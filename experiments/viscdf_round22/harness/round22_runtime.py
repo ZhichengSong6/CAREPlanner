@@ -45,7 +45,7 @@ def install(root,runtime,row,controls):
     dest=runtime/'outputs'/('round22_'+row['scene']+'.world');dest.parent.mkdir(exist_ok=True);after.write(dest)
     world.remove(plugin)
     if ET.tostring(after.getroot())!=ET.tostring(before.getroot()):raise RuntimeError('Readonly world observer changed physical SDF')
-    scenes['configurations'][row['scene']]['world']=str(dest);save(scenesfile,scenes)
+    scenes['configurations'][row['scene']].update(world=str(dest),world_sha256=sha(dest));save(scenesfile,scenes)
     save(folder/'world_observer.json',dict(source_world=str(source),source_world_sha256=sha(source),instrumented_world=str(dest),
         instrumented_world_sha256=sha(dest),physical_world_unchanged=True,robot_and_camera_source_unchanged=True,
         observer_sha256=sha(ROOT/'.runtime_tmp/viscdf_round22/libround22_physics.so')))
@@ -54,6 +54,14 @@ def install(root,runtime,row,controls):
 
 def install_goal_observer(runtime,row):
     from round11_runtime import put
+    # S3 needs the actuator-facing implementation that actually owns the
+    # shared output mutex. F0 uses the byte-frozen ROS stock controller.
+    # Selecting a library in the manifest alone never selects its ROS plugin.
+    entry=Path('scripts/run_phase_c4_4_verified_regime_smoke.sh')
+    shell=(runtime/entry).read_text();anchor='ACTUATOR_COMMAND_WATCHDOG="${ACTUATOR_COMMAND_WATCHDOG:-false}"\n'
+    if shell.count(anchor)!=1:raise RuntimeError('Unrecognized actuator selection point')
+    shell=shell.replace(anchor,anchor+'if [[ "${CARE_STOP_OUTPUT_LATCH:-false}" == "true" ]]; then ACTUATOR_COMMAND_WATCHDOG=true; fi\n')
+    put(runtime,entry,shell.encode(),0o755)
     rel=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/rel).read_text();anchor='    args = ap.parse_args()\n'
     if body.count(anchor)!=1:raise RuntimeError('Unrecognized frozen goal watcher arguments')
     body=body.replace(anchor,anchor+'    args.timeout_s = float(os.environ["CARE_WINDOW_TARGET_SIM_S"])\n')
@@ -70,4 +78,4 @@ def install_goal_observer(runtime,row):
                         ('shared_stop_latch.py',WORKTREE/'src/egocentric_arm_planner/scripts/shared_stop_latch.py'),
                         ('round22_start_gate.py',WORKTREE/'src/egocentric_arm_planner/scripts/round22_start_gate.py')]:
         put(runtime,Path('scripts')/name,source.read_bytes(),0o644)
-    return [rel,Path('scripts/round22_prearm.py'),Path('scripts/shared_stop_latch.py'),Path('scripts/round22_start_gate.py')]
+    return [entry,rel,Path('scripts/round22_prearm.py'),Path('scripts/shared_stop_latch.py'),Path('scripts/round22_start_gate.py')]

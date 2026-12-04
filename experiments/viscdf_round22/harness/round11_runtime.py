@@ -209,7 +209,13 @@ def install_registration(workspace, folder, window, row):
         study = (
             workspace / "outputs/r1_full48_repaired_20261110/baseline/fixed/scenes.json"
         )
+        if row.get('round')==22 and not study.exists() and not Path(str(study)+'.gz').exists():
+            study=workspace/'outputs/r1_full48_preparation_20261109/baseline/fixed/scenes.json'
         original = json_file(study)[0]["configurations"][row["scene"]]
+        if row.get('round')==22:
+            expected={'detour_box':'5f1ee4dd3ffd52ce46699eadd42b1100ff228df88c07d90cd0d6b9849d1421fa',
+                      'nonblocking_box':'c422d45bd725c82592bfdc26e6363abb961c5db32fb2b4f4050f5abebaf7c60c'}
+            if original['world_sha256']!=expected[row['scene']]:raise RuntimeError('Historical development scene changed')
         scenes["configurations"][row["scene"]] = historical_box_scene(original)
         save(configurations, scenes)
     setup = folder / "baseline/run_full48.py"
