@@ -64,6 +64,9 @@ def install_goal_observer(runtime,row):
     anchor='    while not rospy.is_shutdown():\n'
     if body.count(anchor)!=1:raise RuntimeError('Unknown goal loop')
     body=body.replace(anchor,anchor+'        if round22_prearm.poll_stop():\n            scene_guard_abort=dict(reason="round23_global_stop")\n            break\n')
+    anchor='                    arm_pub.publish(args.arm_token)'
+    if body.count(anchor)!=1:raise RuntimeError('Unknown final task-arm publication')
+    body=body.replace(anchor,'                    round22_prearm.assert_can_arm()\n'+anchor)
     put(runtime,path,body.encode(),0o755)
     # Imported from the pinned round23 harness through PYTHONPATH, not copied
     # over frozen safety timer modules.

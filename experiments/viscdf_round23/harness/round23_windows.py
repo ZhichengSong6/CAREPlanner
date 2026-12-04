@@ -95,7 +95,10 @@ def gate(record):
     ledger=OUT/'windows/starts.jsonl';entries=[json.loads(l) for l in ledger.read_text().splitlines()] if ledger.exists() else []
     if len(entries)>=20 or any(r['tag']==record['tag'] for r in entries):raise RuntimeError('Formal start cap/duplicate')
     row=json.loads((OUT/'windows/preregistration.json').read_text())['rows'][record['index']]
-    result=check('F+' if row['stack']=='Fplus' else row['stack'],first=not entries)
+    # Every attempt before the first actually armed task must satisfy70GB,
+    # including a retry after a preflight failure.
+    armed=any((OUT/'windows'/r['tag']/'prearm_complete.json').exists() for r in entries)
+    result=check('F+' if row['stack']=='Fplus' else row['stack'],first=not armed)
     if not result['allowed']:raise RuntimeError('Start gate rejected '+str(result['reasons']))
     if record['index']>=2 and row['report_group']=='HO-F0L':
         for n in (0,1):
@@ -121,7 +124,17 @@ def launch(index,attempt=1):
         if index==0 and not (OUT/'windows/first_task_disk.json').exists():save(OUT/'windows/first_task_disk.json',entry['disk'])
         os.environ.update(record['environment'])
         import run_realtime_timing_diagnostic as realtime
-        receipt=realtime.launch_diagnostic(Path(record['folder']),record['window'],record['changes'])
+        # The retained launcher has its own unrelated module named common.
+        # Keep its import namespace explicit instead of binding our protocol
+        # module through Python's process-wide module cache.
+        old_common=sys.modules.get('common')
+        legacy_spec=importlib.util.spec_from_file_location('common',BASE/'common.py')
+        legacy_common=importlib.util.module_from_spec(legacy_spec);sys.modules['common']=legacy_common
+        legacy_spec.loader.exec_module(legacy_common)
+        try:receipt=realtime.launch_diagnostic(Path(record['folder']),record['window'],record['changes'])
+        finally:
+            if old_common is None:sys.modules.pop('common',None)
+            else:sys.modules['common']=old_common
         actual=json.loads(Path(receipt).read_text())
         save(OUT/'windows'/record['tag']/'launch_return.json',dict(receipt=str(receipt),wall_ns=time.time_ns(),status=actual.get('status')))
         return receipt

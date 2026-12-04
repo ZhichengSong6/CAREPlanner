@@ -20,6 +20,7 @@ COMMAND=np.dtype([('seq','<u8'),('begin','<u8'),('end','<u8'),('sim','<u8'),('st
 def run():
     folder=Path(os.environ['CARE_ROUND23_WINDOW_DIR']);marker=Path(os.environ['CARE_GLOBAL_STOP_FILE'])
     arm=json.loads((folder/'monitor_arm.json').read_text())['ros_ns'];grids=[];mutex=threading.Lock()
+    diagnostic=folder/'diagnostic_abort.json'
     rospy.init_node('round23_external_supervisor',disable_signals=True)
     hold=rospy.Publisher('/care_planner/execution_gcdf/hard_hold',Bool,queue_size=1,latch=True)
     ready=rospy.Publisher('/care_planner/execution/round23_supervisor',String,queue_size=10,latch=True)
@@ -37,26 +38,32 @@ def run():
     a=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS');b=np.ctypeslib.ndpointer(np.uint8,flags='C_CONTIGUOUS');i=np.ctypeslib.ndpointer(np.int32,flags='C_CONTIGUOUS')
     lib.wg_init.argtypes=[ct.c_char_p];lib.wg_batch.argtypes=[a,ct.c_int,b,i,ct.c_int,a,i,i]
     if lib.wg_init(os.environ['CARE_GEOMETRY_URDF'].encode()):raise RuntimeError(lib.wg_error().decode())
-    offset=0;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
+    offset=0;physical_enrolled=False;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
     last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[]
     def stop(reason,event,**extra):
         now=rospy.Time.now().to_nsec()
         row=dict(reason=reason,event_sim_ns=int(event),detected_sim_ns=now,latency_sim_s=(now-int(event))*1e-9,**extra)
+        destination=diagnostic if extra.get('diagnostic_abort',False) else marker
         try:
-            with marker.open('x') as f:json.dump(row,f);f.flush();os.fsync(f.fileno())
+            with destination.open('x') as f:json.dump(row,f);f.flush();os.fsync(f.fileno())
         except FileExistsError:pass
         hold.publish(Bool(data=True))
     while not rospy.is_shutdown():
         now=rospy.Time.now().to_nsec()
-        if marker.exists():hold.publish(Bool(data=True));time.sleep(.005);continue
+        if marker.exists() or diagnostic.exists():hold.publish(Bool(data=True));time.sleep(.005);continue
         with mutex:maps=list(grids)
         if not maps:
-            if time.monotonic()-started>10:stop('external_map_missing',now)
+            if time.monotonic()-started>10:stop('external_map_missing',now,diagnostic_abort=True)
             time.sleep(.005);continue
-        if not is_ready:
-            ready.publish(String(data='ready=1 mask=22 external=1 braking_model=none'))
-            is_ready=True
         path=folder/'physics.bin'
+        if not physical_enrolled:
+            n=path.stat().st_size//WIRE.itemsize
+            if n:
+                history=np.memmap(path,dtype=WIRE,mode='r',shape=(n,))
+                # All earlier frames belong to locked, unarmed startup. Skip
+                # them before geometry work, while retaining their raw bytes.
+                offset=int(np.searchsorted(history['ns'],arm,'left'))*WIRE.itemsize
+                del history;physical_enrolled=True
         with path.open('rb') as f:
             f.seek(offset);raw=f.read(WIRE.itemsize*512)
         complete=len(raw)//WIRE.itemsize;phy=np.frombuffer(raw[:complete*WIRE.itemsize],WIRE)
@@ -69,7 +76,7 @@ def run():
             q=np.ascontiguousarray(active['states'].reshape(-1,14)[:,:7]);eligible=sample_ns>=arm
             sample_ns=sample_ns[eligible];q=np.ascontiguousarray(q[eligible])
             stamps=np.array([m[0] for m in maps]);which=np.searchsorted(stamps,sample_ns,'right')-1
-            if np.any(which<0):stop('measured_map_missing_before_physics',int(sample_ns[np.flatnonzero(which<0)[0]]))
+            if np.any(which<0):stop('measured_map_missing_before_physics',int(sample_ns[np.flatnonzero(which<0)[0]]),diagnostic_abort=True)
             else:
                 for index in np.unique(which):
                     chosen=which==index;part_q=np.ascontiguousarray(q[chosen]);part_ns=sample_ns[chosen];n=len(part_q)
@@ -84,7 +91,8 @@ def run():
             start=command_offsets.get(str(file),0)
             with file.open('rb') as f:f.seek(start);data=f.read()
             n=len(data)//COMMAND.itemsize;command_offsets[str(file)]=start+n*COMMAND.itemsize
-            commands.extend(np.frombuffer(data[:n*COMMAND.itemsize],COMMAND).copy())
+            received=np.frombuffer(data[:n*COMMAND.itemsize],COMMAND)
+            commands.extend(received[received['sim']>=arm].copy())
         emissions+=len(commands);recent_commands.extend(commands)
         cutoff=time.monotonic_ns()-2_000_000_000
         recent_commands=[r for r in recent_commands if r['end']>=cutoff]
@@ -100,10 +108,17 @@ def run():
                     # Abort conservatively, without claiming a demonstrated
                     # nominal violation if the input could be a brake ramp.
                     stop('forwarded_source_unresolved_after_negative',negative['sim'],stage=int(row['stage']),diagnostic_abort=True)
-        if now-checked>200_000_000 and now-arm>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True)
+        # Readiness means caught up with BOTH streams and successful geometry,
+        # never merely "a first map arrived". The parent has no task authority
+        # until this condition is published.
+        if not is_ready and count and 0<=now-checked<=80_000_000 and not marker.exists() and not diagnostic.exists():
+            ready.publish(String(data='ready=1 mask=22 external=1 braking_model=none'))
+            is_ready=True
+        if is_ready and now-checked>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True)
+        elif not is_ready and time.monotonic()-started>15:stop('external_startup_catchup_timeout',checked,diagnostic_abort=True)
         if time.monotonic()-last_report>.05:
             report=dict(checked_physics_ns=checked,simulation_ns=now,backlog_sim_s=(now-checked)*1e-9,
-                checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22)
+                ready=is_ready,checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22)
             p=folder/'supervisor_live.json';t=p.with_suffix('.tmp');t.write_text(json.dumps(report));os.replace(t,p)
             with (folder/'supervisor_heartbeat.jsonl').open('a') as f:f.write(json.dumps(report)+'\n')
             last_report=time.monotonic()

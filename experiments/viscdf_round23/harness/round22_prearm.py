@@ -33,6 +33,16 @@ def cleanup():
         try:_monitor.wait(timeout=4)
         except subprocess.TimeoutExpired:_monitor.kill();_monitor.wait()
 
+def assert_can_arm():
+    if (OUT/'online_stop.json').exists() or (folder()/'diagnostic_abort.json').exists():
+        raise RuntimeError('Stop/diagnostic abort retained before actual task arm')
+    if not _ready or _monitor is None or _monitor.poll() is not None:
+        raise RuntimeError('External supervisor not ready/alive at task arm')
+    live=json.loads((folder()/'supervisor_live.json').read_text())
+    age=rospy.Time.now().to_nsec()-live['checked_physics_ns']
+    if not live.get('ready') or not 0<=age<=200_000_000:
+        raise RuntimeError('External physics evidence not current at task arm')
+
 def attest():
     subprocess.run(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/controller_binding.py'),
         '--live-output',str(folder()/'controller_fingerprint.json')],check=True,timeout=65)
@@ -64,8 +74,16 @@ def attest():
 def prearm():
     global _monitor,_hold,_stop,_subs
     if (OUT/'online_stop.json').exists():raise RuntimeError('Round23 global stop retained')
-    d=json.loads((OUT/'disk/live.json').read_text());age=time.time_ns()-d['wall_ns']
-    if not 0<=age<=4e9 or d['pause_starts'] or d['project_upper_bytes']+11.3e9>100e9:raise RuntimeError('Disk monitoring/start gate')
+    deadline=time.monotonic()+180;disk_wait_began=None
+    while True:
+        d=json.loads((OUT/'disk/live.json').read_text());age=time.time_ns()-d['wall_ns']
+        healthy=0<=age<=4e9 and not d['pause_starts']
+        budget=d['project_upper_bytes'] is not None and d['project_upper_bytes']+11.3e9<=100e9 and d['project_upper_bytes']<=92e9
+        if healthy and budget:break
+        if disk_wait_began is None:disk_wait_began=time.time_ns()
+        if time.monotonic()>deadline:raise RuntimeError('Disk monitoring/start gate did not recover before deadline')
+        time.sleep(.05)
+    save(folder()/'prearm_disk.json',dict(disk=d,wait_began_wall_ns=disk_wait_began,qualified_wall_ns=time.time_ns()))
     _hold=rospy.Publisher('/care_planner/execution_gcdf/hard_hold',Bool,queue_size=1,latch=True)
     _stop=rospy.Publisher('/care_planner/execution/vbc_stop_request',String,queue_size=10)
     _subs=[rospy.Subscriber('/care_arm/joint_states',JointState,state,queue_size=1),
@@ -92,9 +110,9 @@ def prearm():
     atexit.register(cleanup);rospy.on_shutdown(cleanup)
     deadline=time.monotonic()+20
     while not _ready:
-        if _monitor.poll() is not None or time.monotonic()>deadline:raise RuntimeError('External safety supervisor not ready')
+        if _monitor.poll() is not None or time.monotonic()>deadline or (folder()/'diagnostic_abort.json').exists():raise RuntimeError('External safety supervisor not ready')
         time.sleep(.005)
-    if (OUT/'online_stop.json').exists():raise RuntimeError('Global stop set before task arm')
+    assert_can_arm()
     save(folder()/'prearm_complete.json',dict(ros_ns=rospy.Time.now().to_nsec(),wall_ns=time.time_ns(),monitor_pid=_monitor.pid))
 
 def poll_stop():
@@ -105,7 +123,7 @@ def poll_stop():
         try:
             with marker.open('x') as f:json.dump(dict(reason='external_supervisor_exited',wall_ns=time.time_ns(),diagnostic_abort=True),f)
         except FileExistsError:pass
-    if not marker.exists():return False
+    if not marker.exists() and not (folder()/'diagnostic_abort.json').exists():return False
     now=rospy.Time.now().to_sec()
     if _stop_start is None:
         _stop_start=now

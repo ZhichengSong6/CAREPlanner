@@ -42,9 +42,16 @@ def run():
             sub=rospy.Subscriber('/care_planner/execution/round23_supervisor',String,lambda m:ready.__setitem__(0,'ready=1' in m.data))
             initial=np.load(OLD/'windows/c632f0002e1retry2/initial_native_state.npy')
             rows=[];wire=struct.Struct('<q28dI');command=struct.Struct('<8Q7d')
-            for number,kind in enumerate(('normal','contact','distance','continuation')):
-                case=folder/kind;case.mkdir();(case/'command_audit').mkdir();arm=(number+1)*1_000_000_000
+            for number,kind in enumerate(('normal','contact','distance','continuation','startup_backlog','diagnostic_stale')):
+                case=folder/kind;case.mkdir();(case/'command_audit').mkdir();arm=(number+1)*10_000_000_000
                 save(case/'monitor_arm.json',dict(ros_ns=arm));physics=(case/'physics.bin').open('wb',buffering=0)
+                if kind=='startup_backlog':
+                    # A long unarmed history must be retained but must not
+                    # delay readiness behind thousands of irrelevant poses.
+                    for stamp in range(arm-5_000_000_000,arm,1_000_000):physics.write(wire.pack(stamp,*([0.]*28),0))
+                    with (case/'command_audit/commands_history.bin').open('xb') as f:
+                        for k in range(10000):
+                            mono=time.monotonic_ns();f.write(command.pack(k+1,mono,mono+1,arm-1_000_000,7,8,0,999,*([0.]*7)))
                 def publish(ns,state=initial,contact=0):
                     m=PointCloud2();m.header.stamp=rospy.Time.from_sec(ns*1e-9);m.height=38;m.width=38
                     m.fields=[PointField(name='state',offset=0,datatype=PointField.UINT8,count=23)];m.point_step=23;m.row_step=874;m.data=state.astype(np.uint8).tobytes()
@@ -56,7 +63,7 @@ def run():
                     CARE_GEOMETRY_URDF=str(WORKTREE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'))
                 logfile=(case/'monitor.log').open('wb');child=subprocess.Popen(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/window_supervisor.py')],env=child_env,stdout=logfile,stderr=logfile,start_new_session=True);children.append(child)
                 deadline=time.monotonic()+15
-                while not (case/'supervisor_live.json').exists():
+                while not (case/'supervisor_live.json').exists() or not json.loads((case/'supervisor_live.json').read_text()).get('ready'):
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Observer fixture not ready '+kind)
                     time.sleep(.01)
                 for step in range(1,51):publish(arm+step*1_000_000);time.sleep(.002)
@@ -71,15 +78,21 @@ def run():
                         f.write(command.pack(1,now,now+10,event,9,4,1,999,*([0.]*7)))
                         f.write(command.pack(2,now+1000,now+2000,event,2,1,1,999,*([.1]*7)))
                     publish(event)
+                elif kind=='diagnostic_stale':
+                    # No new physics; an observer-health failure goes to a
+                    # per-window diagnostic file, never a hard-safety marker.
+                    clock.publish(Clock(clock=rospy.Time.from_sec((event+250_000_000)*1e-9)))
                 else:
                     for step in range(51,101):publish(arm+step*1_000_000);time.sleep(.002)
                 deadline=time.monotonic()+3
-                if kind!='normal':
-                    while not (case/'stop.json').exists():
+                if kind not in ('normal','startup_backlog'):
+                    stopfile=case/('diagnostic_abort.json' if kind=='diagnostic_stale' else 'stop.json')
+                    while not stopfile.exists():
                         if time.monotonic()>deadline:raise RuntimeError('Missed injected '+kind)
                         time.sleep(.005)
-                    result=json.loads((case/'stop.json').read_text());expected={'contact':'contact','distance':'d_min_below_h','continuation':'original_output_after_predicted_h'}[kind]
-                    if result['reason']!=expected or result['latency_sim_s']>.2:raise RuntimeError('Wrong/late detection '+str(result))
+                    result=json.loads(stopfile.read_text());expected={'contact':'contact','distance':'d_min_below_h','continuation':'original_output_after_predicted_h','diagnostic_stale':'external_physics_backlog_over200ms'}[kind]
+                    if result['reason']!=expected or (kind!='diagnostic_stale' and result['latency_sim_s']>.2):raise RuntimeError('Wrong/late detection '+str(result))
+                    if kind=='diagnostic_stale' and (case/'stop.json').exists():raise RuntimeError('Diagnostic failure polluted hard stop channel')
                 else:
                     time.sleep(.05)
                     if (case/'stop.json').exists():raise RuntimeError('False stop in normal fixture '+(case/'stop.json').read_text())
