@@ -17,16 +17,19 @@ class MonitorForecast(Forecast):
         return result
 
 def main(tags,retention_replay=False):
+    final_reader=os.environ.get('CARE_CF_FINAL_M_READER')=='true'
     spec=importlib.util.spec_from_file_location('_tb2_causal_reader',WORKTREE/'experiments/viscdf_round23/cf_tb1.py')
     reader=importlib.util.module_from_spec(spec)
-    if retention_replay:
+    if retention_replay or final_reader:
         source=(WORKTREE/'experiments/viscdf_round23/cf_tb1.py').read_text()
-        source=source.replace("inputfile=destination/'bag_inputs.npz'", "inputfile=RETENTION_INPUTS/tag/'decoded_cf_inputs.npz'")
+        if retention_replay:source=source.replace("inputfile=destination/'bag_inputs.npz'", "inputfile=RETENTION_INPUTS/tag/'decoded_cf_inputs.npz'")
         source=source.replace('worst=worst,input_alternatives=', "worst=worst,monitor_worst=min(values,key=lambda row:row['tube_lower_m']),input_alternatives=")
         reader.RETENTION_INPUTS=OUT/'retention_staging'
         exec(compile(source,str(spec.origin),'exec'),reader.__dict__)
     else:spec.loader.exec_module(reader)
-    final_reader=os.environ.get('CARE_CF_FINAL_M_READER')=='true'
+    if final_reader:
+        from cf_history import install
+        install(reader)
     output_root=OUT/(('CF_M_final_retention_replay' if retention_replay else 'CF_M_final') if final_reader else ('CF_M_retention_replay' if retention_replay else 'CF_M'))
     oldsave=reader.save
     def only_new(path,value):
@@ -39,7 +42,7 @@ def main(tags,retention_replay=False):
         dest=output_root/tag/'result.json'
         if dest.exists():
             cached=json.loads(dest.read_text())
-            if cached['parameter_sha256']==model.parameter_sha256 and cached['all_requested_samples_evaluated'] and (not final_reader or cached.get('native_binary_sha256')==model.binary_sha256):
+            if cached['parameter_sha256']==model.parameter_sha256 and cached['all_requested_samples_evaluated'] and (not final_reader or(cached.get('native_binary_sha256')==model.binary_sha256 and cached.get('full_causal_pending21_history')is True)):
                 print('TB2-M CF retained',tag,flush=True);continue
         result=reader.evaluate(tag,model,delta)
         result['model']='TB2-M';result['qualified']=False
@@ -47,6 +50,7 @@ def main(tags,retention_replay=False):
         result['TB1_qualified']=False
         result['native_binary_sha256']=model.binary_sha256
         result['final_M_reader']=final_reader
+        result['full_causal_pending21_history']=final_reader
         only_new(R23/'CF'/tag/'result.json',result)
     save(output_root/'index.json',dict(tags=tags,parameter_sha256=model.parameter_sha256,qualified=False,
         lookahead='Conditional on the inline per-producer-cycle guard policy; policy still must pass real-chain benches. The numerical21ms forecast itself is unchanged.',

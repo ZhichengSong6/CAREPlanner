@@ -44,7 +44,7 @@ def run(limit,hot=False,production_smoothing=False):
     import command_audit,tb2_epoch
     final=OUT/'P3/final_build.json';fingerprint=sha(final);rows=[]
     fixtures=json.loads((OUT/'TB2/V3/design.json').read_text())['rows']
-    fixtures=[r for r in fixtures if .01<=max(abs(v)for k in r['knots']for v in k['v'])<=.25]
+    fixtures=[r for r in fixtures if .01<=max(abs(v)for k in r['knots']for v in k['v'])<=.25 and json.loads((OUT/'TB2/V3/features'/('%04d.json'%r['index'])).read_text())['speed_mps']>=.02]
     if not fixtures:raise RuntimeError('No qualified low-speed nonzero physical fixtures')
     folder=OUT/'P3/S3';folder.mkdir(exist_ok=True)
     prior=list(folder.glob('trials/*.json'))
@@ -76,15 +76,10 @@ def run(limit,hot=False,production_smoothing=False):
             baseline_smooth=int(bench.samples.tracker.get('smooth_replan_request_count',0));start=rospy.Time.now().to_nsec()
             latch=SharedStopLatch(str(bench.active),force=True)
             try:
-                message=make_message(fixture);owner=message.header.stamp.to_nsec()
-                with latch.guard()as stop:
-                    setup_recovery=False
-                    if stop.latched:
-                        ready=json.loads((trial/'audit/local_rest_ready.json').read_text())
-                        setup_recovery=tb2_epoch.recover(stop,owner,owner,rospy.Time.now().to_nsec(),ready)
-                        if not setup_recovery:raise RuntimeError('S3 setup remains safely stopped; no fresh measured-rest recovery')
-                    bench.committed.publish(message);tb2_epoch.authorize_published(message,'native_qualified_V3_bench_fixture',owner)
-                bench.samples.wait(lambda:int(bench.samples.tracker.get('execution_stamp_ns','0'))==owner and bench.samples.tracker.get('execution_state')=='EXECUTING',10,'real S3 tracker acceptance')
+                from s2_fixture_io import publish_fixture
+                owner=publish_fixture(bench,trial,fixture,'native_qualified_V3_bench_fixture')
+                setup_recovery=bench.last_fixture_setup_recovery
+                bench.samples.wait(lambda:max(abs(np.asarray(bench.samples.latest['joint'][8:15])))>=.001,15,'Actual nonzero stock motion before S3 stimulus')
                 smooth_requested=index%3==1
                 if smooth_requested and not actual_smoothing_requested:
                     bench.samples.wait(lambda:int(bench.samples.tracker.get('smooth_replan_request_count',0))>baseline_smooth and bench.samples.tracker.get('execution_state')=='EXECUTING',10,'native smooth-handoff request interval')
@@ -93,7 +88,8 @@ def run(limit,hot=False,production_smoothing=False):
                     bench.samples.wait(lambda:rospy.Time.now().to_nsec()>=target,10,'active S3 fixture interval')
                 if actual_smoothing_requested:
                     packet=make_message(fixture)
-                    for point in packet.points:point.positions[0]+=.002
+                    offset=np.asarray(bench.samples.latest['joint'][1:8])-np.asarray(fixture['q0']);offset[0]+=.002
+                    for point in packet.points:point.positions=(np.asarray(point.positions)+offset).tolist()
                     stamp=packet.header.stamp.to_nsec();path=smoothing_root/str(stamp)
                     smoothing_pub.publish(packet)
                     bench.samples.wait(lambda:(path/'entered.json').exists()or(path/'failure.json').exists(),10,'Actual frozen measured-origin smoothing entered')
@@ -161,6 +157,9 @@ def run(limit,hot=False,production_smoothing=False):
                     smooth=smooth_actual,smooth_criterion='Native smooth_handoff request counter increased while the active fixture was executing; frozen replan lead/min-phase parameters unchanged',queued=queued_actual,successor=successor,
                     emitter_slice_sha256=sha(trial/'emitters.npz'),endpoint_source='Conservative publication-interval upper endpoint, not callback-receive time',physical_rest=True)
                 r.update(hot_actor_reuse=reuse,source_actor_audit_directory=str(bench.actor_audit),production_smoothing_verified=smoothing_verified,smoothing_evidence=smoothing)
+                preceding=all_rows[(all_rows['end']<words[4])&(all_rows['kind']==1)&np.isin(all_rows['stage'],[2,3,4,6,7])]
+                r['actual_original_before_predicate_max_abs_velocity_rad_s']=float(np.max(abs(preceding['v'])))if len(preceding)else None
+                r['stimulus_protocol']='actual_nonzero_stock_motion_before_injection_v2'
                 save(folder/'trials'/('%04d.json'%index),r);rows.append(r)
                 print('S3 actual',index+1,'/',limit,'boundary',sum(x['boundary']for x in rows),'actual_smoothing',sum(x.get('production_smoothing_verified')is True for x in rows),'request_proxy',sum(x['smooth']for x in rows),'queued',sum(x['queued']for x in rows),flush=True)
             finally:latch.close()

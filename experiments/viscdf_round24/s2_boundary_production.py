@@ -47,7 +47,18 @@ def run(attempts,hot=False):
                 state,decision,history=actual_input(bench,trial);prediction=model.predict(state,decision,history)
                 choices=geometry.boundary(prediction['path']['q'],prediction['required_m'])
                 construction=dict(state=state,decision_ns=decision,history=history.tolist(),required_m=prediction['required_m'].tolist(),candidates=len(choices))
-                if choices:selected=min(choices,key=lambda r:abs((r['lower_ratio']+r['upper_ratio'])/2-1.025))
+                if choices:
+                    # Publication/receipt can move the first actual decision a
+                    # few simulation ms. Prefer a geometrically stable center
+                    # at both this origin and a hypothetical5ms held-command
+                    # continuation. No monitor result is consulted here.
+                    later=model.predict(state,decision+5_000_000,history)
+                    points=np.asarray([r['point']for r in choices]);future=geometry.refined_sweep(later['path']['q'],points,later['required_m'])
+                    stable=[]
+                    for j,r in enumerate(choices):
+                        r.update(proposal_future5ms_lower_ratio=float(future['lower_ratio'][j]),proposal_future5ms_upper_ratio=float(future['upper_ratio'][j]))
+                        if r['lower_ratio']>=1. and r['upper_ratio']<=1.05 and future['lower_ratio'][j]>=1. and future['upper_ratio'][j]<=1.05:stable.append(r)
+                    selected=min(stable or choices,key=lambda r:abs((r['proposal_future5ms_lower_ratio']+r['proposal_future5ms_upper_ratio'])/2-1.025))
             except RuntimeError as exc:error=str(exc)
             finally:
                 if paused:unpause()

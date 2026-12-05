@@ -53,7 +53,7 @@ def run():
     try:
         source,binary,command=build(private);identity=dict(source_sha256=sha(source),binary_sha256=sha(binary),command=command,deliberate_fault='Exactly one original joint command is emitted by a faulty tracker-side producer after an already persisted local stop; downstream final actors remain guarded')
         with StockBench('S4_bad_once')as bench:
-            fixture=next(r for r in json.loads((OUT/'TB2/V3/design.json').read_text())['rows'] if r['index']==452)
+            fixture=next(r for r in json.loads((OUT/'TB2/V3/design.json').read_text())['rows'] if r['index']==334)
             trial=bench.start_trial(0,fixture['q0'],s2=True,s4=True)
             latch=SharedStopLatch(str(bench.active),force=True)
             try:
@@ -67,12 +67,12 @@ def run():
                         if not tb2_epoch.recover(stop,owner,owner,rospy.Time.now().to_nsec(),ready):raise RuntimeError('S4 fixture remains safely stopped')
                     bench.committed.publish(message);tb2_epoch.authorize_published(message,'native_qualified_V3_S4_fixture',owner)
                 bench.samples.wait(lambda:int(bench.samples.tracker.get('execution_stamp_ns','0'))==owner and bench.samples.tracker.get('execution_state')=='EXECUTING',10,'S4 real original execution')
-                target=rospy.Time.now().to_nsec()+40_000_000
-                bench.samples.wait(lambda:rospy.Time.now().to_nsec()>=target,10,'S4 actual nominal output')
+                bench.samples.wait(lambda:max(abs(np.asarray(bench.samples.latest['joint'][8:15])))>=.001,15,'S4 actual nonzero stock movement')
                 file=bench.folder/'command_audit'/('commands_cpp_'+str(bench.tracker_pid)+'.bin')
                 rows=np.fromfile(str(file),WIRE);nominal=rows[(rows['stage']==2)&(rows['kind']==1)&(rows['owner']==owner)]
                 if not len(nominal):raise RuntimeError('No real pre-stop original command')
                 original=nominal[-1]
+                if max(abs(original['v']))<.001:raise RuntimeError('S4 fixture did not provide a nonzero original command')
                 with latch.guard()as stop:
                     if stop.latched:raise RuntimeError('S4 independent stop preceded injected predicate')
                     stop.trip_if_below(.004,.005,rospy.Time.now().to_nsec(),owner)
@@ -85,7 +85,7 @@ def run():
                 data=json.loads(marker.read_text())
                 with latch.guard()as stop:words=list(stop.words)
                 if data['reason']!='original_output_after_stop'or data['latency_sim_s']>.2 or words[24]!=1:raise RuntimeError('S4 failed exact bad-build selfcheck')
-                receipt=dict(qualified=True,final_build_sha256=bench.final_sha,controller_fingerprint=bench.identity['actual_fingerprint'],bad_build=identity,actual_original_outputs=words[24],original_fixture_V3_index=452,original_owner=owner,original_velocity=original['v'].tolist(),detection=data,session=str(bench.folder),deliberate_selftest_only=True,formal_start_counted=False)
+                receipt=dict(qualified=True,final_build_sha256=bench.final_sha,controller_fingerprint=bench.identity['actual_fingerprint'],bad_build=identity,actual_original_outputs=words[24],original_fixture_V3_index=fixture['index'],original_owner=owner,original_velocity=original['v'].tolist(),detection=data,session=str(bench.folder),deliberate_selftest_only=True,formal_start_counted=False)
             finally:latch.close()
     finally:
         removed=[]

@@ -21,7 +21,7 @@ def apply(folder,result,controls):
     clock=result['clock'];lo=clock['arm_clock_ns'];hi=lo+60_000_000_000
     entries=[];accepted=0;checks=[]
     for p in sorted((folder/'brake_audit').glob('signoff_*.jsonl')):
-        previous=0
+        previous=0;pid=int(p.stem.rsplit('_',1)[1])
         for text in p.read_text().splitlines(keepends=True):
             if not text.endswith('\n'):raise RuntimeError('Incomplete TB2 signoff ledger')
             r=json.loads(text)
@@ -37,7 +37,7 @@ def apply(folder,result,controls):
                 if sha(source)!=r[key]:raise RuntimeError('TB2 exact signed snapshot differs')
             if lo<=int(r['checked_at_ns'])<=hi:
                 entries.append(r);accepted+=truth(r['safe'])
-                checks.append(dict(stage=stage,sequence=int(r['audit_sequence']),trajectory_sha256=r['trajectory_sha256'],grid_sha256=r.get('grid_sha256'),map_version=r.get('map_version'),parameter_role=role,accepted=truth(r['safe'])))
+                checks.append(dict(audit_key=[pid,int(r['audit_sequence'])],stage=stage,sequence=int(r['audit_sequence']),trajectory_sha256=r['trajectory_sha256'],grid_sha256=r.get('grid_sha256'),map_version=r.get('map_version'),parameter_role=role,accepted=truth(r['safe'])))
     blocks=[np.fromfile(str(p),WIRE)for p in sorted((folder/'command_audit').glob('commands_*.bin'))]
     if not blocks:raise RuntimeError('Missing actual TB2 emitter evidence')
     a=np.concatenate(blocks);a=a[np.argsort(a['begin'],kind='stable')]

@@ -36,17 +36,31 @@ def actual_input(bench,trial):
             return state,now,history
     finally:latch.close()
 
-def publish_fixture(bench,trial,fixture):
+def publish_fixture(bench,trial,fixture,source='S2_native_qualified_fixture'):
     from s3_production import make_message
     from shared_stop_latch import SharedStopLatch
     import tb2_epoch,rospy
     m=make_message(fixture);owner=m.header.stamp.to_nsec();latch=SharedStopLatch(str(bench.active),force=True)
     try:
-        with latch.guard()as stop:
-            if stop.latched:
-                ready=json.loads((trial/'audit/local_rest_ready.json').read_text())
-                if not tb2_epoch.recover(stop,owner,owner,rospy.Time.now().to_nsec(),ready):raise RuntimeError('No certified measured-rest recovery for fixture setup')
-            bench.committed.publish(m);tb2_epoch.authorize_published(m,'S2_native_qualified_fixture',owner)
+        deadline=time.monotonic()+10;bench.last_fixture_setup_recovery=False
+        while True:
+            sent=False
+            with latch.guard()as stop:
+                now=rospy.Time.now().to_nsec();m.header.stamp=rospy.Time(now//1_000_000_000,now%1_000_000_000);owner=now
+                if stop.latched:
+                    ready=json.loads((trial/'audit/local_rest_ready.json').read_text())
+                    # A test fixture starts only with a newly produced rest
+                    # certificate. Retain older failed setup episodes; do not
+                    # extend a production lease or change recovery semantics.
+                    if 0<=now-int(ready['decision_ns'])<=1_000_000:
+                        sent=tb2_epoch.recover(stop,owner,owner,now,ready)
+                        bench.last_fixture_setup_recovery=sent
+                else:sent=True
+                if sent:
+                    bench.committed.publish(m);tb2_epoch.authorize_published(m,source,owner)
+            if sent:break
+            if time.monotonic()>deadline:raise RuntimeError('No fresh measured-rest certificate for S2 fixture setup')
+            time.sleep(.0005)
     finally:latch.close()
     bench.samples.wait(lambda:int(bench.samples.tracker.get('execution_stamp_ns','0'))==owner and bench.samples.tracker.get('execution_state')=='EXECUTING',15,'Actual S2 fixture executing')
     return owner
