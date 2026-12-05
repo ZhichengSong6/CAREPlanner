@@ -28,8 +28,9 @@ def run(tag):
         return folder,start,end,np.asarray(summary['goal_position']),clock
     reader.context=context
     from tb2_forecast import Forecast
+    final_reader=result['stack']in('F+M','F+')
     class DiagnosticForecast(Forecast):
-        def __init__(self):super().__init__('M');self.unsupported_times=set()
+        def __init__(self):super().__init__('M','tb2_online'if final_reader else'tb2_forecast');self.unsupported_times=set()
         def evaluate(self,q,dq,state_ns,decision_ns,times,commands,states):
             try:return super().evaluate(q,dq,state_ns,decision_ns,times,commands,states)
             except RuntimeError as e:
@@ -40,7 +41,7 @@ def run(tag):
     model=DiagnosticForecast();cf=reader.evaluate(tag,model,0)
     samples=json.loads((destination/'consumed_samples.json').read_text());duration=sum(r['duration_s'] for r in samples)
     unsupported=sum(r['duration_s'] for r in samples if int(r['t_ns']) in model.unsupported_times)
-    summary=cf['modes'][0];cf.update(model='TB2-M',lookahead_policy_validation_pending=True,unsupported_fail_closed_fraction=unsupported/duration if duration else None,diagnostic_only=True)
+    summary=cf['modes'][0];cf.update(model='TB2-M',lookahead_policy_validation_pending=not final_reader,native_binary_sha256=model.binary_sha256,final_M_reader=final_reader,unsupported_fail_closed_fraction=unsupported/duration if duration else None,diagnostic_only=True)
     save(destination/'result.json',cf)
     result.update(CF_M_brake_fraction_interval=summary['tube_below_h_fraction_interval'],CF_M_unsupported_fraction=cf['unsupported_fail_closed_fraction'],CF_M_scope='Diagnostic only, conditional on guarded next100Hz frame policy; not a task execution certificate')
     save(folder/'result.json',result);return cf

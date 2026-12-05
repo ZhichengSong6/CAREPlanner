@@ -12,7 +12,7 @@ from sensor_msgs.msg import JointState,PointCloud2
 from std_msgs.msg import Bool,String
 from round22_common import OUT,WORKTREE,ROOT,DISK,sha,save
 
-_state=None;_grid=None;_token=0;_ready=False;_monitor=None;_subs=[];_hold=None;_stop=None;_stationary=None;_stop_start=None
+_state=None;_grid=None;_token=0;_ready=False;_monitor=None;_tb2_monitor=None;_subs=[];_hold=None;_stop=None;_stationary=None;_stop_start=None
 def folder():return Path(os.environ['CARE_ROUND24_WINDOW_DIR'])
 def state(m):
     global _state
@@ -28,10 +28,11 @@ def ready(m):
     global _ready
     _ready='ready=1' in m.data
 def cleanup():
-    if _monitor is not None and _monitor.poll() is None:
-        _monitor.terminate()
-        try:_monitor.wait(timeout=4)
-        except subprocess.TimeoutExpired:_monitor.kill();_monitor.wait()
+    for process in (_monitor,_tb2_monitor):
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:process.wait(timeout=4)
+            except subprocess.TimeoutExpired:process.kill();process.wait()
 
 def assert_can_arm():
     if (OUT/'online_stop.json').exists() or (folder()/'diagnostic_abort.json').exists():
@@ -42,6 +43,10 @@ def assert_can_arm():
     age=rospy.Time.now().to_nsec()-live['checked_physics_ns']
     if not live.get('ready') or not 0<=age<=200_000_000:
         raise RuntimeError('External physics evidence not current at task arm')
+    if os.environ.get('CARE_TB2_INLINE_MONITOR')=='true':
+        if _tb2_monitor is None or _tb2_monitor.poll()is not None:raise RuntimeError('Native TB2 monitor not alive before task arm')
+        proof=json.loads(Path(os.environ['CARE_TB1_READY_FILE']).read_text())
+        if proof.get('ready')is not True or proof.get('parameter_sha256')!=os.environ['CARE_TB2_M_SHA256']:raise RuntimeError('Native TB2 readiness or role identity missing')
 
 def arm_record(event,**extra):
     row=dict(event=event,sim_ns=rospy.Time.now().to_nsec(),monotonic_ns=time.monotonic_ns(),wall_ns=time.time_ns(),**extra)
@@ -86,10 +91,22 @@ def attest():
         elif isinstance(obj,list) and len(obj)==7 and 'accel' in path:accel[path]=obj
     walk(params)
     if not accel or any(v!=[3.,3.,4.,4.,6.,6.,6.] for v in accel.values()):raise RuntimeError('Frozen acceleration mismatch')
+    if os.environ.get('CARE_TB2_INLINE_MONITOR')=='true':
+        from tb2_runtime import qualified_build
+        final=qualified_build();binding=json.loads((folder()/'controller_fingerprint.json').read_text())
+        actor=final['actors']['stock_gate'];mapped=Path('/proc/%d/maps'%binding['gazebo_pid']).read_text()
+        lines=[line for line in mapped.splitlines()if actor['file']in line]
+        if not lines or any('(deleted)'in line or int(line.split()[4])!=Path(actor['file']).stat().st_ino for line in lines):raise RuntimeError('Actual stock output guard is not the frozen mapped inode')
+        answer=master.lookupNode('/round24_prearm','/joint_velocity_rate_limiter')
+        if answer[0]!=1:raise RuntimeError('Native limiter node missing')
+        pid=ServerProxy(answer[2]).getPid('/round24_prearm')[2]
+        candidates=[Path(p.decode())for p in (Path('/proc')/str(pid)/'cmdline').read_bytes().split(b'\0')if p.endswith(b'/joint_velocity_rate_limiter_node.py')]
+        if len(candidates)!=1 or sha(candidates[0])!=final['actors']['limiter']['sha256']:raise RuntimeError('Actual limiter script does not match frozen final build')
+        nodes['/joint_velocity_rate_limiter']=dict(pid=pid,sha256=sha(candidates[0]),file=str(candidates[0]))
     save(folder()/'live_attestation.json',dict(nodes=nodes,acceleration_parameters=accel,native_manifest_sha256=sha(os.environ['CARE_ROUND11_NATIVE_BUILD'])))
 
 def prearm():
-    global _monitor,_hold,_stop,_subs
+    global _monitor,_tb2_monitor,_hold,_stop,_subs
     if (OUT/'online_stop.json').exists():raise RuntimeError('Round24 global stop retained')
     deadline=time.monotonic()+180;disk_wait_began=None
     while True:
@@ -129,9 +146,45 @@ def prearm():
     if seed.header.stamp.to_nsec()>stamp:raise RuntimeError('Supervisor seed map is future-dated')
     seedfile=folder()/'supervisor_initial_grid.rosmsg'
     with seedfile.open('xb') as f:f.write(stream.getvalue());f.flush();os.fsync(f.fileno())
-    with (folder()/'monitor_arm.json').open('x') as f:
-        json.dump(dict(ros_ns=stamp,wall_ns=time.time_ns(),grid_file=str(seedfile),grid_stamp_ns=seed.header.stamp.to_nsec(),grid_sha256=sha(seedfile)),f)
-        f.flush();os.fsync(f.fileno())
+    if os.environ.get('CARE_TB2_INLINE_MONITOR')=='true':
+        from tb2_runtime import qualified_build
+        build=qualified_build();actor=build['actors']['monitor']
+        log=(folder()/'tb2_monitor.log').open('wb')
+        _tb2_monitor=subprocess.Popen([actor['file'],'__name:=round24_tb2_monitor'],stdout=log,stderr=log,start_new_session=True)
+        atexit.register(cleanup);rospy.on_shutdown(cleanup)
+        subscribed=Path(os.environ['CARE_TB2_SUBSCRIBED_FILE']);deadline=time.monotonic()+30
+        while not subscribed.exists():
+            if _tb2_monitor.poll()is not None or time.monotonic()>deadline:raise RuntimeError('Native TB2 subscriptions not installed')
+            time.sleep(.005)
+        certificate=Path(os.environ['CARE_STOP_LATCH_FILE']+'.tb2_certificate.json')
+        while True:
+            try:
+                cert=json.loads(certificate.read_text());age=rospy.Time.now().to_nsec()-cert['decision_ns']
+                if cert.get('safe')is True and cert.get('e_M_sha256')==os.environ['CARE_TB2_M_SHA256'] and 0<=age<=5_000_000:break
+            except (OSError,ValueError,KeyError):pass
+            if _tb2_monitor.poll()is not None or time.monotonic()>deadline:raise RuntimeError('Native TB2 actual-state warm forecast missing')
+            time.sleep(.002)
+        from shared_stop_latch import SharedStopLatch
+        warm=SharedStopLatch(os.environ['CARE_STOP_LATCH_FILE'],force=True)
+        try:
+            with warm.guard()as gate:
+                if gate.latched:raise RuntimeError('Used stop latch before initial task authority')
+                # Authority is created below while holding the output mutex;
+                # no command can straddle enrollment without its fresh guard.
+                stamp=rospy.Time.now().to_nsec()
+                with (folder()/'monitor_arm.json').open('x')as f:
+                    json.dump(dict(ros_ns=stamp,wall_ns=time.time_ns(),grid_file=str(seedfile),grid_stamp_ns=seed.header.stamp.to_nsec(),grid_sha256=sha(seedfile)),f);f.flush();os.fsync(f.fileno())
+        finally:warm.close()
+        deadline=time.monotonic()+30;native_ready=Path(os.environ['CARE_TB1_READY_FILE'])
+        while not native_ready.exists():
+            if _tb2_monitor.poll()is not None or time.monotonic()>deadline:raise RuntimeError('Native TB2 safety supervisor not ready')
+            time.sleep(.005)
+        if sha(Path('/proc')/str(_tb2_monitor.pid)/'exe')!=actor['sha256']:raise RuntimeError('Live native TB2 monitor differs from qualified actor')
+        save(folder()/'tb2_live_attestation.json',dict(pid=_tb2_monitor.pid,sha256=actor['sha256'],final_build_sha256=sha(OUT/'P3/final_build.json'),ready=json.loads(native_ready.read_text())))
+    else:
+        with (folder()/'monitor_arm.json').open('x') as f:
+            json.dump(dict(ros_ns=stamp,wall_ns=time.time_ns(),grid_file=str(seedfile),grid_stamp_ns=seed.header.stamp.to_nsec(),grid_sha256=sha(seedfile)),f)
+            f.flush();os.fsync(f.fileno())
     log=(folder()/'external_supervisor.log').open('wb')
     _monitor=subprocess.Popen(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round24/window_supervisor.py')],stdout=log,stderr=log,start_new_session=True)
     atexit.register(cleanup);rospy.on_shutdown(cleanup)

@@ -20,6 +20,10 @@ struct Audit {
   Eigen::Vector3d point=Eigen::Vector3d::Zero(),body_center=Eigen::Vector3d::Zero();
   std::string link,source_type,collision_name;int collision_index=-1,interval=-1;
   double time_s=0.,distance_m=0.,required_m=0.,origin_interval_pad_m=0.;
+  // Optional exact measured-role evidence. It is populated only by the
+  // default-off input logger; no reference state substitutes for this input.
+  bool has_measured_input=false;State measured_state{};std::int64_t measured_decision_ns=0;
+  std::vector<Command> measured_history;
 };
 struct StopForecast {Audit tube,raw;Prediction prediction;Joint error_velocity_upper{};double tube_lower_m=.005,raw_lower_m=.005;};
 

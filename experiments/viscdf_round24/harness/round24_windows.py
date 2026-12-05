@@ -34,7 +34,13 @@ def registered_deployment():
     base=json.loads(REG.read_text());current=json.loads(path.read_text())
     if len(base['rows'])!=len(current['rows']):raise RuntimeError('Task registration changed')
     for before,after in zip(base['rows'],current['rows']):
-        if {k:v for k,v in before.items() if k not in ('runtime_build_dir','native_record')}!={k:v for k,v in after.items() if k not in ('runtime_build_dir','native_record')}:
+        expected=dict(before)
+        if before['report_stack']=='WINNER' and after['report_stack']!='WINNER':
+            from select_p3_winner import verify
+            winner=verify()
+            if before['report_group']!='DEV' or after['report_stack']!=winner['winner']:raise RuntimeError('DEV mode not bound to preregistered014 comparison')
+            expected['report_stack']=winner['winner']
+        if {k:v for k,v in expected.items() if k not in ('runtime_build_dir','native_record')}!={k:v for k,v in after.items() if k not in ('runtime_build_dir','native_record')}:
             raise RuntimeError('Only a source/build revision may change after a facility-only rehearsal failure')
     return path,current['rows']
 

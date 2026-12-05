@@ -81,6 +81,9 @@ class Signoff {
         if(v[0]>double(now))continue;Command c;c.effective_ns=std::int64_t(v[0]);std::copy_n(v.data()+1,7,c.velocity.begin());history.push_back(c);
       }
       double stamp=0.;std::uint64_t version=0,exact=0;
+      if(flag("CARE_TB2_INPUT_AUDIT_LOG")){
+        out.has_measured_input=true;out.measured_state=origin;out.measured_decision_ns=now;out.measured_history=history;
+      }
       const double prediction=measured_.predictClearance(origin,now,history,double(now)*1e-9,&stamp,&version,&exact,&out.snapshot);
       out.snapshot_version=version;out.minimum_slack=prediction-.005;out.safe=std::isfinite(prediction)&&prediction>=.005;
       out.reason="TB2_M_measured_execution_stop";
@@ -123,6 +126,16 @@ class Signoff {
     row.put("parameter_sha256",parameter_sha);row.put("trajectory_sha256",retain(message,"trajectory"));
     row.put("geometry_safe",result.safe);row.put("reason",result.reason);row.put("intervals",result.intervals);row.put("stop_origin_intervals",result.stop_origins);
     row.put("checked_centers",result.checked_centers);row.put("proof_budget_remaining",result.proof_budget_remaining);
+    if(std::string(stage)=="execution_audit"&&flag("CARE_TB2_INPUT_AUDIT_LOG")){
+      row.put("measured_input_available",result.has_measured_input);
+      if(result.has_measured_input){boost::property_tree::ptree input,q,dq,commands;
+        input.put("state_ns",result.measured_state.stamp_ns);input.put("decision_ns",result.measured_decision_ns);
+        for(int j=0;j<7;++j){boost::property_tree::ptree a,b;a.put_value(result.measured_state.q[j]);b.put_value(result.measured_state.dq[j]);q.push_back({"",a});dq.push_back({"",b});}
+        for(const auto& command:result.measured_history){boost::property_tree::ptree frame,t;t.put_value(command.effective_ns);frame.push_back({"",t});
+          for(double v:command.velocity){boost::property_tree::ptree value;value.put_value(v);frame.push_back({"",value});}commands.push_back({"",frame});}
+        input.add_child("q",q);input.add_child("dq",dq);input.add_child("commands",commands);row.add_child("measured_input",input);
+      }
+    }
     if(result.snapshot){row.put("grid_sha256",retain(*result.snapshot,"grid"));row.put("map_version",result.snapshot_version);row.put("map_stamp_ns",result.snapshot->header.stamp.toNSec());}
     const auto now=ros::Time::now();const double age=result.snapshot?(now-result.snapshot->header.stamp).toSec():-1.;
     const bool safe=result.safe&&age>=0.&&age<=.10;row.put("safe",safe);row.put("checked_at_ns",now.toNSec());row.put("map_age_s",age);

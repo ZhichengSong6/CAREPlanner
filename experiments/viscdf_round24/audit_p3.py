@@ -7,7 +7,7 @@ import difflib,json
 from round24_common import *
 RULES={
  'tb1_safety.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','TB2 role checks and measured-prediction map receipt; only instantiated by explicit safety-layer entry points.'),
- 'tb1_signoff.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Both off return identity; S1 loads S, execution audit loads M, measured rejection latches before evidence/negative publication.'),
+ 'tb1_signoff.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR / CARE_TB2_INPUT_AUDIT_LOG','Both safety switches off return identity; S1 loads S, execution audit loads M, measured rejection latches before evidence/negative publication. Exact measured inputs are retained only by the separate input logger.'),
  'tb1_monitor_node.cpp':('CARE_REALTIME_GLOBAL_STOP / CARE_TB2_INLINE_MONITOR / CARE_TB2_MONITOR_RENEWAL','New P3-only monitor process. S4 retains1ms geometry/contact/original-output supervision and measured-rest certificate; no native F0 timer removed.'),
  'trajectory_vbc_selector_temporal_cluster_node.cpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Default-off added TB2 signoff/execution measured check; original20mm/10mm branches unchanged.'),
  'trajectory_execution_manager.cpp':('CARE_COMMAND_AUDIT_LOG / CARE_STOP_OUTPUT_LATCH / CARE_TB2_LOCAL_RECOVERY','Output guard, zero suppression after latch, authorized commit generation and queued-owner rejection only when enabled. Native GCDF/VBC hold conditions remain.'),
@@ -18,14 +18,27 @@ RULES={
  'tb2_inline_monitor.py':('CARE_BRAKE_AWARE_MONITOR / CARE_TB2_INLINE_MONITOR','M-only same native forecast; actual original map/state/history; proposed next frame checked while output mutex held.11ms lease forces brake by unchanged21ms.'),
  'tb2_epoch.py':('CARE_TB2_LOCAL_RECOVERY','Default-off local generation protocol; wire-SHA authorization; immutable recovery evidence; global-file/sticky-violation checks.'),
  'tb2_epoch.hpp':('CARE_TB2_LOCAL_RECOVERY','Default-off producer/consumer generation and owner validation, no numerical command alteration when disabled.'),
+ 'tb2_online_api.cpp':('CARE_BRAKE_AWARE_MONITOR / CARE_TB2_INLINE_MONITOR','Native adapter loaded only by the enabled M guard; exact received grid/state/history and pending-speed envelope. Exported velocity-reader audit does not emit commands.'),
+ 'tb2_forecast_api.cpp':('CARE_BRAKE_AWARE_MONITOR / offline ABI','Included by the M adapter; explicitly initialized role. Offline reference/CF/boundary exports have no task search callers and never publish commands.'),
+ 'tb2_stock_output_gate.cpp':('CARE_STOP_OUTPUT_LATCH / CARE_TB2_INLINE_MONITOR / CARE_TB2_LOCAL_RECOVERY','Frozen stock controller remains loaded. Guard serializes output with latch, checks M lease/generation, emits only the enrolled brake/hold after stop. Disabled paths delegate unchanged stock operations.'),
+ 'window_supervisor.py':('CARE_TB2_LOCAL_RECOVERY','Existing independent geometry/contact supervisor retained. Only enabled recovery mode distinguishes newly certified owners from retired queued outputs; global safety stops are never reset.'),
+ 'command_proof.py':('CARE_TB2_LOCAL_RECOVERY / offline evidence','Default branch retains original F0L proof. Enabled postprocessor checks every output level and immutable local-recovery certificates; never changes live commands.'),
+ 'tb2_recovery_proof.py':('CARE_TB2_LOCAL_RECOVERY','Read-only shared evidence interpreter; no stop-file writes. Invalid or absent evidence cannot authorize a new owner.'),
+ 'tb2_runtime.py':('Fplus registered mode / safety switches','Deployment only; requires all exact-final physical receipts, initializes only fresh output latches, freezes role paths and helpers. No old global stop is cleared.'),
+ 'round22_prearm.py':('CARE_TB2_INLINE_MONITOR','Existing F0L prearm retained. Enabled path starts/attests native M/S4 before authority, requires warm actual-state forecast and both supervisors before benchmark arm.'),
+ 'round22_runtime.py':('Registered Fplus mode','Resets all new switches off; only explicit qualified F+M/F+ rows configure TB2. AV/F0L remain logging-only.'),
+ 'round11_runtime.py':('Registered Fplus mode','Only Fplus deployment installs exact frozen TB2 actor helpers. Native F0 search, timers and safety monitors are retained.'),
 }
 
 def run():
     source=TMP/'AV_heartbeat_c3/tree';rows=[];unknown=[]
     prefixes=('src/care_confidence_map/','src/egocentric_arm_planner/','src/care_velocity_controller/')
-    for prefix in prefixes:
-        root=WORKTREE/prefix
-        for p in root.rglob('*'):
+    groups=[(WORKTREE/prefix).rglob('*') for prefix in prefixes]
+    extras=['tb2_online_api.cpp','tb2_forecast_api.cpp','tb2_stock_output_gate.cpp','window_supervisor.py','command_proof.py','tb2_recovery_proof.py','tb2_runtime.py',
+            'harness/round22_prearm.py','harness/round22_runtime.py','harness/round11_runtime.py']
+    groups.append([WORKTREE/'experiments/viscdf_round24'/name for name in extras])
+    for group in groups:
+        for p in group:
             if not p.is_file() or p.is_symlink() or p.suffix not in ('.py','.cpp','.hpp','.h') or '__pycache__'in p.parts:continue
             rel=p.relative_to(WORKTREE);old=source/rel
             if old.exists() and old.read_bytes()==p.read_bytes():continue

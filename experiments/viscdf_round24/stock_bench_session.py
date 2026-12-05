@@ -36,6 +36,9 @@ class StockBench:
         self.build=json.loads((OUT/'P3/actuation.json').read_text())
         if self.build['final_build_sha256']!=sha(OUT/'P3/final_build.json'):raise RuntimeError('Different frozen candidate actuation')
         self.final=json.loads((OUT/'P3/final_build.json').read_text());self.final_sha=sha(OUT/'P3/final_build.json')
+        reader=json.loads((OUT/'qualification/TB2_M_reader.json').read_text())
+        if reader.get('qualified')is not True or reader.get('online_library_sha256')!=self.final['actors']['online']['sha256']:
+            raise RuntimeError('Physical bench must use the independently qualified final M reader')
         for name,record in self.final['actors'].items():
             if sha(record['file'])!=record['sha256']:raise RuntimeError('Frozen bench actor changed '+name)
         self.config=prepare(self.folder);watch('P3_'+self.folder.parent.name,self.folder);wait_ready()
