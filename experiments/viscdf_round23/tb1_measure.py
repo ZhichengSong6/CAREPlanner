@@ -225,6 +225,7 @@ def run(cohort,mode):
         tracker='aaa340bd26f64dfd612ec6a732bb88d337e74a526208aa6741b35be016b0750f'
         assessment.update(
             latency_model_covers=all(r['decision_to_decelerated_sim_ns']<=latency_ns for r in latencies),
+            latency_reserve_one_period_kept=max(r['decision_to_decelerated_sim_ns'] for r in latencies)+10_000_000<=latency_ns,
             maximum_decelerated_latency_sim_ns=max(r['decision_to_decelerated_sim_ns'] for r in latencies),
             state_age_supported=all(0<=r['state_age_ns']<=parameters['maximum_state_age_ns'] for r in summaries),
             controller_consistent=all(r['controller_fingerprint']==expected_controller for r in rows),

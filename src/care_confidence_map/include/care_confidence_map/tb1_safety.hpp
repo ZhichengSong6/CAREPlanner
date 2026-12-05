@@ -4,6 +4,7 @@
 #include <care_confidence_map/trajectory_motion.hpp>
 #include <mutex>
 #include <map>
+#include <deque>
 
 namespace care_tb1 {
 using Vector=Eigen::VectorXd;
@@ -94,9 +95,13 @@ class Safety {
     }
     if(mask_.size()!=22)throw std::runtime_error("TB1 requires exactly22 mount cells");
   }
-  void grid(sensor_msgs::PointCloud2ConstPtr wire){std::lock_guard<std::mutex> lock(grid_mutex_);latest_=std::move(wire);}
+  void grid(sensor_msgs::PointCloud2ConstPtr wire){std::lock_guard<std::mutex> lock(grid_mutex_);grids_.push_back(std::move(wire));while(grids_.size()>200)grids_.pop_front();}
   Grid snapshot(double now)const{
-    sensor_msgs::PointCloud2ConstPtr wire;{std::lock_guard<std::mutex> lock(grid_mutex_);wire=latest_;}
+    sensor_msgs::PointCloud2ConstPtr wire;{std::lock_guard<std::mutex> lock(grid_mutex_);
+      // A different ROS process can receive /clock before this one. Retain
+      // the latest actually received NONFUTURE grid, never a future view and
+      // never an artificial timestamp rewrite of the latest message.
+      for(const auto& candidate:grids_)if(candidate->header.stamp.toSec()<=now&&(!wire||candidate->header.stamp>wire->header.stamp))wire=candidate;}
     if(!wire||now-wire->header.stamp.toSec()<0.||now-wire->header.stamp.toSec()>.10)throw std::runtime_error("TB1 missing/stale map");
     Grid result;result.mask=mask_;result.read(wire);return result;
   }
@@ -151,9 +156,12 @@ class Safety {
   // Capped conservative lower bound on clearance AFTER the measured e tube.
   // No threshold predicate/latch decision is evaluated here; the caller
   // performs that comparison in the output-chain stop-file critical section.
-  double predictClearance(const State& state,std::int64_t decision,const std::vector<Command>& history,double now,double* map_stamp=nullptr){
+  double predictClearance(const State& state,std::int64_t decision,const std::vector<Command>& history,double now,double* map_stamp=nullptr,
+      std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr){
     std::lock_guard<std::mutex> serialized(geometry_mutex_);const auto grid=snapshot(now);
-    if(map_stamp)*map_stamp=grid.wire->header.stamp.toSec();const auto stop=care_tb1::predict(state,decision,history,errors_.parameters());
+    if(map_stamp)*map_stamp=grid.wire->header.stamp.toSec();if(map_version)*map_version=grid.version;
+    if(exact_map_stamp)*exact_map_stamp=grid.wire->header.stamp.toNSec();
+    const auto stop=care_tb1::predict(state,decision,history,errors_.parameters());
     std::map<std::string,double> margin;for(const auto& link:movingLinks())margin[link]=.005+errors_.error(link,errors_.speed(link,stop.decision_command));
     Audit result;int budget=100000;checkPrediction(grid,stop,margin,Joint{},0.,0,budget,result,true);
     return .005+std::min(0.,result.minimum_slack);
@@ -177,6 +185,38 @@ class Safety {
     result.tube_lower_m=.005+std::min(0.,result.tube.minimum_slack);
     result.raw.proof_budget_remaining=raw_budget;result.tube.proof_budget_remaining=tube_budget;
     return result;
+  }
+
+  // Bench stimulus construction only: locate a lattice center whose minimum
+  // normalized stopping-sweep gap is in[1,1.05]. No online view search calls
+  // this method. Candidates use nodes only to propose; the full continuous
+  // sweep proof must certify every body before the point is returned.
+  bool boundaryPoint(const State& state,std::int64_t decision,const std::vector<Command>& history,
+      Grid all_unknown,std::uint64_t seed,Eigen::Vector3d* point,std::size_t* cell){
+    std::lock_guard<std::mutex> serialized(geometry_mutex_);
+    const auto stop=care_tb1::predict(state,decision,history,errors_.parameters());std::map<std::string,double> margin;
+    for(const auto& link:movingLinks())margin[link]=.005+errors_.error(link,errors_.speed(link,stop.decision_command));
+    std::vector<Vector> path;for(std::size_t i=0;i<stop.samples.size();i+=10)path.push_back(eigen(stop.samples[i].q));
+    path.push_back(eigen(stop.samples.back().q));std::vector<VbcPrimitiveFrame> frames;std::string error;
+    if(!model_.computeTrajectory(fk_,path,&frames,&error))throw std::runtime_error(error);
+    std::map<std::size_t,double> ratio;
+    for(const auto& frame:frames)for(const auto& body:frame.primitives){const double required=margin.at(body.link_name);
+      all_unknown.near(body,1.05*required,[&](const Eigen::Vector3d& p,std::size_t id){
+        const double value=body.signedDistance(p)/required;const auto it=ratio.find(id);
+        if(it==ratio.end())ratio[id]=value;else it->second=std::min(it->second,value);
+      });}
+    std::vector<std::size_t> candidates;for(const auto& value:ratio)if(value.second>=1.015&&value.second<=1.045)candidates.push_back(value.first);
+    if(candidates.empty())return false;
+    std::rotate(candidates.begin(),candidates.begin()+seed%candidates.size(),candidates.end());
+    sensor_msgs::PointCloud2Ptr wire(new sensor_msgs::PointCloud2(*all_unknown.wire));
+    for(int x=0;x<38;++x)for(int y=0;y<38;++y)std::fill_n(wire->data.data()+x*wire->row_step+y*wire->point_step+32,23,1);
+    for(auto id:candidates){const int x=id/(38*23),y=(id/23)%38,z=id%23;
+      auto& value=wire->data[x*wire->row_step+y*wire->point_step+32+z];value=0;
+      Grid grid;grid.mask=all_unknown.mask;grid.read(wire);Audit result;int budget=100000;
+      const bool passed=checkPrediction(grid,stop,margin,Joint{},0.,0,budget,result,true);value=1;
+      if(passed){*cell=id;*point=all_unknown.origin+.05*Eigen::Vector3d(x,y,z);return true;}
+    }
+    return false;
   }
 
  private:
@@ -225,6 +265,6 @@ class Safety {
     ++result.intervals;return safe;
   }
   ErrorEnvelope errors_;TrajectoryRiskEvaluator fk_;VbcPrimitiveModel model_;std::map<std::string,VbcPrimitiveModel> per_link_;
-  std::set<std::size_t> mask_;sensor_msgs::PointCloud2ConstPtr latest_;mutable std::mutex grid_mutex_;std::mutex geometry_mutex_;
+  std::set<std::size_t> mask_;std::deque<sensor_msgs::PointCloud2ConstPtr> grids_;mutable std::mutex grid_mutex_;std::mutex geometry_mutex_;
 };
 }

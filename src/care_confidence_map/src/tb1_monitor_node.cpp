@@ -51,13 +51,15 @@ class Monitor {
         else commands_.push_back(command);
         while(commands_.size()>500)commands_.pop_front();last_frame_=frame;have_frame_=true;
       }
-    }catch(const std::exception& e){std::lock_guard<std::mutex> lock(inputs_);sample_error_=e.what();}
+    }catch(const std::exception& e){{std::lock_guard<std::mutex> lock(inputs_);sample_error_=e.what();}if(active_)missing(e.what());}
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
   void hold(){std_msgs::Bool message;message.data=true;hold_.publish(message);}
   void missing(const std::string& why){
-    {auto gate=latch_.guard();gate->tripIfBelow(std::numeric_limits<double>::quiet_NaN(),.005,ros::Time::now().toNSec(),0);}
+    {auto gate=latch_.guard();const bool was=gate->latched();const auto began=care_velocity_controller::CommandAudit::begin();
+      const auto now=ros::Time::now().toNSec();gate->tripIfBelow(std::numeric_limits<double>::quiet_NaN(),.005,now,0);
+      if(!was)care_velocity_controller::CommandAudit::record(began,now,9,4,0,Joint{});}
     hold();ROS_ERROR_STREAM_THROTTLE(.1,"TB1 state/input brake: "<<why);
   }
   void global(const char* why,std::uint64_t event){
@@ -106,8 +108,17 @@ class Monitor {
     const std::string path=environment("CARE_TB1_READY_FILE"),temporary=path+".new";
     std::ofstream file(temporary);file<<"{\"ready\":true,\"sim_ns\":"<<now<<",\"parameter_sha256\":\""<<engine_.errors().sha()<<"\"}\n";
     if(!file||!file.flush())throw std::runtime_error("TB1 ready persistence failed");file.close();
+    const int fd=open(temporary.c_str(),O_RDONLY|O_CLOEXEC);
+    if(fd<0)throw std::runtime_error("TB1 ready sync open failed");const int synced=fsync(fd);close(fd);
+    if(synced)throw std::runtime_error("TB1 ready sync failed");
     if(rename(temporary.c_str(),path.c_str()))throw std::runtime_error("TB1 ready atomic rename failed");
     std_msgs::String message;message.data="TB1 ready=1 parameters="+engine_.errors().sha();report_.publish(message);
+    ready_sent_=true;
+  }
+  void maybeReady(std::uint64_t now){
+    if(ready_sent_||!forecast_ok_||global_)return;
+    if(s4_&&(!last_physics_ns_||last_physics_ns_+200000000ULL<now))return;
+    ready(now);
   }
   void tick(const ros::TimerEvent&){
     std::unique_lock<std::mutex> serialized(ticks_,std::try_to_lock);if(!serialized||global_)return;
@@ -120,10 +131,11 @@ class Monitor {
       }
       if(!active_){
         if(!armed()||!measured||decision-measured->header.stamp.toNSec()>50000000ULL||history.empty())return;
+        if(!error.empty())throw std::runtime_error(error);
         if(!historicalGrid(decision>1000000ULL?decision-1000000ULL:0))return;
-        engine_.snapshot(double(decision)*1e-9);active_ns_=decision;ready(decision);active_=true;
+        engine_.snapshot(double(decision)*1e-9);active_ns_=decision;active_=true;
       }
-      if(!s2_)return;
+      if(!s2_){forecast_ok_=true;maybeReady(decision);return;}
       {auto gate=latch_.guard();if(gate->latched())return;}
       if(!error.empty())throw std::runtime_error(error);
       if(!measured||decision-measured->header.stamp.toNSec()>50000000ULL||latest+20000000ULL<decision||latest>decision+1000000ULL)
@@ -132,7 +144,10 @@ class Monitor {
       for(int j=0;j<7;++j){const auto it=std::find(measured->name.begin(),measured->name.end(),engine_.jointNames()[j]);const auto k=std::size_t(it-measured->name.begin());
         if(it==measured->name.end()||k>=measured->position.size()||k>=measured->velocity.size())throw std::runtime_error("Incomplete TB1 measured state");
         state.q[j]=measured->position[k];state.dq[j]=measured->velocity[k];}
-      double map_stamp=0.;double prediction=engine_.predictClearance(state,decision,history,double(decision)*1e-9,&map_stamp);
+      auto first=std::upper_bound(history.begin(),history.end(),state.stamp_ns,[](std::int64_t stamp,const Command& command){return stamp<command.effective_ns;});
+      if(first!=history.begin()){--first;history.erase(history.begin(),first);}
+      double map_stamp=0.;std::uint64_t map_version=0,exact_map_stamp=0;
+      double prediction=engine_.predictClearance(state,decision,history,double(decision)*1e-9,&map_stamp,&map_version,&exact_map_stamp);
       const auto numeric_ready=Latch::monotonicNs();bool negative;
       {auto gate=latch_.guard();const auto at=ros::Time::now().toNSec();
         if(at>decision+10000000ULL||at>std::uint64_t(map_stamp*1e9)+100000000ULL)prediction=std::numeric_limits<double>::quiet_NaN();
@@ -140,17 +155,25 @@ class Monitor {
         if(negative)care_velocity_controller::CommandAudit::record(began,at,9,4,state.stamp_ns,Joint{});
       }
       if(negative)hold();
+      forecast_ok_=!negative&&std::isfinite(prediction);maybeReady(ros::Time::now().toNSec());
       journal_<<"{\"decision_ns\":"<<decision<<",\"checked_ns\":"<<ros::Time::now().toNSec()<<",\"numeric_ready_mono_ns\":"<<numeric_ready
         <<",\"compute_us\":"<<double(numeric_ready-began)/1000.<<",\"prediction_m\":";
       if(std::isfinite(prediction))journal_<<std::setprecision(17)<<prediction;else journal_<<"null";
-      journal_<<",\"negative\":"<<(negative?"true":"false")<<",\"state_ns\":"<<state.stamp_ns<<",\"command_count\":"<<history.size()<<"}\n";
+      journal_<<",\"negative\":"<<(negative?"true":"false")<<",\"state_ns\":"<<state.stamp_ns
+        <<",\"input_begin_mono_ns\":"<<began<<",\"map_stamp_ns\":"<<exact_map_stamp<<",\"map_version\":"<<map_version
+        <<",\"command_count\":"<<history.size()<<",\"q\":[";
+      for(int j=0;j<7;++j){if(j)journal_<<',';journal_<<std::setprecision(17)<<state.q[j];}journal_<<"],\"dq\":[";
+      for(int j=0;j<7;++j){if(j)journal_<<',';journal_<<state.dq[j];}journal_<<"],\"history\":[";
+      for(std::size_t i=0;i<history.size();++i){if(i)journal_<<',';journal_<<"["<<history[i].effective_ns;
+        for(double value:history[i].velocity)journal_<<','<<value;journal_<<']';}
+      journal_<<"]}\n";
       if(!journal_.flush())throw std::runtime_error("TB1 monitor evidence write failed");
     }catch(const std::exception& e){if(active_)missing(e.what());else ROS_WARN_STREAM_THROTTLE(1.,"TB1 waiting: "<<e.what());}
   }
   ros::NodeHandle node_;Safety engine_;Latch& latch_;ros::Subscriber grid_sub_,state_sub_;ros::Publisher hold_,report_;ros::Timer timer_;
   std::mutex inputs_,ticks_,global_mutex_;std::deque<sensor_msgs::PointCloud2ConstPtr> grids_;std::deque<sensor_msgs::JointStateConstPtr> states_;
   std::deque<Command> commands_;LimiterFrame last_frame_{};bool have_frame_=false;std::string history_error_,sample_error_,latch_path_,global_file_;
-  std::thread sampler_,physics_worker_;std::atomic<bool> quit_{false},active_{false},global_{false};bool s2_=false,s4_=false;
+  std::thread sampler_,physics_worker_;std::atomic<bool> quit_{false},active_{false},global_{false};bool s2_=false,s4_=false,ready_sent_=false,forecast_ok_=false;
   std::atomic<std::uint64_t> active_ns_{0},last_physics_ns_{0};int physical_=-1;off_t physical_offset_=0;std::ofstream journal_;
 };
 }

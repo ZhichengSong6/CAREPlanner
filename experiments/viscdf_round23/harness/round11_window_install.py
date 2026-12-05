@@ -11,7 +11,7 @@ def install(runtime,source_tree,data_dir,renderer='hardware',enable_rgb=False):
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     result=module.install(runtime,source_tree,data_dir,renderer,enable_rgb)
     declared=json.loads(Path(os.environ['CARE_ROUND11_TRIAL_FILE']).read_text())['row']
-    if declared['stack']=='F0L':
+    if declared['stack'] in ('F0L','Fplus'):
         rel=Path('scripts/run_phase_c4_4_verified_regime_smoke.sh');target=Path(runtime)/rel
         source=target.read_text();anchor='roslaunch arm_description gazebo_velocity_control.launch '
         if source.count(anchor)!=1:raise RuntimeError('Unknown final Gazebo launch anchor')

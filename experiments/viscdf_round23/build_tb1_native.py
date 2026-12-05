@@ -39,8 +39,16 @@ def build(target,syntax=False):
     deptext=dependencies.read_text()
     forbidden=['brake_bound_b3','brake_table_b3','brake_safety_b3','brake_safety_monitor_b3']
     if any(token in deptext for token in forbidden):raise RuntimeError('B3 reached the final TB1 compiler dependency graph')
+    tokens=shlex.split(deptext.replace('\\\n',' ').split(':',1)[1])
+    source_dependencies={}
+    for token in tokens:
+        dependency=Path(token)
+        if not dependency.is_absolute():dependency=base/dependency
+        dependency=dependency.resolve()
+        if dependency.is_file():source_dependencies[str(dependency)]=sha(dependency)
     save(OUT/'TB1/native_build'/(target+'.json'),dict(file=str(destination),sha256=sha(destination),
         source=str(source),source_sha256=sha(source),dependency_sha256=sha(dependencies),
+        source_dependencies=source_dependencies,
         forbidden_B3_dependencies=[],compile_command=command,link_command=link,
         physical_qualification=False,controller_plugin_replaced=False))
     print('TB1 built',target,sha(destination),flush=True)

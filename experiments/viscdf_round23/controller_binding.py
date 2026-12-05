@@ -122,11 +122,15 @@ def live(output):
     if 'libcare_velocity_controller.so' in loaded:raise RuntimeError('Forbidden expiring controller library loaded')
     gate_attestation=None
     if os.environ.get('CARE_COMMAND_AUDIT_LOG','false')=='true':
-        build=json.loads((OUT/'build/stock_output_gate.json').read_text())
-        gate=Path(build['file']);mapped=[line for line in loaded.splitlines() if str(gate) in line]
+        tb1=os.environ.get('CARE_TB1_ACTUATION_BUILD')
+        if os.environ.get('CARE_STOP_OUTPUT_LATCH')=='true' and tb1:
+            build=json.loads(Path(tb1).read_text());gate=Path(build['stock_gate']);expected_gate=build['stock_gate_sha256']
+        else:
+            build=json.loads((OUT/'build/stock_output_gate.json').read_text());gate=Path(build['file']);expected_gate=build['sha256']
+        mapped=[line for line in loaded.splitlines() if str(gate) in line]
         if not mapped or any('(deleted)' in line or int(line.split()[4])!=gate.stat().st_ino for line in mapped):
             raise RuntimeError('Stock output gate not mapped from the attested inode')
-        if sha(gate)!=build['sha256']:raise RuntimeError('Stock output gate fingerprint changed')
+        if sha(gate)!=expected_gate:raise RuntimeError('Stock output gate fingerprint changed')
         stages={};deadline=time.monotonic()+3
         while True:
             stages={}

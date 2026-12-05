@@ -617,6 +617,10 @@ def install_science(workspace, runtime, tree, row, native):
     if row.get('round') in (15,16) and row.get('host_probe'):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))
+    if row.get('round')==23 and row.get('stack')=='Fplus':
+        from tb1_runtime import install_actor_runtime
+        extra=install_actor_runtime(runtime,row);changes.extend(extra)
+        for relative in extra:paths[str(relative)]=digest(runtime/relative)
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}
     controls = effective_controls(row, runtime, certificate, c5_flags(workspace) if row["stage"] == "c5" else None)
     environment.update(controls["environment"])

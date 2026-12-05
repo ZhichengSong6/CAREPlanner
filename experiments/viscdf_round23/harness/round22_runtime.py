@@ -9,8 +9,7 @@ def install(root,runtime,row,controls):
     tag=Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name;folder=OUT/'windows'/tag;folder.mkdir(parents=True,exist_ok=True)
     for name in ('command_audit','map_use_audit','model_payload_audit','viscdf_audit'):(folder/name).mkdir(exist_ok=True)
     env=controls['environment'];env.update({key:'false' for key in SWITCHES})
-    if row['stack']=='Fplus':raise RuntimeError('TB1 integration and P3 qualification not complete')
-    recorded=row['stack']=='F0L'
+    recorded=row['stack'] in ('F0L','Fplus')
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_MODEL_PAYLOAD_AUDIT_LOG=str(recorded and row['model_payload_audit']).lower(),
         CARE_REHEARSAL_KIND=str(row.get('rehearsal','')),
@@ -29,6 +28,9 @@ def install(root,runtime,row,controls):
         CARE_HOLD_REENTRY='false',CARE_TASK_ATTEMPT_TRACE='false',CARE_PLAN_PHASE_TRACE='false',
         CARE_CONSTRAINT_MULTIPLIERS='false',CARE_TASK_FAILURE_CAPTURE='false',
         CARE_STOCK_GATE_LIBRARY=str(TMP/'libstock_output_gate.so'))
+    if row['stack']=='Fplus':
+        from tb1_runtime import configure
+        configure(folder,env)
     # Only old deployment/clock/identity plumbing is imported. Never install
     # or run the archived612 planning policy, model search, or its windows.
     harness=Path(__file__).resolve().parent;old=WORKTREE/'experiments/viscdf_round22/harness'

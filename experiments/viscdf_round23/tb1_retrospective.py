@@ -6,12 +6,13 @@ from tb1_motion import Motion
 from tb1_materials import LINKS,levers,bin_speed,bins,differences,interpolate
 from tb1_measure import PHYSICS,planned_origin
 
-def run():
+def run(latency_ns_override=None,destination=None):
     from a1_oracle import Oracle
     from stock_compare_score import materials
     folder=OUT/'B3_binding/binding_compare_v3'
     stimuli=json.loads((folder/'stimuli.json').read_text())['rows']
     parameter=json.loads((OUT/'TB1/parameters.json').read_text());motion=Motion();oracle=Oracle();parts,_=materials();lever=levers(oracle,parts)
+    evaluated_latency_ns=parameter['latency_ns'] if latency_ns_override is None else latency_ns_override
     raw=np.memmap(folder/'physics.bin',dtype=PHYSICS,mode='r',shape=((folder/'physics.bin').stat().st_size//PHYSICS.itemsize,))
     rows=[]
     for i,stimulus in enumerate(stimuli):
@@ -27,7 +28,7 @@ def run():
         take=times>=trigger;times=times[take];q=q[take]
         origin=dict(reference_knots=stimulus['old_record']['reference_knots'],decision_ns=trigger,begin_ros_ns=stock['begin_ros_ns'])
         planned_q,planned_v=planned_origin(origin)
-        prediction=motion.predict(planned_q,planned_v,trigger,trigger,[trigger],[planned_v],latency_ns=parameter['latency_ns'])
+        prediction=motion.predict(planned_q,planned_v,trigger,trigger,[trigger],[planned_v],latency_ns=evaluated_latency_ns)
         predicted=interpolate(prediction['times_ns'],prediction['q'],times)
         errors=differences(oracle,parts,predicted,q);indices=bins(bin_speed(lever,planned_v[None]))[0]
         limits=np.asarray([np.nan if parameter['e_m'][link][indices[j]] is None else parameter['e_m'][link][indices[j]] for j,link in enumerate(LINKS)])
@@ -42,8 +43,8 @@ def run():
             checked_until_ns=int(times[-1]),source_role='Known planning-reference origin, with the same combined normal/stop tube used by S1. Old received-command ordering is not represented as issued-command evidence.'))
     result=dict(passed=len(rows)==3 and {r['old_trial'] for r in rows}=={125,69,104} and all(r['covered'] for r in rows),
         rows=rows,parameter_sha256=sha(OUT/'TB1/parameters.json'),physics_sha256=sha(folder/'physics.bin'),
-        source_role='planning_reference',monitor_role_old_producer_order_available=False)
-    save(OUT/'TB1/retrospective.json',result)
+        source_role='planning_reference',monitor_role_old_producer_order_available=False,evaluated_latency_ns=evaluated_latency_ns)
+    save(destination or OUT/'TB1/retrospective.json',result)
     print('TB1 stock retrospective',result['passed'],[(r['old_trial'],r['failed_checks']) for r in rows],flush=True)
     return result
 

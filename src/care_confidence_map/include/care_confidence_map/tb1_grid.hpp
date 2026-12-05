@@ -22,7 +22,8 @@ struct Grid {
       throw std::runtime_error("Invalid TB1 grid metadata");
     nx=p->height;ny=p->width;nz=p->fields[4].count;double meta[4];std::memcpy(meta,p->data.data(),32);
     origin=Eigen::Vector3d(meta[0],meta[1],meta[2]);resolution=meta[3];
-    if(!origin.allFinite()||!std::isfinite(resolution)||std::abs(resolution-.05)>1e-12||nx!=38||ny!=38||nz!=23)
+    if(!origin.allFinite()||(origin-Eigen::Vector3d(-.95,-.95,0.)).cwiseAbs().maxCoeff()>1e-12||
+       !std::isfinite(resolution)||std::abs(resolution-.05)>1e-12||nx!=38||ny!=38||nz!=23)
       throw std::runtime_error("Unexpected TB1 measured lattice");
     for(int x=0;x<nx;++x)for(int y=0;y<ny;++y){
       std::memcpy(meta,&p->data[x*p->row_step+y*p->point_step],32);
