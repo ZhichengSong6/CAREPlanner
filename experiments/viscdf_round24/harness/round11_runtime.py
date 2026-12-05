@@ -71,7 +71,7 @@ def trial(workspace, tag):
         return None
     declared = load(Path(pathname))
     row = declared["row"]
-    study = "viscdf_round24" if row.get("round")==23 else "viscdf_round22" if row.get("round")==22 else "612_round"+str(row.get("round",11))
+    study = "viscdf_round24" if row.get("round")==24 else "viscdf_round22" if row.get("round")==22 else "612_round"+str(row.get("round",11))
     pr = Path(os.environ.get('CARE_ROUND24_REGISTRATION_FILE',str(workspace / STUDY / study / row.get("series", row["stage"]) / "preregistration.json")))
     if (
         declared["tag"] != tag
@@ -161,7 +161,7 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
-    if (row.get('round') in (13,15,22,23) or (row.get('round')==19 and row.get('pipeline')=='phase_e')) and row.get('diagnostic_prior'):
+    if (row.get('round') in (13,15,22,23,24) or (row.get('round')==19 and row.get('pipeline')=='phase_e')) and row.get('diagnostic_prior'):
         return 'round12_1227_postarm'
     if row.get('cross_current_map'):
         return 'common_291'
@@ -209,10 +209,10 @@ def install_registration(workspace, folder, window, row):
         study = (
             workspace / "outputs/r1_full48_repaired_20261110/baseline/fixed/scenes.json"
         )
-        if row.get('round') in (22,23) and not study.exists() and not Path(str(study)+'.gz').exists():
+        if row.get('round') in (22,23,24) and not study.exists() and not Path(str(study)+'.gz').exists():
             study=workspace/'outputs/r1_full48_preparation_20261109/baseline/fixed/scenes.json'
         original = json_file(study)[0]["configurations"][row["scene"]]
-        if row.get('round') in (22,23):
+        if row.get('round') in (22,23,24):
             expected={'detour_box':'5f1ee4dd3ffd52ce46699eadd42b1100ff228df88c07d90cd0d6b9849d1421fa',
                       'nonblocking_box':'c422d45bd725c82592bfdc26e6363abb961c5db32fb2b4f4050f5abebaf7c60c'}
             if original['world_sha256']!=expected[row['scene']]:raise RuntimeError('Historical development scene changed')
@@ -291,7 +291,7 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 19:
         from round19_runtime import install as install_round19
         install_round19(workspace,runtime,row,controls)
-    if row.get('round') in (22,23):
+    if row.get('round') in (22,23,24):
         from round22_runtime import install as install_round22
         install_round22(workspace,runtime,row,controls)
     if row["stage"] == "d":
@@ -540,7 +540,7 @@ def install_science(workspace, runtime, tree, row, native):
         extra=['/care_planner/confidence_map/tracking_evidence',*C_TOPICS]
         if row.get('round')==16 and row.get('intervention')=='F':
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg'])
-        if row.get('round') in (17,18,19,20,21,22,23):
+        if row.get('round') in (17,18,19,20,21,22,23,24):
             extra.extend(['/care_planner/local_planner/replan_request/invariant','/rosout_agg',
                 '/care_planner/rolling_task/route_proposal','/care_planner/rolling_task/observed_route'])
         if row.get('record_map_points'):extra.append('/care_planner/confidence_map/points')
@@ -590,7 +590,7 @@ def install_science(workspace, runtime, tree, row, native):
         helper=Path('scripts/round13_cross_ready.py')
         put(runtime,helper,(Path('/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612')/helper).read_bytes(),0o755)
         changes.append(helper)
-    if row.get('round') in (22,23):
+    if row.get('round') in (22,23,24):
         from round22_runtime import install_goal_observer
         changes.extend(install_goal_observer(runtime,row))
     importer = Path(__file__).with_name("round11_preflight_import.py")
@@ -617,7 +617,7 @@ def install_science(workspace, runtime, tree, row, native):
     if row.get('round') in (15,16) and row.get('host_probe'):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))
-    if row.get('round')==23 and row.get('stack')=='Fplus':
+    if row.get('round')==24 and row.get('stack')=='Fplus':
         from tb1_runtime import install_actor_runtime
         extra=install_actor_runtime(runtime,row);changes.extend(extra)
         for relative in extra:paths[str(relative)]=digest(runtime/relative)

@@ -115,6 +115,7 @@ class Safety {
   }
 
   Audit audit(const trajectory_msgs::JointTrajectory& message,double now){
+    if(errors_.role()=="M")throw std::runtime_error("Reference signoff must use TB2-S, never TB2-M");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);Audit result;int budget=100000;
     try{
       const auto grid=snapshot(now);result.snapshot=grid.wire;result.snapshot_version=grid.version;
@@ -158,6 +159,7 @@ class Safety {
   // performs that comparison in the output-chain stop-file critical section.
   double predictClearance(const State& state,std::int64_t decision,const std::vector<Command>& history,double now,double* map_stamp=nullptr,
       std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr){
+    if(errors_.role()=="S")throw std::runtime_error("Execution audit/monitor must use TB2-M");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);const auto grid=snapshot(now);
     if(map_stamp)*map_stamp=grid.wire->header.stamp.toSec();if(map_version)*map_version=grid.version;
     if(exact_map_stamp)*exact_map_stamp=grid.wire->header.stamp.toNSec();
@@ -172,6 +174,7 @@ class Safety {
   // distances are explicitly capped at h, never presented as an exact larger
   // separation. Unsafe values are conservative enclosure lower bounds.
   StopForecast counterfactual(const State& state,std::int64_t decision,const std::vector<Command>& history,const Grid& grid){
+    if(errors_.role()=="S")throw std::runtime_error("Measured-state forecast must use TB2-M, never TB2-S");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);StopForecast result;
     result.prediction=care_tb1::predict(state,decision,history,errors_.parameters());
     std::map<std::string,double> tube,raw;

@@ -12,7 +12,7 @@ from cf_tb1 import NEW,XG,WINDOWS
 from tb2_forecast import Forecast
 
 
-def run(tags):
+def run(tags,retention_replay=False):
     spec=importlib.util.spec_from_file_location('_tb2_S_causal_reader',WORKTREE/'experiments/viscdf_round23/cf_tb1.py')
     reader=importlib.util.module_from_spec(spec);spec.loader.exec_module(reader)
     def only_new(path,value):save(OUT/'CF_S/native_evidence'/Path(path).relative_to(R23/'CF'),value)
@@ -22,11 +22,12 @@ def run(tags):
     from a1_oracle import Oracle
     oracle=Oracle()
     for tag in tags:
-        destination=OUT/'CF_S'/tag/'result_v3.json'
+        destination=OUT/'CF_S'/tag/('result_retention.json' if retention_replay else 'result_v3.json')
         if destination.exists():
             cached=json.loads(destination.read_text())
             if cached.get('complete') and cached.get('e_S_sha256')==model.parameter_sha256:continue
-        with np.load(R23/'CF'/tag/'bag_inputs.npz') as z:
+        inputfile=OUT/'retention_staging'/tag/'decoded_cf_inputs.npz' if retention_replay else R23/'CF'/tag/'bag_inputs.npz'
+        with np.load(inputfile) as z:
             grids=z['grids'].copy();stamps=z['grid_stamp_ns'].copy();joint=z['joint'].copy()
         folder,start,end,target,clock=reader.context(tag)
         source=OUT/'retention_staging'/tag/'commits.json';commits=json.loads(source.read_text());rows=[]
@@ -87,7 +88,9 @@ def run(tags):
             publication_fallback_commits=sum('publication-time alternatives' in r['map_binding'] for r in rows),
             rows=rows,scope='TB2-S diagnostic only, whole submitted reference plus all10ms stop-origin intervals. Native20mm VBC/10mm GCDF remain independent. Legacy callback/order ambiguity is explicit, not a unique DR claim.')
         save(destination,summary);print('CF_S completed',tag,n,summary['rejection_fraction_interval'],flush=True)
-    save(OUT/'CF_S/index.json',dict(tags=tags,e_S_sha256=model.parameter_sha256,diagnostic_only=True))
+    save(OUT/'CF_S'/('retention_index.json' if retention_replay else 'index.json'),dict(tags=tags,e_S_sha256=model.parameter_sha256,diagnostic_only=True))
 
 if __name__=='__main__':
-    with allocation('TB2 CF_S actual commit audit offline'):run(sys.argv[1:] or WINDOWS+XG+NEW)
+    retained='--retention-replay' in sys.argv
+    tags=[s for s in sys.argv[1:] if s!='--retention-replay']
+    with allocation('TB2 CF_S actual commit audit offline'):run(tags or (NEW if retained else WINDOWS+XG+NEW),retention_replay=retained)

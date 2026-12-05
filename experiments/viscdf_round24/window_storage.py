@@ -44,7 +44,7 @@ def maintain(tag):
         bag.unlink()
     save(folder/'duplicate_raw_deleted.json',dict(removed=removed,unique_raw_payloads_deleted=False))
     paths=[retained,folder/'physics.bin',*folder.glob('float_map.*'),folder/'initial_native_state.npy',folder/'bootstrap.json',
-           folder/'live_attestation.json',folder/'stop.latch',*folder.glob('stop.latch.events.bin'),folder/'supervisor_heartbeat.jsonl',folder/'supervisor_live.json',folder/'arm_events.jsonl',*folder.glob('command_audit/*'),*folder.glob('viscdf_audit/*'),*folder.glob('map_use_audit/*'),*folder.glob('model_payload_audit/*')]
+           folder/'live_attestation.json',folder/'stop.latch',*folder.glob('stop.latch.events.bin'),folder/'supervisor_heartbeat.jsonl',folder/'supervisor_live.json',folder/'arm_events.jsonl',*folder.glob('command_audit/*'),*folder.glob('viscdf_audit/*'),*folder.glob('map_use_audit/*'),*folder.glob('model_payload_audit/*'),*folder.glob('sensor_write_audit/*')]
     rows=[dict(file=str(p),sha256=sha(p),bytes=p.stat().st_size) for p in dict.fromkeys(paths) if p.exists()]
     save(folder/'minimum_raw_manifest.json',dict(tag=tag,files=rows,logical_bytes=sum(r['bytes'] for r in rows),
          all_numerical_map_frames_retained=True,raw_bag_and_CSVs_retained_in_zip=True,delete_after_report_only=True))

@@ -55,3 +55,24 @@ def binding(receipt, q, points, sensor, mask):
         and all(type(receipt.get(k)) is bool for k in ('fov_pass', 'los_pass', 'final_pass')))
     return dict(valid=bool(valid), reason='exact_native_receipt' if valid else 'native_filter_target_mismatch',
         pid=receipt['pid'], sequence=receipt['sequence'])
+
+def hybrid_receipt(hybrid, sensor, q):
+    """Mirror the native candidate pool's declared first-per-sensor order."""
+    if not enabled():return None
+    import numpy as np
+    choices=[(hybrid.get('selected_sensor_id'),hybrid.get('selected_q_vis'),hybrid.get('selected_filter_receipt'))]
+    choices += [(r.get('selected_sensor_id'),r.get('selected_q_vis'),r.get('selected_filter_receipt'))
+                for r in hybrid.get('native_alternatives',[]) if r.get('accepted')]
+    choices += [(r.get('sensor_id'),r.get('q_candidate'),r.get('geometry',{}).get('audit_filter_receipt'))
+                for r in hybrid.get('attempts',[]) if r.get('geometry',{}).get('accepted')]
+    for sid,pose,receipt in choices:
+        if sid==sensor:
+            return receipt if np.array_equal(np.asarray(pose),np.asarray(q)) else None
+    return None
+
+def carry_shared(first, shared, region_id):
+    if not enabled():return
+    proposed=shared.get('audit_filter_receipts_by_region',{}).get(str(region_id))
+    args=(first['q_vis'],first['points'],first.get('per_sensor_selected_sensor_id',-1),first.get('q_vis_joint_mask'))
+    if binding(proposed,*args)['valid']:first['audit_filter_receipt']=proposed
+    elif not binding(first.get('audit_filter_receipt'),*args)['valid']:first['audit_filter_receipt']=None

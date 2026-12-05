@@ -1,0 +1,127 @@
+"""Strict per-window LOG qualification. Missing values never become zero hits."""
+import csv,json,math,sys
+from pathlib import Path
+import numpy as np
+from round24_common import *
+from direct_identity import bind,fields
+
+def read(path):return [json.loads(s) for s in Path(path).open() if s.strip()]
+def numeric_array(value,shape):
+    a=np.asarray(value)
+    return bool(a.shape==shape and np.issubdtype(a.dtype,np.number) and np.isfinite(a).all())
+
+def qualify(tag):
+    folder=OUT/'windows'/tag;result=json.loads((folder/'result.json').read_text());prepared=json.loads((folder/'prepared.json').read_text())
+    registry=json.loads(Path(prepared['environment']['CARE_ROUND24_REGISTRATION_FILE']).read_text());mode=registry['rows'][prepared['index']]['report_stack']
+    clock=result['clock'];lo=int(clock['arm_clock_ns']);hi=lo+60_000_000_000
+    errors=[];columns={};expected={
+        'reached':bool,'final_distance_cm':float,'near_static_before_success_s':float,'waiting_count':int,
+        'longest_stagnation_before_success_s':float,'d_min_m':float,'penetration_upper_mm':float,
+        'moving_contact_frames':int,'original_continuations':int,'observation_count':int,'observation_arrivals':int,
+        'observation_hits':int,'prior_dependency_cells':int,'S6_passed':bool,
+        'S1_rejections':int,'monitor_brakes':int,'monitor_mean_recovery_s':float,
+        'selected_then_seen_any':int,'selected_then_seen_sensor':int,
+        'selected_then_seen_any_censored':int,'selected_then_seen_sensor_censored':int}
+    for name,typ in expected.items():
+        value=result.get(name);good=type(value) is typ and (typ is not float or math.isfinite(value))
+        columns[name]=good
+        if not good:errors.append('missing/type-invalid result column '+name)
+    if result.get('reached'):
+        columns['arrival_sim_s']=type(result.get('arrival_sim_s')) in (int,float) and math.isfinite(result['arrival_sim_s'])
+        if not columns['arrival_sim_s']:errors.append('missing reached arrival time')
+    else:columns['arrival_sim_s']='explicit not_reached'
+    brake=result.get('brake_categories',{});columns['brake_categories']=set(brake)=={str(i) for i in range(1,8)} and all(type(x)is int for x in brake.values())
+    if not columns['brake_categories']:errors.append('missing seven brake categories')
+    columns['CF_M_brake_fraction_interval']=numeric_array(result.get('CF_M_brake_fraction_interval'),(2,))
+    if not columns['CF_M_brake_fraction_interval']:errors.append('Missing CF_M fraction')
+    query_rows={};query_count=0;planner_pairs=0;query_sources={};query_files=[]
+    for path in sorted((folder/'viscdf_audit').glob('queries_*.jsonl')):
+        query_files.append(str(path));previous=0
+        for row in read(path):
+            if type(row.get('sequence'))is not int or row['sequence']!=previous+1:errors.append('query sequence gap '+path.name)
+            previous=row['sequence'];pid=row.get('pid');key=(pid,row['sequence'])
+            if key in query_rows:errors.append('duplicate actual query identity')
+            x=np.asarray(row.get('inputs_p_then_q'));heads=row.get('head_ids',[])
+            good=x.ndim==2 and x.shape[1]==10 and len(x)>0 and np.isfinite(x).all() and len(heads)>0 and len(set(heads))==len(heads) and all(type(h)is int and 0<=h<=8 for h in heads)
+            try:y=np.asarray(row['outputs']).reshape(len(x),len(heads));good=bool(good and np.isfinite(y).all())
+            except (ValueError,KeyError):good=False
+            if not good:errors.append('incomplete query payload '+str(key))
+            query_rows[key]=row
+            if row.get('ros_ns')is not None and lo<=row['ros_ns']<=hi:
+                query_count+=1;query_sources[row.get('source','missing')]=query_sources.get(row.get('source','missing'),0)+1
+                if row.get('role')!='selected_pose_measurement':planner_pairs+=len(x)
+    if not query_files:errors.append('model query logger was never enrolled')
+    filters={};filter_count=0
+    for path in sorted((folder/'viscdf_audit').glob('filters_*.jsonl')):
+        previous=0
+        for r in read(path):
+            key=(r.get('pid'),r.get('sequence'))
+            if r.get('sequence')!=previous+1 or key in filters:errors.append('non-unique native filter '+str(key))
+            previous=r['sequence'];filters[key]=r;filter_count+=1
+            if not all(type(r.get(k))is bool for k in ('fov_pass','los_pass','final_pass')):errors.append('native FOV/LOS/final filter fields missing')
+    selected=[];selection_ids=set();measurement_ids=set()
+    for path in sorted((folder/'viscdf_audit').glob('selected_*.jsonl')):
+        for r in read(path):
+            if r.get('ros_ns')is None or not lo<=r['ros_ns']<=hi:continue
+            selected.append(r);sid=r.get('selection_event');measurement=(r.get('pid'),r.get('measurement_query_sequence'))
+            if type(sid)is not str or sid in selection_ids:errors.append('unbound or duplicate selected event')
+            selection_ids.add(sid)
+            if measurement in measurement_ids:errors.append('multiple selections claim one measurement query')
+            measurement_ids.add(measurement);query=query_rows.get(measurement)
+            q=np.asarray(r.get('q'));p=np.asarray(r.get('points'));n=len(p) if p.ndim==2 else 0
+            if not numeric_array(r.get('q'),(7,)) or not numeric_array(r.get('points'),(n,3)) or not n or not numeric_array(r.get('heads'),(n,9)):errors.append('invalid D4 q/point/nine-head fields')
+            if query is None or query.get('role')!='selected_pose_measurement' or not np.array_equal(np.asarray(query.get('outputs')),np.asarray(r.get('heads'))):errors.append('D4 measurement is not uniquely bound to its actual query')
+            receipt=r.get('analytical_filters');binding=r.get('filter_binding',{})
+            if not isinstance(receipt,dict) or not binding.get('valid'):
+                errors.append('D4 lacks exact native filter receipt '+str(sid));continue
+            key=(receipt.get('pid'),receipt.get('sequence'))
+            if filters.get(key)!=receipt:errors.append('D4 carried filter differs from native producer receipt')
+    emissions=[];enrolled=False
+    for path in (folder/'viscdf_audit').glob('target_emissions_*.jsonl'):
+        for r in read(path):
+            if r.get('kind')=='enrolled':enrolled=True;continue
+            if r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi:
+                emissions.append(r)
+                if r.get('selection_event') not in selection_ids:errors.append('target emission lacks direct selected event')
+    if not enrolled:errors.append('observation emission logger not enrolled')
+    if any(not any(e.get('selection_event')==r.get('selection_event') for e in emissions) for r in selected):errors.append('selection has no completed native target publication')
+    controls=json.loads((folder/'effective_controls.json').read_text())
+    if mode=='AV-N':
+        if emissions:errors.append('AV-N emitted an observation target')
+        if controls.get('CARE_AV_NO_VIEW_SEARCH')!='true':errors.append('AV-N switch was not active')
+    if mode=='AV-A':
+        backend=read(folder/'viscdf_audit/backend.jsonl')
+        if not backend or any(r.get('neural_loads',0) or r.get('neural_forwards',0) for r in backend):errors.append('AV-A used a neural scoring backend')
+        if controls.get('CARE_AV_ANALYTIC_SCORE')!='true':errors.append('AV-A switch was not active')
+        if any(r.get('kind')=='AVA_score' and r.get('source')!='analytic_fov_los' for r in backend):errors.append('AV-A score source not analytical')
+        if registry['rows'][prepared['index']].get('rehearsal') and not any(r.get('kind')=='AVA_score' for r in backend):errors.append('AV-A rehearsal produced no actual analytical scoring evidence')
+    d4=json.loads((OUT/'VisCDF_online'/tag/'D4.json').read_text())
+    from sensor_write_results import load as sensor_writes
+    sensor_rows,sensor_receipts=sensor_writes(folder)
+    if not d4.get('sensor_write_receipts'):errors.append('Missing accepted-FREE provenance receipts')
+    if d4['selections']!=len(selected):errors.append('D4 offline rows do not cover every selected event')
+    if not d4['all_arrivals_have_O2_O3_O4']:errors.append('arrived D4 lacks complete O2/O3/O4')
+    joined=json.loads((folder/'map_receipt_join.json').read_text());links=[];summaries=[]
+    for path in (folder/'map_use_audit').glob('evaluation_links_*.events'):links+=read(path)
+    raw=Path(result['raw_run_directory'])
+    for node,name in [('/trajectory_vbc_selector_node','candidate_vbc_summary.csv'),('/execution_vbc_audit/trajectory_vbc_selector_node','execution_vbc_summary.csv')]:
+        with (raw/name).open() as f:
+            for row in csv.DictReader(f):
+                if not lo<=int(row['%time'])<=hi:continue
+                value=fields(','.join([row.get('field.data','')]+row.get(None,[])))
+                # Protocol/absent-input diagnostics are not completed signoffs.
+                if 'trajectory_stamp_ns' not in value:continue
+                summaries.append(dict(node=node,fields=value))
+    direct=bind(summaries,links,joined['rows']);save(folder/'signoff_snapshot_join.json',direct)
+    if not joined['passed'] or not direct['passed']:errors+=['DR: '+e for e in direct['errors']];errors+=[] if joined['passed'] else ['server/client snapshot receipt binding failed']
+    if not summaries:errors.append('no completed verifier summaries recorded')
+    result=dict(tag=tag,qualified=not errors,mode=mode,columns=columns,errors=errors,query_files=query_files,
+        D3_actual_query_records=query_count,D3_planner_pairs=planner_pairs,query_sources=query_sources,
+        native_filter_candidates=filter_count,nonempty_filter_fields=filter_count,
+        D4_selections=len(selected),target_publications=len(emissions),direct_DR_unbound=direct['ambiguous_or_unbound'],
+        interpretation='Zero selected rows/targets in AV-N is an explicitly observed empty dataset, not missing data. Unarrived D4 optical outcomes are typed not_arrived, never guessed true/false.')
+    save(folder/'record_qualification.json',result);print('LOG',tag,result['qualified'],'D4',len(selected),'DR errors',result['direct_DR_unbound'],flush=True)
+    return result
+
+if __name__=='__main__':
+    result=qualify(sys.argv[1]);raise SystemExit(0 if result['qualified'] else 2)

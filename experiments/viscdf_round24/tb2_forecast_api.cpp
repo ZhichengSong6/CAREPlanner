@@ -37,6 +37,11 @@ extern "C" int tb1_forecast(const double* q,const double* dq,std::int64_t state_
     result[3]=forecast.raw.point.x();result[4]=forecast.raw.point.y();result[5]=forecast.raw.point.z();
     result[6]=forecast.raw.proof_budget_remaining;result[7]=forecast.tube.proof_budget_remaining;
     for(int j=0;j<7;++j)result[8+j]=engine->errors().speed(names[j],forecast.prediction.decision_command);
+    const auto tube_link=std::find(names.begin(),names.end(),forecast.tube.link);
+    result[15]=tube_link==names.end()?-1.:double(tube_link-names.begin());
+    for(int j=0;j<3;++j)result[16+j]=forecast.tube.point[j];
+    result[19]=forecast.tube.distance_m;result[20]=forecast.tube.required_m;
+    result[21]=forecast.tube.origin_interval_pad_m;result[22]=forecast.tube.time_s;
     return 0;
   }catch(const std::exception& e){error=e.what();return 1;}
 }

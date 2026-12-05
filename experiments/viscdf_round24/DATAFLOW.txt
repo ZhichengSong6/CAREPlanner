@@ -12,6 +12,9 @@ parameter dump; constructor defaults are not evidence of deployed parameters.
 AV-N skips acquisition generation before obligation creation. Passive map updates
 continue and ordinary SCP can replan the task; original safety checks may hold or
 reject it. It never declares an observation complete to bypass a safety check.
-AV-A interpretation question remains pending: the frozen candidate optimizer
-itself uses learned gradients. Identical candidate poses and no learned scoring
-cannot both be promised. No AV-A formal window is authorized by a guessed reply.
+AV-A interpretation was explicitly approved by the user in this conversation:
+retain seeds, search flow, iteration counts, budgets, triggers and native filter
+parameters; replace values/gradients with the same analytic FOV/LOS model.
+The candidate poses can consequently differ. No learned model is loaded in AV-A.
+The native filter has discontinuous occlusion boundaries; the LOS-capped score
+uses a zero subgradient there, which must be disclosed with the ablation result.

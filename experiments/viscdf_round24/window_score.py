@@ -132,7 +132,7 @@ def score(tag):
     s6.update(passed=not s6['violations'],samples=len(q),mask_sha256=sha(maskfile));save(dest/'S6.json',s6)
     # A snapshot join is meaningful only for saved signoffs. F0 native full
     # maps remain retained, while the new B3 audit stream is correctly absent.
-    result=dict(tag=tag,case=row['case'],stack=row['stack'],scene=row['scene'],valid=True,
+    result=dict(tag=tag,case=row['case'],stack=row['report_stack'],scene=row['scene'],valid=True,
         reached=bool(native.get('task_success')),arrival_sim_s=native.get('time_to_success_s'),final_distance_cm=100*native['final_position_error_m'],
         near_static_s=near,longest_near_static_s=longest,near_static_before_success_s=near_before,longest_stagnation_before_success_s=stall_before,
         braking_layer_limited_s=0.,brake_categories=categories,brake_category_scope='TB1 disabled in F0L; native stops retained separately',waiting_count=wait_count,

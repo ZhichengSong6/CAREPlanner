@@ -36,13 +36,16 @@ class Forecast:
         if q.shape!=(7,) or dq.shape!=(7,) or commands.shape!=(len(times),7):raise ValueError('TB1 native adapter dimensions')
         return q,dq,times,commands
     def evaluate(self,q,dq,state_ns,decision_ns,times,commands,states):
+        if self.role!="M":raise RuntimeError("Measured-state monitoring requires M")
         q,dq,times,commands=self.inputs(q,dq,times,commands);states=np.ascontiguousarray(states,np.uint8).reshape(-1)
         if states.shape!=(33212,):raise ValueError('TB1 lattice dimensions')
-        result=np.empty(15,float)
+        result=np.empty(23,float)
         if self.library.tb1_forecast(q,dq,state_ns,decision_ns,times,commands,len(times),states,result):self.failure()
         return dict(raw_lower_m=float(result[0]),tube_lower_m=float(result[1]),blocker_link_index=int(result[2]),
             blocker_point=result[3:6].tolist(),raw_budget_remaining=int(result[6]),tube_budget_remaining=int(result[7]),
-            geometric_source_speed_upper_mps=result[8:15].tolist())
+            geometric_source_speed_upper_mps=result[8:15].tolist(),tube_blocker_link_index=int(result[15]),
+            tube_blocker_point=result[16:19].tolist(),tube_blocker_distance_m=float(result[19]),
+            tube_blocker_required_m=float(result[20]),tube_origin_interval_pad_m=float(result[21]),tube_trajectory_time_s=float(result[22]))
     def boundary(self,q,dq,state_ns,decision_ns,times,commands,seed):
         q,dq,times,commands=self.inputs(q,dq,times,commands);result=np.empty(4,float)
         code=self.library.tb1_boundary(q,dq,state_ns,decision_ns,times,commands,len(times),seed,result)
@@ -50,6 +53,7 @@ class Forecast:
         if code:self.failure()
         return dict(point=result[:3].tolist(),cell=int(result[3]))
     def audit(self,relative_ns,q,v,states,now=1_000_000_000):
+        if self.role!="S":raise RuntimeError("Reference signoff requires S")
         relative_ns=np.ascontiguousarray(relative_ns,np.int64);q=np.ascontiguousarray(q,float);v=np.ascontiguousarray(v,float)
         states=np.ascontiguousarray(states,np.uint8).reshape(-1)
         if q.shape!=(len(relative_ns),7) or v.shape!=q.shape or states.shape!=(33212,):raise ValueError('TB1 reference adapter dimensions')

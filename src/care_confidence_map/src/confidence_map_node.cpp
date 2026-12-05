@@ -1612,7 +1612,7 @@ private:
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
     const bool sensor_audit = care_confidence_map::SensorFreeAudit::enabled();
     std::vector<std::uint32_t> sensor_free_mask(sensor_audit ? grid_points_.size() : 0, 0);
-    std::vector<std::pair<std::uint32_t,std::uint32_t>> accepted_sensor_free;
+    std::vector<care_confidence_map::SensorFreeAudit::Record> accepted_sensor_free;
     auto audit_free_ray = [&](int index,int sensor) {
       if(sensor_audit && sensor>=0 && sensor<8) sensor_free_mask.at(index)|=std::uint32_t(1)<<sensor;
     };
@@ -2114,7 +2114,7 @@ private:
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
         if(sensor_audit && gp.occupancy<=.5f)
-          accepted_sensor_free.emplace_back(static_cast<std::uint32_t>(i),sensor_free_mask[i]);
+          accepted_sensor_free.push_back({stamp.toNSec(),ros::Time::now().toNSec(),snapshot_revision_,static_cast<std::uint32_t>(i),sensor_free_mask[i]});
         if(prior_trace && gp.occupancy<=.5f) {
           if(!prior_first_main_[i]) {prior_first_main_[i]=stamp.toNSec();prior_main_updates.push_back(i);}
           const bool finite=(free_mask[i]&care_confidence_map::RayFreeProvenance::finite) &&
@@ -2125,7 +2125,7 @@ private:
       }
     }
 
-    care_confidence_map::SensorFreeAudit::packet(stamp.toNSec(), accepted_sensor_free);
+    care_confidence_map::SensorFreeAudit::packet(accepted_sensor_free);
     // CARE_GUARD_READONLY_BEGIN
     if(map_pipeline_diagnostics_)for(int head=0;head<8;++head)
       ROS_INFO_STREAM("[NEAR_GUARD_COUNTS] source_ns=" << stamp.toNSec() << " head=" << head

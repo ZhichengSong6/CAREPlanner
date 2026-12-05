@@ -170,6 +170,9 @@ def select_native(runtime,points,hybrid,context,client):
             selected.update(selected_sensor_id=row['sensor_id'],selected_q_vis=row['q'],selected_joint_mask=row['mask'],
                 selected_sensor_frame=DEFAULT_SENSOR_FRAMES[row['sensor_id']],
                 selected_rank=hybrid.get('ranking',[]).index(row['sensor_id'])+1 if row['sensor_id'] in hybrid.get('ranking',[]) else -1)
+            from viscdf_filter_audit import enabled as audit_enabled,hybrid_receipt
+            if audit_enabled():
+                selected['selected_filter_receipt']=hybrid_receipt(hybrid,row['sensor_id'],row['q'])
             diagnostic['selected_by']='native_prefix_progress'
         diagnostic['selected_sensor_id']=selected['selected_sensor_id']
     except Exception as exc:diagnostic['error']=str(exc)

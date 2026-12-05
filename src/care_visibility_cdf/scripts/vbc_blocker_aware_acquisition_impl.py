@@ -1333,6 +1333,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             live["last_geometry_match_source"] = (
                 "persistent_family_qvis_regenerated")
             live["last_seen_ros_s"] = now_s
+            from viscdf_filter_audit import carry_selected
+            carry_selected(live,result.get('per_sensor_hybrid',{}))
             live["q_vis"] = q_vis.copy()
             live["q_zero"] = q_zero.copy()
             live["deadline_abs_s"] = deadline_abs
@@ -2400,6 +2402,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             sid = int(proposal.get('per_sensor_selected_sensor_id', -1))
             if sid >= 0:
                 geometry = self._per_sensor_runtime._candidate_geometry(points, q_vis, sid)
+                from viscdf_filter_audit import enabled as audit_enabled
+                if audit_enabled():
+                    proposal.setdefault('audit_filter_receipts_by_region',{})[str(ob['id'])]=geometry.get('audit_filter_receipt')
                 # Physical proposal geometry owns steering quality; learned
                 # values remain diagnostics. Actual confidence owns completion.
                 return (0. if geometry['accepted'] else math.inf), f_min
@@ -2512,6 +2517,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                             slacks[oid] <= 1e-9
                             for oid in active):
                         cache = {
+                            **({'audit_filter_receipts_by_region': result.get('audit_filter_receipts_by_region',{})}
+                               if os.environ.get('CARE_VISCDF_AUDIT_LOG','false')=='true' else {}),
                             "target_member_regions": [observation_region_token(by_id[oid]) for oid in active],
                             "target_solver_points": points.tolist(),
                             "q_vis": qv.copy(),
@@ -2670,6 +2677,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             first["shared_solution_mode"] = str(shared["mode"])
             first["target_member_regions"] = list(shared["target_member_regions"])
             first["target_solver_points"] = list(shared["target_solver_points"])
+            from viscdf_filter_audit import carry_shared
+            carry_shared(first,shared,active_id)
 
         rest = [by_id[oid] for oid in priority_order if oid != active_id]
         return [first] + rest
