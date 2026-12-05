@@ -90,10 +90,14 @@ def replay(tag):
     selected3=[r['selected_then_seen_3s'] for r in d4['rows']]
     def count(key,value):return sum(v is value for r in selected3 for v in (r[key] or []))
     got.update(observation_count=d4['selections'],observation_arrivals=d4['arrivals'],observation_hits=sum(r.get('pose_hit')is True for r in d4['rows']),selected_then_seen_any=count('any_sensor',True),selected_then_seen_sensor=count('selected_sensor',True),selected_then_seen_any_censored=count('any_sensor',None),selected_then_seen_sensor_censored=count('selected_sensor',None),map_receipts_pass=joined['passed'],D4_all_arrivals_complete=d4['all_arrivals_have_O2_O3_O4'])
-    if got['stack']not in ('F0L','AV-N','AV-A'):raise RuntimeError('F+ retention postprocessor must be independently added')
     controls=json.loads((folder/'effective_controls.json').read_text())
-    if any(controls[k]!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR')):raise RuntimeError('Unexpected safety mode')
-    got.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S');save(folder/'result.json',got)
+    if got['stack']in('F0L','AV-N','AV-A'):
+        if any(controls[k]!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR')):raise RuntimeError('Unexpected safety mode')
+        got.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S')
+    else:
+        from p3_window_evidence import apply
+        apply(folder,got,controls)
+    save(folder/'result.json',got)
     cfroot=root/'CF'/tag;cfroot.mkdir(parents=True,exist_ok=True)
     target=cfroot/'bag_inputs.npz'
     if not target.exists():target.symlink_to(packet/'decoded_cf_inputs.npz')

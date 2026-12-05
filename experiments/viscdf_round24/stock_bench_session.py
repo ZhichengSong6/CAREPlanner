@@ -36,9 +36,14 @@ class StockBench:
         self.build=json.loads((OUT/'P3/actuation.json').read_text())
         if self.build['final_build_sha256']!=sha(OUT/'P3/final_build.json'):raise RuntimeError('Different frozen candidate actuation')
         self.final=json.loads((OUT/'P3/final_build.json').read_text());self.final_sha=sha(OUT/'P3/final_build.json')
+        for role in('M','S'):
+            if self.final['role_sha256'][role]!=sha(OUT/'TB2'/('e_'+role+'.json')):raise RuntimeError('Never pool physical trials across TB2 parameter tables')
         reader=json.loads((OUT/'qualification/TB2_M_reader.json').read_text())
         if reader.get('qualified')is not True or reader.get('online_library_sha256')!=self.final['actors']['online']['sha256']:
             raise RuntimeError('Physical bench must use the independently qualified final M reader')
+        pending=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
+        if pending.get('qualified')is not True or pending.get('online_library_sha256')!=self.final['actors']['online']['sha256']or pending.get('full_pending21_history')is not True:
+            raise RuntimeError('Actual full pending21ms M reader window not qualified')
         for name,record in self.final['actors'].items():
             if sha(record['file'])!=record['sha256']:raise RuntimeError('Frozen bench actor changed '+name)
         self.config=prepare(self.folder);watch('P3_'+self.folder.parent.name,self.folder);wait_ready()
@@ -132,8 +137,11 @@ class StockBench:
             publication_begin_mono_ns=began,publication_end_mono_ns=time.monotonic_ns())
         self.grid_log.write(json.dumps(record)+'\n');self.grid_log.flush();return record
     def inject(self,cell):
-        with self.cell_lock:self.cell=cell
-        return self.publish_grid()
+        # Keep stimulus assignment and its first map version atomic with the
+        # background publisher, so the recorded injection is the first one.
+        with self.publish_lock:
+            with self.cell_lock:self.cell=cell
+            return self._publish_grid_locked()
     def start_trial(self,index,q0,s2=True,s4=True):
         import rospy
         self.end_actors();self.inject(None)
@@ -196,7 +204,31 @@ class StockBench:
         if s4:
             self.samples.wait(lambda:(folder/'ready.json').exists() or monitor.poll() is not None,20,'P3 monitor ready')
             if monitor.poll() is not None:raise RuntimeError('P3 monitor exited before readiness')
-        self.active_index=index;return folder
+        self.active_index=index;self.actor_trial=folder;self.actor_audit=folder/'audit';return folder
+    def continue_trial(self,index,q0):
+        """Reuse actors only while latched at rest; production recovery stays mandatory.
+
+        Pose setup is outside the injected trajectory and remains locked. Wait
+        beyond the maximum50ms state age after setup before accepting a fresh
+        measured-rest certificate. No stop marker or epoch is reset here.
+        """
+        import rospy
+        from shared_stop_latch import SharedStopLatch
+        if Path(self.env['CARE_GLOBAL_STOP_FILE']).exists():raise RuntimeError('Never reuse an actor episode with a global stop')
+        latch=SharedStopLatch(str(self.active),force=True)
+        try:
+            with latch.guard()as stop:
+                if not stop.latched or stop.words[24]:raise RuntimeError('Hot bench setup requires an intact latched output chain')
+        finally:latch.close()
+        self.samples.wait(lambda:max(abs(np.asarray(self.samples.latest['joint'][8:15])))<.0005,15,'Actual rest before reused-actor setup')
+        self.inject(None)
+        if not self.reset('care_arm','robot_description',JOINTS,q0).success:raise RuntimeError('Locked bench pose setup refused')
+        begin=rospy.Time.now().to_nsec()
+        self.samples.wait(lambda:rospy.Time.now().to_nsec()>=begin+60_000_000 and max(abs(np.asarray(self.samples.latest['joint'][1:8])-q0))<.00035 and max(abs(np.asarray(self.samples.latest['joint'][8:15])))<.0005,15,'Fresh measured rest beyond setup state-age horizon')
+        folder=self.folder/'trials'/('%04d'%index);folder.mkdir();(folder/'audit').symlink_to(self.actor_audit,target_is_directory=True)
+        save(folder/'actor_reuse.json',dict(final_build_sha256=self.final_sha,source_actor_trial=str(self.actor_trial),audit_stream=str(self.actor_audit),setup_completed_sim_ns=rospy.Time.now().to_nsec(),maximum_state_age_wait_ns=60_000_000,
+            controller_fingerprint=self.identity['actual_fingerprint'],tracker_pid=self.tracker_pid,limiter_pid=self.limiter_pid,global_stop_file=self.env['CARE_GLOBAL_STOP_FILE'],local_stop_not_reset=True,production_recovery_required=True))
+        self.trial=folder;self.active_index=index;return folder
     def end_actors(self):
         for actor in reversed(self.actors):terminate(actor)
         self.actors=[]

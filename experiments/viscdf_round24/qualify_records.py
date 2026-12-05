@@ -24,6 +24,8 @@ def qualify(tag):
         'selected_then_seen_any_censored':int,'selected_then_seen_sensor_censored':int}
     for name,typ in expected.items():
         value=result.get(name);good=type(value) is typ and (typ is not float or math.isfinite(value))
+        if name=='monitor_mean_recovery_s'and value is None:
+            good=result.get('monitor_brakes',0)>0 and result.get('monitor_recovered_episodes')==0 and result.get('monitor_unrecovered_episodes')==result['monitor_brakes']
         columns[name]=good
         if not good:errors.append('missing/type-invalid result column '+name)
     if result.get('reached'):

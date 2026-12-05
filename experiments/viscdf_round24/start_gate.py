@@ -15,8 +15,8 @@ def check(kind,first=False,rehearsal=False):
         'calibration':['CB','TB2_FIT'],
         'F0':['CB'], 'F0L':['CB','DA'],
         'AV-N':['CB','DA'], 'AV-A':['CB','DA','AVA_SEMANTICS'],
-        'F+M':['CB','DA','TB2_M','TB2_M_reader','S2','S3','S4'],
-        'F+':['CB','DA','TB2_M','TB2_M_reader','S1','S2','S3','S4']}[kind]
+        'F+M':['CB','DA','TB2_M','TB2_M_reader','TB2_M_pending21','S2','S3','S4'],
+        'F+':['CB','DA','TB2_M','TB2_M_reader','TB2_M_pending21','S1','S2','S3','S4']}[kind]
     if not rehearsal and kind!='calibration':required=required+['RH_'+kind]
     for key in required:
         path=OUT/'qualification'/(key+'.json')

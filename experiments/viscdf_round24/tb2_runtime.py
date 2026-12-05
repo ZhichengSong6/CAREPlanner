@@ -14,6 +14,9 @@ def qualified_build():
     reader=json.loads((OUT/'qualification/TB2_M_reader.json').read_text())
     if reader.get('qualified') is not True or reader.get('online_library_sha256')!=build['actors']['online']['sha256']:
         raise RuntimeError('Final measured-state M bin reader not independently qualified')
+    pending=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
+    if pending.get('qualified')is not True or pending.get('online_library_sha256')!=build['actors']['online']['sha256']or pending.get('full_pending21_history')is not True:
+        raise RuntimeError('Full pending-command window of final M reader not qualified')
     for role in ('M','S'):
         if build['role_sha256'][role]!=sha(OUT/'TB2'/('e_'+role+'.json')):raise RuntimeError('Frozen TB2 role changed')
     for name,record in build['actors'].items():

@@ -28,6 +28,10 @@ RULES={
  'round22_prearm.py':('CARE_TB2_INLINE_MONITOR','Existing F0L prearm retained. Enabled path starts/attests native M/S4 before authority, requires warm actual-state forecast and both supervisors before benchmark arm.'),
  'round22_runtime.py':('Registered Fplus mode','Resets all new switches off; only explicit qualified F+M/F+ rows configure TB2. AV/F0L remain logging-only.'),
  'round11_runtime.py':('Registered Fplus mode','Only Fplus deployment installs exact frozen TB2 actor helpers. Native F0 search, timers and safety monitors are retained.'),
+ 'p3_window_evidence.py':('F+M / F+ read-only postprocessing','Numerical snapshot SHA/role checks and actual local-stop episodes; unrecovered episodes are censored, undefined brake category labels never invented.'),
+ 'finalize_window.py':('Registered F+M / F+ read-only postprocessing','Adds deterministic TB2 evidence only for explicit safety-layer modes; task launch gates remain unchanged.'),
+ 'current_retention.py':('Explicit verified retention action / read-only replay','Uses the same TB2 postprocessor for independent retention replay; byte-exact numeric equality required before normal-window retirement.'),
+ 'qualify_records.py':('Read-only LOG qualification','Allows a typed explicitly right-censored recovery mean only when all stop episodes remain unrecovered; missing category definitions still fail qualification.'),
 }
 
 def run():
@@ -35,7 +39,7 @@ def run():
     prefixes=('src/care_confidence_map/','src/egocentric_arm_planner/','src/care_velocity_controller/')
     groups=[(WORKTREE/prefix).rglob('*') for prefix in prefixes]
     extras=['tb2_online_api.cpp','tb2_forecast_api.cpp','tb2_stock_output_gate.cpp','window_supervisor.py','command_proof.py','tb2_recovery_proof.py','tb2_runtime.py',
-            'harness/round22_prearm.py','harness/round22_runtime.py','harness/round11_runtime.py']
+            'harness/round22_prearm.py','harness/round22_runtime.py','harness/round11_runtime.py','p3_window_evidence.py','finalize_window.py','current_retention.py','qualify_records.py']
     groups.append([WORKTREE/'experiments/viscdf_round24'/name for name in extras])
     for group in groups:
         for p in group:

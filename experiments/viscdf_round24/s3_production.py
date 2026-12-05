@@ -6,7 +6,7 @@ callback entry; smoothing cases require the native smooth_handoff request phase.
 Boundary counts use the actual limiter producer's simulation callback clock;
 monotonic distances are reported separately rather than silently conflated.
 """
-import argparse,copy,json,os,sys,time
+import argparse,copy,json,os,shutil,sys,time
 from pathlib import Path
 import numpy as np
 from round24_common import *
@@ -37,7 +37,7 @@ def make_message(fixture):
 def percentile(values):
     return dict(p50=float(np.percentile(values,50)),p99=float(np.percentile(values,99)),max=float(max(values)))if values else None
 
-def run(limit):
+def run(limit,hot=False,production_smoothing=False):
     import rospy
     from stock_bench_session import StockBench
     from shared_stop_latch import SharedStopLatch
@@ -51,11 +51,27 @@ def run(limit):
     for p in sorted(prior):
         r=json.loads(p.read_text())
         if r['final_build_sha256']!=fingerprint:raise RuntimeError('Never pool S3 across final builds')
+        if 'original_after_decision'not in r:
+            with np.load(Path(r['trial'])/'emitters.npz')as z:a=z['rows'].copy()
+            selected=a[(a['end']>=r['decision_words'][4])&np.isin(a['stage'],[2,3,4,6,7])]
+            original=int(np.count_nonzero(selected['kind']==1));unknown=int(np.count_nonzero(selected['kind']==8))
+            if original or unknown:raise RuntimeError('Prior S3 actual predicate-to-latch interval failed')
+            before=sha(p);archive=folder/'decision_interval_originals'/(before+'.json');archive.parent.mkdir(exist_ok=True)
+            if not archive.exists():shutil.copy2(p,archive)
+            if sha(archive)!=before:raise RuntimeError('Original S3 measurement supplement archive differs')
+            r.update(original_after_decision=original,unresolved_after_decision=unknown,decision_interval_supplement=dict(original_result_sha256=before,source_emitter_sha256=sha(Path(r['trial'])/'emitters.npz')));save(p,r)
         rows.append(r)
     with StockBench('S3')as bench:
         reader=Emitters(bench.folder/'command_audit')
         for index in range(len(rows),limit):
-            fixture=fixtures[index%len(fixtures)];trial=bench.start_trial(index if index else 0,fixture['q0'],s2=True,s4=True)
+            fixture=fixtures[index%len(fixtures)]
+            reuse=hot and hasattr(bench,'active_index')
+            trial=bench.continue_trial(index,fixture['q0'])if reuse else bench.start_trial(index if index else 0,fixture['q0'],s2=True,s4=True)
+            actual_smoothing_requested=production_smoothing and index%3==1
+            smoothing=None
+            if actual_smoothing_requested:
+                from prepare_smoothing_actor import prepare as prepare_smoothing
+                smoothing_pub,smoothing_root,smoothing_pid=prepare_smoothing(bench)
             reader.refresh({bench.identity['gazebo_pid'],bench.tracker_pid,bench.limiter_pid,os.getpid()});reader.read();reader.rows=[]
             baseline_smooth=int(bench.samples.tracker.get('smooth_replan_request_count',0));start=rospy.Time.now().to_nsec()
             latch=SharedStopLatch(str(bench.active),force=True)
@@ -70,11 +86,19 @@ def run(limit):
                     bench.committed.publish(message);tb2_epoch.authorize_published(message,'native_qualified_V3_bench_fixture',owner)
                 bench.samples.wait(lambda:int(bench.samples.tracker.get('execution_stamp_ns','0'))==owner and bench.samples.tracker.get('execution_state')=='EXECUTING',10,'real S3 tracker acceptance')
                 smooth_requested=index%3==1
-                if smooth_requested:
+                if smooth_requested and not actual_smoothing_requested:
                     bench.samples.wait(lambda:int(bench.samples.tracker.get('smooth_replan_request_count',0))>baseline_smooth and bench.samples.tracker.get('execution_state')=='EXECUTING',10,'native smooth-handoff request interval')
                 else:
                     target=rospy.Time.now().to_nsec()+40_000_000
                     bench.samples.wait(lambda:rospy.Time.now().to_nsec()>=target,10,'active S3 fixture interval')
+                if actual_smoothing_requested:
+                    packet=make_message(fixture)
+                    for point in packet.points:point.positions[0]+=.002
+                    stamp=packet.header.stamp.to_nsec();path=smoothing_root/str(stamp)
+                    smoothing_pub.publish(packet)
+                    bench.samples.wait(lambda:(path/'entered.json').exists()or(path/'failure.json').exists(),10,'Actual frozen measured-origin smoothing entered')
+                    if(path/'failure.json').exists():raise RuntimeError((path/'failure.json').read_text())
+                    smoothing=dict(path=str(path),actor_pid=smoothing_pid,entry=json.loads((path/'entered.json').read_text()),input_owner=stamp)
                 queued_requested=index%3==2;successor=None
                 # Observe a new real callback boundary before taking the same
                 # output mutex. Exact phase membership is decided only later.
@@ -91,14 +115,19 @@ def run(limit):
                         ns=max(owner+1,rospy.Time.now().to_nsec()+1);queued.header.stamp=rospy.Time(ns//1_000_000_000,ns%1_000_000_000)
                         before=time.monotonic_ns();bench.committed.publish(queued);tb2_epoch.authorize_published(queued,'queued_native_qualified_V3_fixture',ns)
                         successor=dict(owner=ns,published_begin_mono_ns=before,published_end_mono_ns=time.monotonic_ns())
-                        time.sleep(.003) # Hold the real output mutex while the successor enters its consumer.
+                        deadline=time.monotonic()+.2
+                        while time.monotonic()<deadline:
+                            entries=reader.read();bound=entries[(entries['stage']==16)&(entries['owner']==ns)]
+                            if len(bound):break
+                            time.sleep(.0002)
                     decision=rospy.Time.now().to_nsec();began=command_audit.begin();stop.trip_if_below(.004,.005,decision,owner);words=list(stop.words)
                     command_audit.record(began,decision,9,4,owner,[0.]*7)
                 bench.negative.publish('execution_stamp_ns='+str(owner))
+                if smoothing:save(Path(smoothing['path'])/'release.json',dict(decision_mono_ns=words[4],latch_mono_ns=words[5],predicate_sim_ns=decision))
                 bench.samples.wait(lambda:max(abs(np.asarray(bench.samples.latest['joint'][8:15])))<.0005,15,'S3 actual physical rest')
                 target=rospy.Time.now().to_nsec()+150_000_000;bench.samples.wait(lambda:rospy.Time.now().to_nsec()>=target,12,'S3 physical rest dwell')
                 with latch.guard()as stop:after=list(stop.words)
-                reader.refresh({bench.identity['gazebo_pid'],bench.tracker_pid,bench.limiter_pid,os.getpid()});all_rows=reader.read();np.savez_compressed(trial/'emitters.npz',rows=all_rows);a=all_rows[(all_rows['sim']>=start)&(all_rows['end']>=words[5])]
+                reader.refresh({bench.identity['gazebo_pid'],bench.tracker_pid,bench.limiter_pid,os.getpid()});all_rows=reader.read();np.savez_compressed(trial/'emitters.npz',rows=all_rows);a=all_rows[(all_rows['sim']>=start)&(all_rows['end']>=words[4])]
                 outputs=a[np.isin(a['stage'],[2,3,4,6,7])];original=outputs[outputs['kind']==1]
                 unresolved=outputs[outputs['kind']==8]
                 if after[24] or len(original) or len(unresolved):raise RuntimeError('S3 original/unresolved output after latch')
@@ -117,24 +146,36 @@ def run(limit):
                     queued_actual=bool(len(entered) and successor['published_end_mono_ns']<=words[4] and int(entered['begin'].min())<=words[4])
                     successor['consumer_entries']=[dict(begin=int(x['begin']),end=int(x['end']),sim=int(x['sim']))for x in entered]
                 if successor and not len(entered):raise RuntimeError('Successor consumer entry not bound')
+                smoothing_verified=False
+                if smoothing:
+                    path=Path(smoothing['path'])
+                    bench.samples.wait(lambda:(path/'result.json').exists()or(path/'failure.json').exists(),10,'Frozen smoother publish guard completes after stop')
+                    if(path/'failure.json').exists():raise RuntimeError((path/'failure.json').read_text())
+                    outcome=json.loads((path/'result.json').read_text());entry=smoothing['entry']
+                    smoothing_verified=(entry['entered_mono_ns']<=words[4]<=outcome['returned_mono_ns']and entry['actual_enabled']and entry['native_timer_present']and outcome['diag']['applied']==1 and outcome['old_candidate_not_published']and outcome['latch_words'][2]==1 and outcome['latch_words'][24]==0 and smoothing['input_owner']<=words[6])
+                    smoothing.update(result=outcome,result_sha256=sha(path/'result.json'))
+                    if not smoothing_verified:raise RuntimeError('Actual smoothing phase or old-candidate suppression not proved')
                 r=dict(index=index,session=str(bench.folder),trial=str(trial),fixture_V3_index=fixture['index'],final_build_sha256=fingerprint,controller_fingerprint=bench.identity['actual_fingerprint'],
-                    setup_local_recovery=setup_recovery,decision_ns=decision,decision_to_latch_ms=(words[5]-words[4])/1e6,latch_to_first_brake_ms=latency,decision_words=words,final_words=after,original_after_latch=0,unresolved_after_latch=0,
+                    setup_local_recovery=setup_recovery,decision_ns=decision,decision_to_latch_ms=(words[5]-words[4])/1e6,latch_to_first_brake_ms=latency,decision_words=words,final_words=after,original_after_latch=0,unresolved_after_latch=0,original_after_decision=0,unresolved_after_decision=0,
                     boundary_distance_sim_ms=phase_sim_ms,boundary_distance_monotonic_ms=phase_wall_ms,boundary=phase_sim_ms is not None and phase_sim_ms<=.5,
                     smooth=smooth_actual,smooth_criterion='Native smooth_handoff request counter increased while the active fixture was executing; frozen replan lead/min-phase parameters unchanged',queued=queued_actual,successor=successor,
                     emitter_slice_sha256=sha(trial/'emitters.npz'),endpoint_source='Conservative publication-interval upper endpoint, not callback-receive time',physical_rest=True)
+                r.update(hot_actor_reuse=reuse,source_actor_audit_directory=str(bench.actor_audit),production_smoothing_verified=smoothing_verified,smoothing_evidence=smoothing)
                 save(folder/'trials'/('%04d.json'%index),r);rows.append(r)
-                print('S3 actual',index+1,'/',limit,'boundary',sum(x['boundary']for x in rows),'smooth',sum(x['smooth']for x in rows),'queued',sum(x['queued']for x in rows),flush=True)
+                print('S3 actual',index+1,'/',limit,'boundary',sum(x['boundary']for x in rows),'actual_smoothing',sum(x.get('production_smoothing_verified')is True for x in rows),'request_proxy',sum(x['smooth']for x in rows),'queued',sum(x['queued']for x in rows),flush=True)
             finally:latch.close()
-    counts={k:sum(r[k]for r in rows)for k in ('boundary','smooth','queued')}
-    passed=len(rows)>=1000 and all(counts[k]>=100 for k in counts)
+    counts={k:sum(r[k]for r in rows)for k in ('boundary','queued')}
+    counts['native_handoff_request_proxy']=sum(r['smooth']for r in rows)
+    counts['smooth']=sum(r.get('production_smoothing_verified')is True for r in rows)
+    passed=len(rows)>=1000 and all(counts[k]>=100 for k in ('boundary','smooth','queued'))
     result=dict(qualified=passed,trials=len(rows),counts=counts,original_outputs=sum(r['original_after_latch']for r in rows),final_build_sha256=fingerprint,
         latency_ms={'decision_to_latch':percentile([r['decision_to_latch_ms']for r in rows]),**{k:percentile([r['latch_to_first_brake_ms'][k]for r in rows])for k in ('tracker','limiter','stock','writeSim')}},rows=rows,
-        boundary_simulation_clock_used=True,monotonic_phase_also_reported=True,smoothing_scope=rows[0]['smooth_criterion']if rows else None)
+        boundary_simulation_clock_used=True,monotonic_phase_also_reported=True,smoothing_scope='Only production_smoothing_verified contributes to the required smoothing count. Earlier native smooth-handoff request intervals remain separately reported proxy evidence.')
     save(folder/'result.json',result)
     if passed:save(OUT/'qualification/S3.json',dict(qualified=True,final_build_sha256=fingerprint,result_sha256=sha(folder/'result.json')))
     print('S3 frozen actual build qualified',passed,counts,flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--limit',type=int,default=1000);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--limit',type=int,default=1000);p.add_argument('--hot',action='store_true');p.add_argument('--smoothing',action='store_true');a=p.parse_args()
     final=json.loads((OUT/'P3/final_build.json').read_text());sys.path.insert(0,str(Path(final['actors']['limiter']['file']).parent))
-    with allocation('S3 actual stock-chain injections on one frozen build'):run(a.limit)
+    with allocation('S3 actual stock-chain injections on one frozen build'):run(a.limit,a.hot,a.smoothing)

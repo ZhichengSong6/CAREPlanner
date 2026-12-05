@@ -7,7 +7,10 @@ def source(path):
     path=Path(path)
     if path.exists():return path
     zipped=Path(str(path)+'.gz');registry=OUT/'disk/trial_stream_archives.json'
-    if registry.exists() and str(path) in json.loads(registry.read_text())['rows']:r=json.loads(registry.read_text())['rows'][str(path)]
+    records=json.loads(registry.read_text())['rows']if registry.exists()else{}
+    if str(path)not in records and str(path.resolve())in records:
+        path=path.resolve();zipped=Path(str(path)+'.gz')
+    if str(path)in records:r=records[str(path)]
     else:
         receipt=OUT/'disk/old_physics_receipts'/(path.parent.name+'.json');r=json.loads(receipt.read_text())
     if str(path)!=r['source'] or sha(zipped)!=r['compressed_sha256']:raise RuntimeError('Unattested physical archive')

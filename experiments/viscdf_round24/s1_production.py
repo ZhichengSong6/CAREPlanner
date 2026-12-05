@@ -38,7 +38,7 @@ def run(limit):
             if len(rows)%20==0:print('Production S1 timing',len(rows),flush=True)
         values=[float(r['compute_us'])/1000for r in rows]
         receipt=dict(qualified=bool(rows),final_build_sha256=bench.final_sha,trials=len(rows),latency_ms=percentile(values),rows=rows,
-            scope='Added production Signoff::check wall time including actual immutable trajectory/grid evidence. Original VBC20mm and GCDF10mm are not replaced; their complete evaluator latency is reported from task CSVs.',session=str(bench.folder))
+            scope='Added production Signoff::check wall time including actual immutable trajectory/grid evidence. Original frozen VBC/GCDF checks are not replaced; complete evaluator latency is reported from task CSVs. The discrepancy between planned and recorded GCDF margin is pending the user configuration decision.',session=str(bench.folder))
         save(folder/'result.json',receipt);save(OUT/'qualification/S1.json',dict(qualified=bool(rows),final_build_sha256=bench.final_sha,result_sha256=sha(folder/'result.json')))
 
 if __name__=='__main__':

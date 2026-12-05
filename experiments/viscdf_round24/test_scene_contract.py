@@ -4,6 +4,14 @@ import numpy as np
 from generate_scenes import Geometry,narrow_crossing
 
 class SceneContract(unittest.TestCase):
+    def test_pair_specific_common_motion_and_noncommon_collision(self):
+        g=object.__new__(Geometry);g.body_levers=np.ones((1,7));g.internal_levers=np.array([[0.,1.,0.,0.,0.,0.,0.]])
+        g.constraint_values=lambda q,b:np.array([.004])
+        a=np.zeros(7);b=a.copy();b[0]=1.
+        path=g.edge(a,b,[]);self.assertIsNotNone(path);self.assertLessEqual(len(path),129)
+        g.constraint_values=lambda q,b:np.array([abs(q[1]-.005)-.001])
+        b=a.copy();b[1]=.01
+        self.assertIsNone(g.edge(a,b,[]))
     def test_adaptive_proof_accepts_close_but_clear_and_rejects_hidden_collision(self):
         g=object.__new__(Geometry);g.reach=1.
         g.clearance=lambda q,boxes:np.array([.2,.005,.2])

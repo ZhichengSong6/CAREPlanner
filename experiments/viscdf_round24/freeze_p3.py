@@ -13,6 +13,9 @@ def run():
     evidence=json.loads(reader.read_text())
     if evidence.get('qualified') is not True or evidence.get('online_library_sha256')!=records['online']['sha256']:
         raise RuntimeError('Requalify the actual native M reader before freezing a bench build')
+    pending=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
+    if pending.get('qualified')is not True or pending.get('online_library_sha256')!=records['online']['sha256']or pending.get('full_pending21_history')is not True:
+        raise RuntimeError('Qualify the complete pending-command window before freezing a new bench build')
     script_names=('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py')
     identity=__import__('hashlib').sha256(json.dumps(dict(actors={k:r['sha256'] for k,r in records.items()},scripts={n:sha(WORKTREE/'src/egocentric_arm_planner/scripts'/n)for n in script_names}),sort_keys=True).encode()).hexdigest()
     directory=TMP/('P3_final_'+identity[:16]);directory.mkdir(exist_ok=True);actors={}

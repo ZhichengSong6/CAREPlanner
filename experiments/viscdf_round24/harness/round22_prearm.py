@@ -103,6 +103,11 @@ def attest():
         candidates=[Path(p.decode())for p in (Path('/proc')/str(pid)/'cmdline').read_bytes().split(b'\0')if p.endswith(b'/joint_velocity_rate_limiter_node.py')]
         if len(candidates)!=1 or sha(candidates[0])!=final['actors']['limiter']['sha256']:raise RuntimeError('Actual limiter script does not match frozen final build')
         nodes['/joint_velocity_rate_limiter']=dict(pid=pid,sha256=sha(candidates[0]),file=str(candidates[0]))
+        graph=master.getSystemState('/round24_prearm')
+        if graph[0]!=1:raise RuntimeError('Actual ROS graph unavailable')
+        active_nodes=sorted({name for group in graph[2]for _,names in group for name in names})
+        if any('mpc'in name.lower()or 'brake_safety_b3'in name.lower()for name in active_nodes):raise RuntimeError('Forbidden MPC/B3 node in actual F+ production graph')
+        save(folder()/'tb2_graph_attestation.json',dict(nodes=active_nodes,actual_chain='SCP -> tracker ->100Hz limiter ->stock ->writeSim',MPC_nodes=0,B3_nodes=0))
     save(folder()/'live_attestation.json',dict(nodes=nodes,acceleration_parameters=accel,native_manifest_sha256=sha(os.environ['CARE_ROUND11_NATIVE_BUILD'])))
 
 def prearm():

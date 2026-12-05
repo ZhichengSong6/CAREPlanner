@@ -25,7 +25,9 @@ def run(tag):
         if mode in ('F0L','AV-N','AV-A'):
             if any(controls.get(k)!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR')):raise RuntimeError('Unexpected safety mode')
             result.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S')
-        else:raise RuntimeError('F+ event postprocessor must be qualified before a P3 rehearsal')
+        else:
+            from p3_window_evidence import apply
+            apply(folder,result,controls)
         save(folder/'result.json',result)
         from cf_current_window import run as counterfactual
         counterfactual(tag)

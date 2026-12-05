@@ -22,7 +22,7 @@ def native():
     lib.tb2_monitor_velocity_bound.argtypes=[a,i,a,ct.c_int,ct.c_int64,a,a]
     return lib,m
 
-def run():
+def run(pending21=False):
     from tb2_fit import ReadOnlySession
     from tb1_materials import LINKS
     lib,metadata=native();table=json.loads((OUT/'TB2/e_M.json').read_text());sessions={};rows=[]
@@ -41,7 +41,8 @@ def run():
         observed=np.array([max(map(float,r.values()))for r in f['observed_maxima_m']['M']])
         minima=np.full(7,np.inf);unsupported=[];cases=[]
         for state in states:
-            stamp=int(state[0]);times,commands=session.known_history(trial,stamp)
+            stamp=int(state[0]);anchor=min(stamp,trial['decision_ns']-21_000_000)if pending21 else stamp
+            times,commands=session.known_history(trial,anchor)
             times=np.ascontiguousarray(times,np.int64);commands=np.ascontiguousarray(commands,float);out=np.empty(22)
             if lib.tb2_monitor_velocity_bound(np.ascontiguousarray(state[8:15],float),times,commands,len(times),trial['decision_ns'],np.zeros(7),out):raise RuntimeError(lib.tb1_forecast_error().decode())
             mask=int(out[21]);limits=out[14:21];minima=np.minimum(minima,limits)
@@ -49,14 +50,14 @@ def run():
             cases.append(dict(state_ns=stamp,state_age_ns=trial['decision_ns']-stamp,velocity_upper=out[:7].tolist(),material_speed_upper_mps=out[7:14].tolist(),error_m=[None if not np.isfinite(v)else float(v)for v in limits]))
         passed=not unsupported and bool(np.all(observed<=minima))
         r=dict(index=trial['index'],passed=passed,source_trial_sha256=sha(p),original_feature_sha256=sha(featurefile),observed_max_material_error_m=observed.tolist(),minimum_final_reader_error_m=[None if not np.isfinite(v)else float(v)for v in minima],unsupported=unsupported,states=cases)
-        save(OUT/'TB2/M_reader/trials'/p.name,r);rows.append(r)
+        save(OUT/'TB2'/('M_reader_pending21'if pending21 else'M_reader')/'trials'/p.name,r);rows.append(r)
         if len(rows)%40==0:print('Final M reader independent V3',len(rows),'passed',sum(x['passed']for x in rows),flush=True)
     qualified=len(rows)>=420 and all(r['passed']for r in rows)
     result=dict(qualified=qualified,trials=len(rows),passed=sum(r['passed']for r in rows),unsupported_trials=sum(bool(r['unsupported'])for r in rows),online_library_sha256=metadata['sha256'],e_M_sha256=sha(OUT/'TB2/e_M.json'),canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),reader_source_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_safety.hpp'),
-        coefficients_refitted=False,independent_validation_used_for_fit=False,original_assessment_sha256=sha(assessment),method='Native final reader for every recorded measured-state age. Every final supported limit must cover the untouched independent per-material1ms maximum error; unsupported is failure.',policy='Componentwise max of measured dq, pending issued commands over21ms, and guarded proposed release. The original measured-state trajectory predictor and L21ms are unchanged.')
-    save(OUT/'TB2/M_reader/result.json',result);save(OUT/'qualification/TB2_M_reader.json',result)
+        coefficients_refitted=False,independent_validation_used_for_fit=False,original_assessment_sha256=sha(assessment),full_pending21_history=pending21,method='Native final reader for every recorded measured-state age. Every final supported limit must cover the untouched independent per-material1ms maximum error; unsupported is failure.',policy='Componentwise max of measured dq, pending issued commands over21ms, and guarded proposed release. The original measured-state trajectory predictor and L21ms are unchanged.')
+    save(OUT/'TB2'/('M_reader_pending21'if pending21 else'M_reader')/'result.json',result);save(OUT/'qualification'/('TB2_M_pending21.json'if pending21 else'TB2_M_reader.json'),result)
     print('Final measured reader',qualified,result['passed'],'/',len(rows),flush=True)
     if not qualified:raise RuntimeError('Final M reader not qualified; no F+ task window')
 
 if __name__=='__main__':
-    with allocation('independent V3 full-material coverage of final native M reader'):run()
+    with allocation('independent V3 full-material coverage of final native M reader'):run('--pending21'in sys.argv)
