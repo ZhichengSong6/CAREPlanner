@@ -19,7 +19,8 @@ COMMAND=np.dtype([('seq','<u8'),('begin','<u8'),('end','<u8'),('sim','<u8'),('st
 
 def run():
     folder=Path(os.environ['CARE_ROUND23_WINDOW_DIR']);marker=Path(os.environ['CARE_GLOBAL_STOP_FILE'])
-    arm=json.loads((folder/'monitor_arm.json').read_text())['ros_ns'];grids=[];mutex=threading.Lock()
+    enrollment=json.loads((folder/'monitor_arm.json').read_text())
+    arm=enrollment['ros_ns'];grids=[];mutex=threading.Lock()
     diagnostic=folder/'diagnostic_abort.json'
     rospy.init_node('round23_external_supervisor',disable_signals=True)
     hold=rospy.Publisher('/care_planner/execution_gcdf/hard_hold',Bool,queue_size=1,latch=True)
@@ -29,7 +30,11 @@ def run():
         if (m.height,m.width,field.count)!=(38,38,23):raise RuntimeError('Wrong measured map geometry')
         state=np.ndarray((38,38,23),np.uint8,buffer=m.data,offset=field.offset,strides=(m.row_step,m.point_step,1)).copy().reshape(-1)
         with mutex:
-            grids.append((m.header.stamp.to_nsec(),state));grids[:]=grids[-400:]
+            grids.append((m.header.stamp.to_nsec(),state));grids.sort(key=lambda r:r[0]);grids[:]=grids[-400:]
+    if enrollment.get('grid_file'):
+        seed=PointCloud2();seed.deserialize(Path(enrollment['grid_file']).read_bytes())
+        if seed.header.stamp.to_nsec()>arm:raise RuntimeError('Parent map seed is from the future')
+        grid(seed)
     sub=rospy.Subscriber('/care_planner/diagnostics/tracking_evidence',PointCloud2,grid,queue_size=100)
     mask=json.loads(Path(os.environ['CARE_FIXED_MASK_FILE']).read_text())['voxels']
     ids=np.array([np.ravel_multi_index(v['index'],(38,38,23)) for v in mask],np.int32)

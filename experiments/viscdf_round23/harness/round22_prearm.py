@@ -121,7 +121,17 @@ def prearm():
     np.save(folder()/'initial_native_state.npy',cells)
     save(folder()/'bootstrap.json',dict(q=[q[j] for j in joints],free_cells=count,grid_stamp_ns=_grid.header.stamp.to_nsec()))
     attest()
-    with (folder()/'monitor_arm.json').open('x') as f:json.dump(dict(ros_ns=rospy.Time.now().to_nsec(),wall_ns=time.time_ns()),f)
+    # The child subscribes after this point. Retain the parent's last actual
+    # published map to cover the physical interval preceding its first callback.
+    import io
+    seed=_grid;stream=io.BytesIO();seed.serialize(stream)
+    stamp=rospy.Time.now().to_nsec()
+    if seed.header.stamp.to_nsec()>stamp:raise RuntimeError('Supervisor seed map is future-dated')
+    seedfile=folder()/'supervisor_initial_grid.rosmsg'
+    with seedfile.open('xb') as f:f.write(stream.getvalue());f.flush();os.fsync(f.fileno())
+    with (folder()/'monitor_arm.json').open('x') as f:
+        json.dump(dict(ros_ns=stamp,wall_ns=time.time_ns(),grid_file=str(seedfile),grid_stamp_ns=seed.header.stamp.to_nsec(),grid_sha256=sha(seedfile)),f)
+        f.flush();os.fsync(f.fileno())
     log=(folder()/'external_supervisor.log').open('wb')
     _monitor=subprocess.Popen(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/window_supervisor.py')],stdout=log,stderr=log,start_new_session=True)
     atexit.register(cleanup);rospy.on_shutdown(cleanup)

@@ -51,7 +51,7 @@ def run():
             sub=rospy.Subscriber('/care_planner/execution/round23_supervisor',String,observe_ready)
             initial=np.load(OLD/'windows/c632f0002e1retry2/initial_native_state.npy')
             rows=[];wire=struct.Struct('<q28dI');command=struct.Struct('<8Q7d')
-            for number,kind in enumerate(('normal','contact','distance','continuation','startup_backlog','diagnostic_stale')):
+            for number,kind in enumerate(('normal','contact','distance','continuation','startup_backlog','diagnostic_stale','startup_seed')):
                 case=folder/kind;case.mkdir();(case/'command_audit').mkdir();arm=(number+1)*10_000_000_000
                 save(case/'monitor_arm.json',dict(ros_ns=arm));physics=(case/'physics.bin').open('wb',buffering=0)
                 if kind=='startup_backlog':
@@ -66,6 +66,13 @@ def run():
                     m.fields=[PointField(name='state',offset=0,datatype=PointField.UINT8,count=23)];m.point_step=23;m.row_step=874;m.data=state.astype(np.uint8).tobytes()
                     grids.publish(m);physics.write(wire.pack(ns,*([0.]*28),contact));clock.publish(Clock(clock=rospy.Time.from_sec(ns*1e-9)))
                 publish(arm);ready[0]=False
+                if kind=='startup_seed':
+                    import io
+                    seed=PointCloud2();seed.header.stamp=rospy.Time.from_sec((arm-10_000_000)*1e-9);seed.height=38;seed.width=38
+                    seed.fields=[PointField(name='state',offset=0,datatype=PointField.UINT8,count=23)];seed.point_step=23;seed.row_step=874;seed.data=initial.astype(np.uint8).tobytes()
+                    stream=io.BytesIO();seed.serialize(stream);seedfile=case/'seed_grid.rosmsg';seedfile.write_bytes(stream.getvalue())
+                    save(case/'monitor_arm.json',dict(ros_ns=arm,grid_file=str(seedfile)))
+                    for step in range(1,21):publish(arm+step*1_000_000)
                 child_env=dict(env,CARE_ROUND23_WINDOW_DIR=str(case),CARE_GLOBAL_STOP_FILE=str(case/'stop.json'),
                     CARE_FIXED_MASK_FILE=str(STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'),
                     CARE_GEOMETRY_LIBRARY=str(ROOT/'.runtime_tmp/viscdf_round22/Fplus_build/native/window_geometry.so'),
@@ -75,7 +82,7 @@ def run():
                 while not (case/'supervisor_live.json').exists() or not json.loads((case/'supervisor_live.json').read_text()).get('ready'):
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Observer fixture not ready '+kind)
                     time.sleep(.01)
-                for step in range(1,51):publish(arm+step*1_000_000);time.sleep(.002)
+                for step in range(21 if kind=='startup_seed' else 1,51):publish(arm+step*1_000_000);time.sleep(.002)
                 event=arm+51_000_000
                 if kind=='contact':publish(event,contact=1)
                 elif kind=='distance':
@@ -94,7 +101,7 @@ def run():
                 else:
                     for step in range(51,101):publish(arm+step*1_000_000);time.sleep(.002)
                 deadline=time.monotonic()+3
-                if kind not in ('normal','startup_backlog'):
+                if kind not in ('normal','startup_backlog','startup_seed'):
                     stopfile=case/('diagnostic_abort.json' if kind=='diagnostic_stale' else 'stop.json')
                     while not stopfile.exists():
                         if time.monotonic()>deadline:raise RuntimeError('Missed injected '+kind)
