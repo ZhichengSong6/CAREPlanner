@@ -12,8 +12,13 @@ def run():
     from stock_compare_score import materials
     from a1_oracle import Oracle
     from tb1_materials import differences,interpolate
-    oracle=Oracle();parts,_=materials();folder=OUT/'P3/S2/boundary';rows=[]
+    oracle=Oracle();parts,_=materials();folder=OUT/'P3/S2/boundary';rows=[];implementation=sha(__file__)
     for p in sorted((folder/'trials').glob('*.json')):
+        cached=folder/'assessment'/p.name
+        if cached.exists():
+            saved=json.loads(cached.read_text())
+            if saved.get('assessor_sha256')==implementation and saved['source_trial_sha256']==sha(p):
+                rows.append(saved);continue
         r=json.loads(p.read_text());tracefile=Path(r['trial'])/'cleanup_stop.npz';observed=None;contained=False;excess=None
         if r.get('boundary_protocol')!='first_actual_query_then_immediate_cleanup_v2':raise RuntimeError('Prototype waiting protocol must not be pooled with final boundary tests')
         if r['cleanup_physical_saved']:
@@ -26,7 +31,7 @@ def run():
                 observed=differences(oracle,parts,predicted,actual).max(axis=0);error=z['required_m']-.005
                 contained=bool(np.all(observed<=error));excess=np.maximum(observed-error,0.)
                 if np.any(physics['contacts']):raise RuntimeError('Physical calibration contact retained; halt calibration')
-        row=dict(index=r['index'],source_trial_sha256=sha(p),independent_boundary_eligible=r['independent_boundary_eligible'],monitor_false_trigger=r['monitor_false_trigger'],whole_material_error_scored=r['cleanup_physical_saved'],
+        row=dict(index=r['index'],source_trial_sha256=sha(p),assessor_sha256=implementation,independent_boundary_eligible=r['independent_boundary_eligible'],monitor_false_trigger=r['monitor_false_trigger'],whole_material_error_scored=r['cleanup_physical_saved'],
             material_covered=contained,observed_max_error_m=None if observed is None else observed.tolist(),excess_m=None if excess is None else excess.tolist(),requested_speed_mps=r['requested_speed_mps'])
         save(folder/'assessment'/p.name,row);rows.append(row)
     counterexamples=[r for r in rows if r['whole_material_error_scored']and not r['material_covered']]
