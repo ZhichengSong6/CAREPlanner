@@ -10,7 +10,7 @@ def run():
         'selector':OUT/'P3/native_build/trajectory_vbc_selector_temporal_cluster_node.json','tracker':OUT/'P3/build/trajectory_execution_manager_node.json','stock_gate':OUT/'P3/build/stock_gate.json'}.items()}
     script_names=('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py')
     identity=__import__('hashlib').sha256(json.dumps(dict(actors={k:r['sha256'] for k,r in records.items()},scripts={n:sha(WORKTREE/'src/egocentric_arm_planner/scripts'/n)for n in script_names}),sort_keys=True).encode()).hexdigest()
-    directory=TMP/('P3_final_'+identity[:16]);directory.mkdir(exist_ok=True);actors={} 
+    directory=TMP/('P3_final_'+identity[:16]);directory.mkdir(exist_ok=True);actors={}
     for name,r in records.items():
         p=Path(r['file'])
         if sha(p)!=r['sha256']:raise RuntimeError('Candidate actor changed')
