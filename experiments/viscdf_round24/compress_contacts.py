@@ -3,7 +3,8 @@ import gzip,hashlib,json,os,time
 from round24_common import *
 
 def run(cohort="round23"):
-    rows=[]
+    report=OUT/'disk'/('contact_compression.json' if cohort=='round23' else 'contact_compression_'+cohort+'.json')
+    rows=json.loads(report.read_text())['rows'] if report.exists() else []
     root={'round23':R23,'round22':R22,'round24':OUT}[cohort]
     sources=sorted((root/'contacts').rglob('*.pbstream'))
     if cohort=='round22':sources=[p for p in sources if any(tag in p.parts for tag in WINDOWS)]
@@ -27,7 +28,7 @@ def run(cohort="round23"):
             raw_bytes=n,compressed_bytes=dest.stat().st_size,lossless=True,irreversible=False,verified=True,wall_ns=time.time_ns())
         with (OUT/'disk/contact_compression.jsonl').open('a') as f:f.write(json.dumps(row)+'\n');f.flush();os.fsync(f.fileno())
         source.unlink();rows.append(row);print('Lossless contacts',source.parent.parent.name,round(n/1e6,1),'->',round(dest.stat().st_size/1e6,1),'MB',flush=True)
-    save(OUT/'disk'/('contact_compression.json' if cohort=='round23' else 'contact_compression_'+cohort+'.json'),dict(rows=rows,all_verified=True,irreversible=False))
+    save(report,dict(rows=rows,all_verified=True,irreversible=False))
 
 if __name__=='__main__':
     (OUT/'disk').mkdir(parents=True,exist_ok=True)

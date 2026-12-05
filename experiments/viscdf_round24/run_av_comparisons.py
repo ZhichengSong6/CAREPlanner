@@ -12,7 +12,7 @@ def step(script,*args):
     print('NEXT',cmd,flush=True);subprocess.run(cmd,cwd=WORKTREE,check=True)
 
 def storage(tag):
-    step('pack_completed_maps.py',tag);step('compress_sensor_journals.py',tag)
+    step('pack_completed_maps.py',tag);step('compress_sensor_journals.py',tag);step('compress_contacts.py','--round24')
     r=json.loads((OUT/'windows'/tag/'result.json').read_text())
     if r['reached'] and r['safety_pass']:
         packet=OUT/'current_retention'/tag
