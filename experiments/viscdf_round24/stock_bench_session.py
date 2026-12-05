@@ -170,8 +170,23 @@ class StockBench:
         self.actors=[tracker,limiter];self.tracker_pid=tracker.pid;self.limiter_pid=limiter.pid
         self.samples.wait(lambda:self.committed.get_num_connections()>0 and self.samples.tracker.get('execution_state') in ('IDLE','HOLD','STOPPED_HOLD','HOLDING','WAITING'),15,'P3 tracker subscription')
         identity=folder/'controller.json'
-        subprocess.run(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/controller_binding.py'),'--live-output',str(identity)],
-            env=dict(self.env,CARE_COMMAND_AUDIT_LOG='false'),check=True,timeout=30)
+        # Reuse this already initialized ROS client, not a cached fingerprint.
+        # Every trial still freshly reads ListControllers, all parameters,
+        # physics settings, mapped stock/plugin libraries and their hashes.
+        # The current P3 output gate is attested independently immediately below.
+        if not hasattr(self,'controller_client'):
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('_round24_live_controller_client',Path(__file__).with_name('controller_binding.py'))
+            self.controller_client=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.controller_client)
+        self.controller_client.live(identity,initialize_node=False,attest_output_gate=False)
+        if not getattr(self,'binding_client_parity',False):
+            legacy=folder/'controller.legacy_process.json'
+            subprocess.run(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/controller_binding.py'),'--live-output',str(legacy)],
+                env=dict(self.env,CARE_COMMAND_AUDIT_LOG='false'),check=True,timeout=30)
+            old=json.loads(legacy.read_text());new=json.loads(identity.read_text())
+            if old['actual']!=new['actual']or old['actual_fingerprint']!=new['actual_fingerprint']:raise RuntimeError('Fresh controller binding clients disagree')
+            save(folder/'controller_client_parity.json',dict(qualified=True,legacy_sha256=sha(legacy),existing_node_sha256=sha(identity),fingerprint=new['actual_fingerprint'],both_fresh_live_reads=True))
+            self.binding_client_parity=True
         self.identity=json.loads(identity.read_text());maps=Path('/proc/%d/maps'%self.identity['gazebo_pid']).read_text()
         loaded=[line for line in maps.splitlines() if self.build['stock_gate'] in line]
         if not loaded or any('(deleted)' in line or int(line.split()[4])!=Path(self.build['stock_gate']).stat().st_ino for line in loaded):raise RuntimeError('P3 actual output gate inode differs')

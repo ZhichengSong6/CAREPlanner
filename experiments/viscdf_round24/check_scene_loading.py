@@ -50,9 +50,17 @@ def run():
         rospy.init_node('round24_gen_loading',disable_signals=True);rospy.wait_for_service('/gazebo/spawn_sdf_model',60)
         add=rospy.ServiceProxy('/gazebo/spawn_sdf_model',SpawnModel);delete=rospy.ServiceProxy('/gazebo/delete_model',DeleteModel);state=rospy.ServiceProxy('/gazebo/get_model_state',GetModelState);properties=rospy.ServiceProxy('/gazebo/get_world_properties',GetWorldProperties)
         baseline_models=set(properties().model_names);receipts=[]
+        baseline_world=ET.tostring(ET.parse(world).getroot())
         for row in data['scenes']:
             source=OUT/'GEN'/('%02d'%row['index'])/'scene.world'
             if sha(source)!=row['scene_sha256']:raise RuntimeError('Scene changed after generation')
+            common=ET.parse(source)
+            for model in list(common.findall('world/model')):
+                if not model.get('name','').startswith('generated_box_'):raise RuntimeError('Unexpected world modification')
+                common.find('world').remove(model)
+            if ET.tostring(common.getroot())!=baseline_world:raise RuntimeError('Generated common world differs from the actual frozen baseline')
+            parsed=subprocess.run(['gz','sdf','-k',str(source)],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
+            if parsed.returncode or'[Err]'in parsed.stdout or'Error Code'in parsed.stdout:raise RuntimeError('Gazebo rejected full world SDF: '+parsed.stdout)
             models=ET.parse(source).findall('world/model');names=[];observed=[]
             for model in models:
                 if not model.get('name','').startswith('generated_box_'):raise RuntimeError('Unexpected generated scene model')
@@ -72,13 +80,14 @@ def run():
             if len(names)!=row['obstacle_count']:raise RuntimeError('Scene lost an obstacle')
             current=set(properties().model_names)
             if current!=baseline_models|set(names):raise RuntimeError('Unexpected overlapping scene models')
-            receipt=dict(index=row['index'],seed=row['seed'],scene_sha256=row['scene_sha256'],loaded=True,models=observed,paused=True,benchmark_arm_messages=0,planner_motion_commands=0)
+            receipt=dict(index=row['index'],seed=row['seed'],scene_sha256=row['scene_sha256'],loaded=True,models=observed,paused=True,benchmark_arm_messages=0,planner_motion_commands=0,
+                complete_world_SDF_parser_passed=True,parser_output=parsed.stdout,common_world_bitwise_ET_equal=True,common_world_source_sha256=sha(world))
             save(folder/('%02d.json'%row['index']),receipt);receipts.append(receipt)
             for name in names:
                 if not delete(name).success:raise RuntimeError('Could not unload '+name)
             if set(properties().model_names)!=baseline_models:raise RuntimeError('Previous layout remained loaded')
             print('GEN Gazebo load',row['index'],'PASS',len(names),'boxes; no arm',flush=True)
-        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Paused Gazebo loads exact generated static SDF models in identical frozen empty world, verifies world names and poses and unloads between layouts'))
+        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Gazebo checks every complete world file with gz sdf -k. Its common world XML equals the actual loaded frozen baseline after stripping only generated boxes. Paused Gazebo loads those exact static SDF models, verifies names/poses and unloads between layouts; no arm.'))
         for row in data['scenes']:row['loaded']=True
         data['loading_complete']=True;save(manifest,data)
     finally:

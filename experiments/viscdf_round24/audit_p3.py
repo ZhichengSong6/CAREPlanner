@@ -35,6 +35,7 @@ RULES={
  'cf_history.py':('Read-only final-reader CF','Retains every causally supplied issued command so the native M reader chooses its own pending21ms window; state projection unchanged and no future command invented.'),
  'cf_current_window.py':('Registered F+M / F+ offline CF','Final safety modes use the immutable final M reader and full causal history. Original AV/F0L diagnostic results retain their previous adapter identity.'),
  'cf_monitor.py':('CARE_CF_FINAL_M_READER / offline only','Explicit final-reader diagnostic output tree, full causal history and exact tube-worst map alternative retained; no live process callers.'),
+ 'controller_binding.py':('Read-only live controller qualification','Optional existing ROS client avoids repeated node startup; every call still freshly reads the complete controller identity. Default CLI behavior is unchanged; P3 output gate is independently attested.'),
 }
 
 def run():
@@ -42,7 +43,7 @@ def run():
     prefixes=('src/care_confidence_map/','src/egocentric_arm_planner/','src/care_velocity_controller/')
     groups=[(WORKTREE/prefix).rglob('*') for prefix in prefixes]
     extras=['tb2_online_api.cpp','tb2_forecast_api.cpp','tb2_stock_output_gate.cpp','window_supervisor.py','command_proof.py','tb2_recovery_proof.py','tb2_runtime.py',
-            'harness/round22_prearm.py','harness/round22_runtime.py','harness/round11_runtime.py','p3_window_evidence.py','finalize_window.py','current_retention.py','qualify_records.py','cf_history.py','cf_current_window.py','cf_monitor.py']
+            'harness/round22_prearm.py','harness/round22_runtime.py','harness/round11_runtime.py','p3_window_evidence.py','finalize_window.py','current_retention.py','qualify_records.py','cf_history.py','cf_current_window.py','cf_monitor.py','controller_binding.py']
     groups.append([WORKTREE/'experiments/viscdf_round24'/name for name in extras])
     for group in groups:
         for p in group:

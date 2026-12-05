@@ -4,7 +4,7 @@
 Native actual collision STLs are checked by FCL; fixed adjacent parts are exempt
 from self contact in the same way as the retained nonadjacent mesh checker.
 """
-import ctypes as ct,json,math,shlex,subprocess,sys
+import ctypes as ct,json,math,shlex,subprocess,sys,time
 from xml.etree import ElementTree as ET
 import numpy as np
 from round24_common import *
@@ -194,6 +194,13 @@ def world(path,boxes):
             item=ET.SubElement(link,role,name=role);shape=ET.SubElement(ET.SubElement(item,'geometry'),'box');ET.SubElement(shape,'size').text=' '.join(map(str,b[3:]))
     tree.write(path)
 
+def rng_record(rng):
+    name,keys,position,gaussian,cached=rng.get_state()
+    return [name,keys.tolist(),int(position),int(gaussian),float(cached)]
+
+def restore_rng(rng,value):
+    rng.set_state((value[0],np.asarray(value[1],np.uint32),int(value[2]),int(value[3]),float(value[4])))
+
 def run():
     rows=design();g=Geometry();tasks=ROOT/'experiments/phase_e_static_baseline_20261030/template/fixed/runtime_inputs/phase_e_goal_sampling/phase_e_obstacle_goal_pool_30.json';cases=json.loads(tasks.read_text())['cases'];results=[]
     for row in rows:
@@ -206,7 +213,19 @@ def run():
         if goal_position_error>.005 or goal_rotation_error>.05:raise RuntimeError('Retained terminal IK does not realize original task pose')
         reference=reference_path(g,row['case'],q0,qgoal)
         center=.5*(g.oracle.transforms(q0[None])['EE_link'][0,:3,3]+g.oracle.transforms(qgoal[None])['EE_link'][0,:3,3])
-        for attempt in range(300):
+        checkpoint=dest/'generation_progress.json';identity=dict(script_sha256=sha(__file__),geometry_sha256=sha(g.binary),tasks_sha256=sha(tasks),design_sha256=sha(OUT/'GEN/design.json'))
+        version=OUT/'GEN/source_versions'/(identity['script_sha256']+'.py');version.parent.mkdir(exist_ok=True)
+        if not version.exists():version.write_bytes(Path(__file__).read_bytes())
+        if sha(version)!=identity['script_sha256']:raise RuntimeError('Generator source archive differs')
+        first=0
+        if checkpoint.exists():
+            old=json.loads(checkpoint.read_text())
+            if old['identity']!=identity or old['index']!=row['index']or old['seed']!=row['seed']:raise RuntimeError('Cannot resume a generation RNG under different code/design')
+            first=old['attempt'];restore_rng(rng,old['before_attempt_rng'])
+            print('GEN resume',row['index'],'attempt',first+1,'same seed/state/budgets',flush=True)
+        for attempt in range(first,300):
+            progress=dict(identity=identity,index=row['index'],seed=row['seed'],attempt=attempt,before_attempt_rng=rng_record(rng),stage='constructing',wall_ns=time.time_ns())
+            save(checkpoint,progress)
             g.environment_cache.clear()
             category=row['category'];n=int(rng.randint(1,5));boxes=[]
             if category=='no_workspace_obstacle':
@@ -229,6 +248,8 @@ def run():
                 detour_witness=environment_collision(g,reference,boxes)
                 if detour_witness is None:continue
             if category in ('nonblocking','no_workspace_obstacle') and not reference_clear:continue
+            progress.update(stage='full_knowledge_path',boxes=boxes.tolist(),reference_clear=reference_clear,planning_begin_wall_ns=time.time_ns());save(checkpoint,progress)
+            print('GEN attempt',row['index'],attempt+1,'reference_clear',reference_clear,'boxes',len(boxes),flush=True)
             path,method=(reference,'fixed_empty_scene_reference') if reference_clear else plan(g,q0,qgoal,boxes,rng)
             if path is None:continue
             crossing=None
@@ -239,7 +260,9 @@ def run():
             world(dest/'scene.world',boxes)
             result=dict(**row,attempt=attempt+1,obstacles=[dict(center_m=b[:3].tolist(),size_m=b[3:].tolist()) for b in boxes],obstacle_count=len(boxes),feasible=True,planner=method,whole_arm_endpoint_clearance_lower_bound_m=[float(x[0]) for x in endpoints],empty_scene_reference_feasible=reference_clear,path_points=len(path),scene_sha256=sha(dest/'scene.world'),geometry_sha256=sha(g.binary),actual_collision_URDF_sha256=sha(g.urdf),path_sha256=sha(dest/'feasible_path.npz'),loaded=False,goal_position_error_m=goal_position_error,goal_rotation_error_rad=goal_rotation_error,
                 direct_environment_collision=detour_witness,channel_crossing=crossing,empty_category='1–4 boxes outside proven whole-arm reach; zero workspace obstacles, preserving requested box-count range' if category=='no_workspace_obstacle' else None)
-            save(receipt,result);results.append(result);found=True;print('GEN',row['index'],category,row['split'],'feasible',method,flush=True);break
+            result['generator_script_sha256']=identity['script_sha256']
+            save(receipt,result);progress.update(stage='complete',result_sha256=sha(receipt),completed_wall_ns=time.time_ns());save(checkpoint,progress)
+            results.append(result);found=True;print('GEN',row['index'],category,row['split'],'feasible',method,flush=True);break
         if not found:raise RuntimeError('Fixed scene seed exhausted feasibility generation '+str(row))
     save(OUT/'GEN/manifest.json',dict(design_sha256=sha(OUT/'GEN/design.json'),tasks_sha256=sha(tasks),scenes=results,development=10,test=30,loading_complete=False,all_meshes_actual_collision=True,maximum_joint_material_reach_bound_m=g.reach,
         parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,edge_continuous_padding='Per-constraint material levers. Common ancestor rigid motions cancel for self pairs; endpoint lower bounds minus half-interval motion certify all intermediate poses. Actual STL FCL near constraints; outward AABB lower bounds for distant pairs. Detour requires positive FCL collision on the fixed empty-scene reference.',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))

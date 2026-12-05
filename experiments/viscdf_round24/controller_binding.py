@@ -80,12 +80,12 @@ def historical():
          scope='Historical baseline established; every run still requires a fresh live controller receipt.'))
     print(json.dumps(dict(fingerprint=receipt['fingerprint'],windows=len(rows),historical_cohort_consistent=True),indent=2))
 
-def live(output):
+def live(output,initialize_node=True,attest_output_gate=True):
     import rospy
     import rosnode
     from controller_manager_msgs.srv import ListControllers
     from gazebo_msgs.srv import GetPhysicsProperties
-    rospy.init_node('round23_controller_identity',anonymous=True,disable_signals=True)
+    if initialize_node:rospy.init_node('round23_controller_identity',anonymous=True,disable_signals=True)
     reference=json.loads((OUT/'controller/baseline.json').read_text());actual=dict(reference['baseline'])
     rospy.wait_for_service('/care_arm/controller_manager/list_controllers',35.)
     deadline=__import__('time').monotonic()+20
@@ -121,7 +121,7 @@ def live(output):
         actual[key]=sha(file)
     if 'libcare_velocity_controller.so' in loaded:raise RuntimeError('Forbidden expiring controller library loaded')
     gate_attestation=None
-    if os.environ.get('CARE_COMMAND_AUDIT_LOG','false')=='true':
+    if attest_output_gate and os.environ.get('CARE_COMMAND_AUDIT_LOG','false')=='true':
         tb1=os.environ.get('CARE_TB1_ACTUATION_BUILD')
         if os.environ.get('CARE_STOP_OUTPUT_LATCH')=='true' and tb1:
             build=json.loads(Path(tb1).read_text());gate=Path(build['stock_gate']);expected_gate=build['stock_gate_sha256']
