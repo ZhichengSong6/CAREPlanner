@@ -3,7 +3,7 @@ import json,sys,time
 import numpy as np
 from round24_common import *
 sys.path.append(str(WORKTREE/'experiments/viscdf_round23'))
-sys.path.insert(0,str(TMP/'P3_final/scripts'))
+sys.path.insert(0,str(Path(json.loads((OUT/'P3/final_build.json').read_text())['actors']['limiter']['file']).parent))
 
 def run():
     from stock_bench_session import StockBench
@@ -12,9 +12,11 @@ def run():
     import rospy
     from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
     with StockBench('smoke') as bench:
-        folder=bench.start_trial(0,[0.]*7,s2=True,s4=True)
+        fixture=next(r for r in json.loads((OUT/'TB2/V3/design.json').read_text())['rows'] if r['index']==452)
+        folder=bench.start_trial(0,fixture['q0'],s2=True,s4=True)
         message=JointTrajectory();message.joint_names=JOINTS;message.header.stamp=rospy.Time.now();token=message.header.stamp.to_nsec()
-        for ns,q,v in [(0,[0.]*7,[0.]*7),(1_000_000_000,[.08,0,0,0,0,0,0],[0.]*7),(2_000_000_000,[.08,0,0,0,0,0,0],[0.]*7)]:
+        for knot in fixture['knots']:
+            ns,q,v=knot['t_ns'],knot['q'],knot['v']
             point=JointTrajectoryPoint();point.positions=q;point.velocities=v;point.time_from_start=rospy.Duration(ns//1_000_000_000,ns%1_000_000_000);message.points.append(point)
         latch=SharedStopLatch(str(bench.active),force=True)
         try:
@@ -30,7 +32,7 @@ def run():
             target=rospy.Time.now().to_nsec()+150_000_000
             bench.samples.wait(lambda:rospy.Time.now().to_nsec()>=target,15,'candidate rest dwell')
             with latch.guard() as guard:words=list(guard.words)
-            save(folder/'smoke.json',dict(candidate_only=True,not_counted_as_S2_S3=True,final_build_sha256=bench.final_sha,original_after_latch=words[24],latch=words,decision_ns=stamp))
+            save(folder/'smoke.json',dict(candidate_only=True,not_counted_as_S2_S3=True,fixture_V3_index=452,final_build_sha256=bench.final_sha,original_after_latch=words[24],latch=words,decision_ns=stamp))
             if words[24]:raise RuntimeError('Candidate original output after stop; bench only, no task launch')
         finally:latch.close()
 

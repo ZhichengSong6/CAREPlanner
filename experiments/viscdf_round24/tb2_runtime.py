@@ -42,7 +42,7 @@ def configure(folder,env,mode):
         finally:stop.close()
     primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
     env.update(CARE_BRAKE_AWARE_SIGNOFF=str(mode=='F+').lower(),CARE_BRAKE_AWARE_MONITOR='true',CARE_STOP_OUTPUT_LATCH='true',CARE_REALTIME_GLOBAL_STOP='true',
-        CARE_TB2_INLINE_MONITOR='true',CARE_TB2_LOCAL_RECOVERY='true',CARE_STOP_LATCH_FILE=str(latch),
+        CARE_TB2_INLINE_MONITOR='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_LOCAL_RECOVERY='true',CARE_STOP_LATCH_FILE=str(latch),
         CARE_TB1_FK_URDF=str(primitive),CARE_TB1_PRIMITIVE_URDF=str(primitive),CARE_TB1_FIXED_MASK=str(STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'),
         CARE_TB1_AUDIT_DIR=str(audit),CARE_TB1_ARM_FILE=str(folder/'monitor_arm.json'),CARE_TB1_READY_FILE=str(folder/'tb2_ready.json'),
         CARE_PHYSICS_TRACE_FILE=str(folder/'physics.bin'),CARE_GLOBAL_STOP_FILE=str(OUT/'online_stop.json'),

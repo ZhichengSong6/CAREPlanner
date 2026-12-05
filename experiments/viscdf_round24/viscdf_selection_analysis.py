@@ -52,7 +52,7 @@ class Maps:
 
 def kernel():
     src=Path(__file__).with_name('old_ray_provenance.cpp');binary=TMP/('old_ray_'+sha(src)[:16]+'.so')
-    if not binary.exists():subprocess.run(['c++','-std=c++14','-O3','-shared','-fPIC',str(src),'-o',str(binary)],check=True)
+    if not binary.exists():subprocess.run(['c++','-std=c++14','-O3','-DNDEBUG','-I/opt/ros/noetic/include','-shared','-fPIC',str(src),'-o',str(binary)],check=True)
     lib=ct.CDLL(str(binary));a=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS');f=np.ctypeslib.ndpointer(np.float32,flags='C_CONTIGUOUS');u=np.ctypeslib.ndpointer(np.uint32,flags='C_CONTIGUOUS')
     lib.traverse.argtypes=[a,ct.c_int,f,f,f,f,ct.c_int]+[ct.c_double]*5+[u];return lib
 
@@ -82,12 +82,12 @@ def writes(tag,lib):
     prepared=json.loads((folder/'prepared.json').read_text());rt=Path(prepared['folder'])/'baseline/fixed/runtime'
     cfg=yaml.safe_load((rt/'src/care_confidence_map/config/confidence_map_static_box_ray.yaml').read_text())['confidence_map']
     if cfg.get('ray_persistent_occupied') is not True:raise RuntimeError('Replay only supports actual persistent-occupied mode')
-    events=[];checks=[];missing=[]
+    events=[];checks=[];missing=[];matched=set()
     for meta,body in packets(OUT/'retention_staging'/tag/'causal_messages.zlib'):
         if meta['topic']!='/care_planner/perception/valid_interval_tof_rays':continue
         msg=PointCloud2();msg.deserialize(body);stamp=msg.header.stamp.to_nsec()
         if stamp not in post:continue # No accepted target write with this source stamp.
-        vi=post[stamp];before=maps.fields(maps.versions[vi-1]);after=maps.fields(maps.versions[vi]);rays=ray_rows(msg);mask=np.empty(N,np.uint32)
+        matched.add(stamp);vi=post[stamp];before=maps.fields(maps.versions[vi-1]);after=maps.fields(maps.versions[vi]);rays=ray_rows(msg);mask=np.empty(N,np.uint32)
         lib.traverse(rays,len(rays),*[np.ascontiguousarray(before[n]) for n in ('confidence','occupancy','bootstrap','test')],int(before['prior']),
             *[cfg[n] for n in ('ray_free_start_range','ray_step','ray_endpoint_guard_distance','ray_min_valid_range','ray_max_valid_range')],mask)
         actual=(np.abs(after['seen']*1e9-stamp)<.5)&(after['confidence']>.5)&(after['occupancy']<=.5)
@@ -96,11 +96,22 @@ def writes(tag,lib):
         carry_mismatch=np.flatnonzero(actual!=((mask!=0)|carried))
         checks.append(dict(source_ns=stamp,packet_receipt_ns=meta['receipt_ns'],post_revision=maps.versions[vi]['revision'],before_record_ns=maps.versions[vi-1]['ros_ns'],post_record_ns=maps.versions[vi]['ros_ns'],mismatched_cells=int(len(mismatch)),target_mismatches=[i for i in mismatch.tolist() if i in target_ids],already_same_stamp_cells=int(carried.sum()),after_carry_mismatches=carry_mismatch.tolist(),carry_targets=[i for i in np.flatnonzero(carried).tolist() if i in target_ids],mismatch_detail=[dict(cell=int(i),predicted=bool(mask[i]),actual=bool(actual[i]),before_seen_ns=int(round(before['seen'][i]*1e9))) for i in mismatch[:50]]))
         # A mismatch anywhere prevents treating this packet as a qualified replay.
-        if len(mismatch):missing.append(dict(source_ns=stamp,cells=mismatch[:50].tolist()));continue
+        if len(mismatch):missing.append(dict(source_ns=stamp,cells=mismatch[:50].tolist()))
         upper=max(stamp,int(maps.versions[vi]['ros_ns']))
         for cell in target_ids:
-            if actual[cell]:events.append(dict(cell=cell,sensors=int(mask[cell]),source_ns=stamp,write_lower_ns=stamp,write_upper_ns=upper,revision=maps.versions[vi]['revision']))
-    save(OUT/'VA'/tag/'write_replay.json',dict(qualified=not missing,events=events,checks=checks,unreconciled=missing,
+            if actual[cell]:events.append(dict(cell=cell,sensors_certain=int(mask[cell]) if not len(mismatch) else 0,sensors_possible=int(mask[cell]) if not len(mismatch) else 255,source_ns=stamp,write_lower_ns=stamp,write_upper_ns=upper,revision=maps.versions[vi]['revision'],head_attribution_qualified=not len(mismatch)))
+    # Actual FREE writes are directly visible in immutable native map fields.
+    # If an intermediate callback cannot be reconstructed, preserve an honest
+    # sensor-attribution interval instead of discarding that actual write.
+    for stamp in sorted(set(post)-matched):
+        vi=post[stamp];after=maps.fields(maps.versions[vi]);upper=int(maps.versions[vi]['ros_ns'])
+        if upper<stamp:raise RuntimeError('Legacy write upper clock precedes acquisition')
+        for cell in target_ids:
+            if abs(after['seen'][cell]*1e9-stamp)<.5 and after['confidence'][cell]>.5 and after['occupancy'][cell]<=.5:
+                events.append(dict(cell=cell,sensors_certain=0,sensors_possible=255,source_ns=stamp,write_lower_ns=stamp,write_upper_ns=upper,revision=maps.versions[vi]['revision'],head_attribution_qualified=False))
+    if any(int(e['write_upper_ns'])<e['source_ns'] for e in events):raise RuntimeError('Invalid legacy observation clock bound')
+    save(OUT/'VA'/tag/'write_replay.json',dict(qualified=not missing,interval_bounds_qualified=True,events=events,checks=checks,unreconciled=missing,
+        unresolved_head_write_events=sum(not e['head_attribution_qualified'] for e in events),
         scope='Full33212-cell native free-traversal reconciliation for each target-writing packet. Legacy actual write time is bounded by acquisition and post-mutation immutable snapshot record; no nearest-map join.'))
     return events,not missing
 
@@ -113,7 +124,7 @@ def run():
             for j,cell in enumerate(ids):
                 relevant=[e for e in events if e['cell']==cell]
                 def hit(chosen,certain):
-                    return any((not chosen or e['sensors']&(1<<sid)) and ((start<=e['write_lower_ns'] and e['write_upper_ns']<=end) if certain else (e['write_upper_ns']>=start and e['write_lower_ns']<=end)) for e in relevant)
+                    return any((not chosen or e['sensors_certain' if certain else 'sensors_possible']&(1<<sid)) and ((start<=e['write_lower_ns'] and e['write_upper_ns']<=end) if certain else (e['write_upper_ns']>=start and e['write_lower_ns']<=end)) for e in relevant)
                 rows.append(dict(tag=tag,selection=i+1,point=j+1,cell=int(cell),sensor=sid,prediction=float(s['heads'][j][sid+1]),
                     any_certain=hit(False,True),any_possible=hit(False,False),selected_certain=hit(True,True),selected_possible=hit(True,False),replay_qualified=qualified))
         print('VA old native write replay',tag,'qualified',qualified,flush=True)
@@ -121,7 +132,7 @@ def run():
     for a,b in zip(edges[:-1],edges[1:]):
         v=[r for r in rows if a<=r['prediction']<b];n=len(v)
         bins.append(dict(bin=str(a)+'..'+str(b),n=n,any_interval=None if not n else [sum(r[k] for r in v)/n for k in ('any_certain','any_possible')],selected_interval=None if not n else [sum(r[k] for r in v)/n for k in ('selected_certain','selected_possible')]))
-    save(OUT/'VA/selected_then_seen.json',dict(rows=rows,bins=bins,points=len(rows),all_replay_qualified=all(r['replay_qualified'] for r in rows),legacy_time_interval_explicit=True))
+    save(OUT/'VA/selected_then_seen.json',dict(rows=rows,bins=bins,points=len(rows),all_replay_qualified=all(r['replay_qualified'] for r in rows),legacy_time_interval_explicit=True,interval_bounds_qualified=True,head_uncertainty_explicit=True,scope='Actual native-map FREE writes give any-sensor bounds. Selected-sensor bounds widen to all eight possible sensors when whole-grid replay fails. Exact attribution is not claimed for these legacy events.'))
 
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])

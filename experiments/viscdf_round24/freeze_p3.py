@@ -8,7 +8,9 @@ def run():
     records={n:json.loads(p.read_text()) for n,p in {
         'online':OUT/'P3/native_build/tb2_online.json','monitor':OUT/'P3/native_build/tb2_monitor_node.json',
         'selector':OUT/'P3/native_build/trajectory_vbc_selector_temporal_cluster_node.json','tracker':OUT/'P3/build/trajectory_execution_manager_node.json','stock_gate':OUT/'P3/build/stock_gate.json'}.items()}
-    directory=TMP/'P3_final';directory.mkdir(exist_ok=True);actors={}
+    script_names=('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py')
+    identity=__import__('hashlib').sha256(json.dumps(dict(actors={k:r['sha256'] for k,r in records.items()},scripts={n:sha(WORKTREE/'src/egocentric_arm_planner/scripts'/n)for n in script_names}),sort_keys=True).encode()).hexdigest()
+    directory=TMP/('P3_final_'+identity[:16]);directory.mkdir(exist_ok=True);actors={} 
     for name,r in records.items():
         p=Path(r['file'])
         if sha(p)!=r['sha256']:raise RuntimeError('Candidate actor changed')
@@ -20,7 +22,7 @@ def run():
         if not dest.exists():shutil.copy2(p,dest)
         actors[name]=dict(file=str(dest),sha256=sha(dest),source_dependencies=r.get('source_dependencies',{}))
     scripts={}
-    for name in ('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py'):
+    for name in script_names:
         relative='src/egocentric_arm_planner/scripts/'+name;p=WORKTREE/relative;dest=directory/'scripts'/name;dest.parent.mkdir(exist_ok=True)
         if dest.exists() and sha(dest)!=sha(p):raise RuntimeError('Prior frozen script differs')
         if not dest.exists():shutil.copy2(p,dest)
@@ -28,7 +30,13 @@ def run():
     result=dict(qualified=False,physical_receipts_required=True,role_sha256=roles,actors=actors,runtime_scripts=scripts,
         canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=WORKTREE,text=True).strip(),source_dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=WORKTREE,text=True)),controller_fingerprint=CONTROLLER,B3_dependency_count=0)
     p=OUT/'P3/final_build.json'
-    if p.exists() and json.loads(p.read_text())!=result:raise RuntimeError('Never mutate a frozen P3 build')
+    if p.exists() and json.loads(p.read_text())!=result:
+        for name in ('P3','S2','S3','S4'):
+            q=OUT/'qualification'/(name+'.json')
+            if q.exists() and json.loads(q.read_text()).get('qualified')is True:raise RuntimeError('Never replace a physically qualified final build')
+        old=OUT/'P3/candidates'/(sha(p)+'.json');save(old,json.loads(p.read_text()))
+        act=OUT/'P3/actuation.json'
+        if act.exists():save(old.with_name(old.stem+'_actuation.json'),json.loads(act.read_text()))
     save(p,result)
     save(OUT/'P3/actuation.json',dict(stock_gate=actors['stock_gate']['file'],stock_gate_sha256=actors['stock_gate']['sha256'],limiter=actors['limiter']['file'],limiter_sha256=actors['limiter']['sha256'],files={v['file']:v['sha256'] for v in scripts.values()},final_build_sha256=sha(p)))
     print('Frozen unqualified P3 candidate',sha(p),flush=True)

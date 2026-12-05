@@ -50,12 +50,12 @@ class StockBench:
         for flag in SWITCHES:self.env[flag]='false'
         (self.folder/'command_audit').mkdir()
         self.env.update(CARE_COMMAND_AUDIT_LOG='true',CARE_COMMAND_AUDIT_DIR=str(self.folder/'command_audit'),CARE_STOP_OUTPUT_LATCH='true',
-            CARE_TB1_BENCH_ROOT=str(self.folder),CARE_TB1_BENCH_ENROLLMENT=str(self.folder/'active_enrollment.txt'),CARE_TB2_INLINE_MONITOR='true',CARE_TB2_LOCAL_RECOVERY='true')
+            CARE_TB1_BENCH_ROOT=str(self.folder),CARE_TB1_BENCH_ENROLLMENT=str(self.folder/'active_enrollment.txt'),CARE_TB2_INLINE_MONITOR='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_LOCAL_RECOVERY='true')
         prefix=str(TMP.parent/'viscdf_round22/F0_prefix')
         self.env['LD_LIBRARY_PATH']=prefix+'/lib:/opt/ros/noetic/lib:'+self.env.get('LD_LIBRARY_PATH','')
         self.env['CMAKE_PREFIX_PATH']=prefix+':/opt/ros/noetic:'+self.env.get('CMAKE_PREFIX_PATH','')
-        self.env['PYTHONPATH']=str(TMP/'P3_final/scripts')+':'+str(WORKTREE/'experiments/viscdf_round24')+':'+str(WORKTREE/'experiments/viscdf_round23')+':'+str(WORKTREE/'src/egocentric_arm_planner/scripts')+':'+self.env.get('PYTHONPATH','')
-        os.environ.update(self.env);sys.path.insert(0,str(TMP/'P3_final/scripts'))
+        self.env['PYTHONPATH']=str(Path(self.final['actors']['limiter']['file']).parent)+':'+str(WORKTREE/'experiments/viscdf_round24')+':'+str(WORKTREE/'experiments/viscdf_round23')+':'+str(WORKTREE/'src/egocentric_arm_planner/scripts')+':'+self.env.get('PYTHONPATH','')
+        os.environ.update(self.env);sys.path.insert(0,str(Path(self.final['actors']['limiter']['file']).parent))
         self.active=self.enroll(0)
         try:
             self.spawn('master',['roscore','-p',self.uri.rsplit(':',1)[1]])
@@ -144,7 +144,7 @@ class StockBench:
         self.samples.tracker={}
         primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
         extra=dict(CARE_BRAKE_AWARE_MONITOR=str(s2).lower(),CARE_REALTIME_GLOBAL_STOP=str(s4).lower(),
-            CARE_TB2_INLINE_MONITOR=str(s2).lower(),CARE_TB2_LOCAL_RECOVERY='true',
+            CARE_TB2_INLINE_MONITOR=str(s2).lower(),CARE_TB2_MONITOR_RENEWAL=str(s2).lower(),CARE_TB2_LOCAL_RECOVERY='true',
             CARE_TB1_FK_URDF=str(primitive),CARE_TB1_PRIMITIVE_URDF=str(primitive),
             CARE_TB1_FIXED_MASK=str(STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'),
             CARE_TB1_AUDIT_DIR=str(folder/'audit'),CARE_TB1_ARM_FILE=str(self.active)+'.authority.json',CARE_TB1_READY_FILE=str(folder/'ready.json'),
@@ -167,16 +167,28 @@ class StockBench:
         nodes=sorted({node for group in graph[2] for topic,names in group for node in names})
         if any('mpc' in node.lower() or 'b3' in node.lower() for node in nodes):raise RuntimeError('Forbidden node in actual P3 output chain')
         save(folder/'binding.json',dict(controller=self.identity['actual_fingerprint'],final_build_sha256=self.final_sha,nodes=nodes,actuation_build_sha256=sha(OUT/'P3/actuation.json')))
+        if s4:
+            subscribed=folder/'subscribed.json'
+            self.env['CARE_TB2_SUBSCRIBED_FILE']=str(subscribed)
+            monitor=self.spawn('%04d_monitor'%index,[self.final['actors']['monitor']['file'],'__name:=tb2_monitor']);self.actors.append(monitor)
+            self.samples.wait(lambda:subscribed.exists() or monitor.poll() is not None,20,'P3 monitor subscriptions installed')
+            if monitor.poll() is not None:raise RuntimeError('P3 monitor exited during warm initialization')
         if s2:
             certificate=Path(str(self.active)+'.tb2_certificate.json')
             def warm():
-                try:return json.loads(certificate.read_text()).get('safe')is True
+                try:
+                    row=json.loads(certificate.read_text());return row.get('safe')is True and 0<=rospy.Time.now().to_nsec()-row['decision_ns']<=5_000_000
                 except (OSError,ValueError):return False
             self.samples.wait(warm,30,'Actual warm measured-state M forecast')
         authority=Path(str(self.active)+'.authority.json')
-        save(authority,dict(bench_only=True,sim_ns=rospy.Time.now().to_nsec(),final_build_sha256=self.final_sha))
+        from shared_stop_latch import SharedStopLatch
+        enrollment=SharedStopLatch(str(self.active),force=True)
+        try:
+            with enrollment.guard()as guard:
+                if guard.latched:raise RuntimeError('Cannot enroll a pre-latched bench trial')
+                save(authority,dict(bench_only=True,sim_ns=rospy.Time.now().to_nsec(),final_build_sha256=self.final_sha))
+        finally:enrollment.close()
         if s4:
-            monitor=self.spawn('%04d_monitor'%index,[self.final['actors']['monitor']['file'],'__name:=tb2_monitor']);self.actors.append(monitor)
             self.samples.wait(lambda:(folder/'ready.json').exists() or monitor.poll() is not None,20,'P3 monitor ready')
             if monitor.poll() is not None:raise RuntimeError('P3 monitor exited before readiness')
         self.active_index=index;return folder

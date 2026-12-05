@@ -8,7 +8,7 @@ from round24_common import *
 RULES={
  'tb1_safety.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','TB2 role checks and measured-prediction map receipt; only instantiated by explicit safety-layer entry points.'),
  'tb1_signoff.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Both off return identity; S1 loads S, execution audit loads M, measured rejection latches before evidence/negative publication.'),
- 'tb1_monitor_node.cpp':('CARE_REALTIME_GLOBAL_STOP / CARE_TB2_INLINE_MONITOR','New P3-only monitor process. S4 retains1ms geometry/contact/original-output supervision and measured-rest certificate; no native F0 timer removed.'),
+ 'tb1_monitor_node.cpp':('CARE_REALTIME_GLOBAL_STOP / CARE_TB2_INLINE_MONITOR / CARE_TB2_MONITOR_RENEWAL','New P3-only monitor process. S4 retains1ms geometry/contact/original-output supervision and measured-rest certificate; no native F0 timer removed.'),
  'trajectory_vbc_selector_temporal_cluster_node.cpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Default-off added TB2 signoff/execution measured check; original20mm/10mm branches unchanged.'),
  'trajectory_execution_manager.cpp':('CARE_STOP_OUTPUT_LATCH / CARE_TB2_LOCAL_RECOVERY','Output guard, zero suppression after latch, authorized commit generation and queued-owner rejection only when enabled. Native GCDF/VBC hold conditions remain.'),
  'trajectory_execution_manager.hpp':('CARE_TB2_LOCAL_RECOVERY','Owner-aware reference publisher overload; old ABI wrapper retained.'),
