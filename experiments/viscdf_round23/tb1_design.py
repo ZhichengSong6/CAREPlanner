@@ -34,7 +34,7 @@ def floor_clearance(oracle,parts,poses):
     return minimum
 
 def enroll(cohort):
-    if cohort not in ('fit','validation1','validation2','pilot'):raise ValueError(cohort)
+    if cohort not in ('fit','validation1','validation2','pilot','pilot2'):raise ValueError(cohort)
     destination=OUT/'TB1'/cohort/'design.json'
     if destination.exists():return json.loads(destination.read_text())
     # Import/geometry generation is offline and must not run with Gazebo.
@@ -50,8 +50,8 @@ def enroll(cohort):
             catalog.extend(q[selected])
     catalog=np.asarray(catalog)
     if not len(catalog):raise RuntimeError('No frozen physical pose catalog')
-    seeds=dict(fit=62351201,validation1=62352201,validation2=62353201,pilot=62350201)
-    rng=np.random.default_rng(seeds[cohort]);count=8 if cohort=='pilot' else 420 if cohort=='fit' else 420
+    seeds=dict(fit=62351201,validation1=62352201,validation2=62353201,pilot=62350201,pilot2=62350202)
+    rng=np.random.default_rng(seeds[cohort]);count=8 if cohort.startswith('pilot') else 420
     rows=[];acceleration=np.asarray(ACCELERATION)
     for index in range(count):
         # Classes overlap in measured reporting, not by relabeling a trial.
@@ -89,9 +89,18 @@ def enroll(cohort):
             if np.any(poses<oracle.limits[:,0]+.06) or np.any(poses>oracle.limits[:,1]-.06):continue
             floor=floor_clearance(oracle,parts,poses)
             if floor<.045:continue
-            row.update(trigger_phase_s=phase,duration_s=duration,screened_floor_m=floor,near_zero_subtype=near_subtype,
-                knots=[dict(t_s=float(t),q=profile(row,t)[0].tolist(),v=profile(row,t)[1].tolist()) for t in samples],
-                screening_attempts=attempt+1)
+            # Freeze integer ROS durations FIRST, then integrate each velocity
+            # trapezoid at exactly those durations. Float Duration.from_sec()
+            # truncation can otherwise turn a valid ramp into a legacy linear
+            # segment at the native guard's1nm integral tolerance.
+            times_ns=np.unique(np.rint(samples*1e9).astype(np.int64));knots=[];position=q.copy();previous_v=None;previous_ns=None
+            for ns in times_ns:
+                v=profile(row,float(ns)*1e-9)[1]
+                if previous_v is not None:position=position+.5*(previous_v+v)*float(ns-previous_ns)*1e-9
+                knots.append(dict(t_ns=int(ns),t_s=float(ns)*1e-9,q=position.tolist(),v=v.tolist()))
+                previous_v=v;previous_ns=ns
+            row.update(trigger_phase_s=phase,trigger_phase_ns=round(phase*1e9),duration_s=duration,screened_floor_m=floor-1e-8,near_zero_subtype=near_subtype,
+                knots=knots,screening_attempts=attempt+1)
             selected=row;break
         if selected is None:raise RuntimeError('No screened TB1 stimulus '+str(index))
         rows.append(selected)

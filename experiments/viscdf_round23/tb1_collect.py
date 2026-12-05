@@ -109,6 +109,8 @@ def terminate(child):
 
 def run(cohort,limit=None):
     design_file=OUT/'TB1'/cohort/'design.json';design=json.loads(design_file.read_text())
+    reference_guard=json.loads((OUT/'TB1'/cohort/'reference_guard.json').read_text())
+    if not reference_guard['passed'] or reference_guard['design_sha256']!=sha(design_file):raise RuntimeError('Actual native motion guard has not qualified these exact references')
     build=json.loads((OUT/'TB1/actuation_candidate_build.json').read_text())
     for key in ('stock_gate','limiter'):
         if sha(build[key])!=build[key+'_sha256']:raise RuntimeError('Actuation candidate changed')
@@ -205,17 +207,21 @@ def run(cohort,limit=None):
                 identity_env=dict(env,CARE_COMMAND_AUDIT_LOG='false')
                 subprocess.run(['/usr/bin/python3',str(Path(__file__).with_name('controller_binding.py')),'--live-output',str(identity)],env=identity_env,check=True,timeout=30)
                 binding=json.loads(identity.read_text());maps=Path('/proc/%d/maps'%binding['gazebo_pid']).read_text()
+                state_graph=ServerProxy(uri).getSystemState('/tb1_chain_attestation')
+                if state_graph[0]!=1:raise RuntimeError('Cannot attest active command chain')
+                actual_nodes=sorted({node for group in state_graph[2] for topic,nodes in group for node in nodes})
+                if any('mpc' in node.lower() for node in actual_nodes):raise RuntimeError('Forbidden MPC node in frozen production chain')
                 mapped=[line for line in maps.splitlines() if build['stock_gate'] in line]
                 if not mapped or any('(deleted)' in line or int(line.split()[4])!=Path(build['stock_gate']).stat().st_ino for line in mapped):raise RuntimeError('Candidate gate is not mapped from attested inode')
                 if sha(build['stock_gate'])!=build['stock_gate_sha256']:raise RuntimeError('Candidate gate changed')
                 trajectory=JointTrajectory();trajectory.joint_names=JOINTS;trajectory.header.stamp=rospy.Time.now();token=trajectory.header.stamp.to_nsec()
                 for knot in row['knots']:
-                    point=JointTrajectoryPoint();point.positions=knot['q'];point.velocities=knot['v'];point.time_from_start=rospy.Duration.from_sec(knot['t_s']);trajectory.points.append(point)
+                    ns=knot['t_ns'];point=JointTrajectoryPoint();point.positions=knot['q'];point.velocities=knot['v'];point.time_from_start=rospy.Duration(ns//1_000_000_000,ns%1_000_000_000);trajectory.points.append(point)
                 with samples.lock:samples.rows={};samples.collect=True
                 start_ns=rospy.Time.now().to_nsec();pub.publish(trajectory)
                 samples.wait(lambda:int(samples.tracker.get('execution_stamp_ns','0'))==token and samples.tracker.get('execution_state')=='EXECUTING',6,'production tracker acceptance')
                 with samples.lock:begin=int(samples.tracker['sample_ros_ns'])-round(float(samples.tracker['phase_s'])*1e9)
-                target=begin+round(row['trigger_phase_s']*1e9)
+                target=begin+row['trigger_phase_ns']
                 samples.wait(lambda:rospy.Time.now().to_nsec()>=target,10,'planned trigger phase')
                 latch=SharedStopLatch(str(active),force=True)
                 deadline=time.monotonic()+2
@@ -240,7 +246,7 @@ def run(cohort,limit=None):
                 latch.close()
                 if final_words[24]:raise RuntimeError('Original output after injected decision')
                 save(trialdir/('%04d.json'%index),dict(index=index,cohort=cohort,session=str(folder),start_ns=start_ns,end_ns=end_ns,
-                    tracker_pid=tracker.pid,limiter_pid=limiter.pid,
+                    tracker_pid=tracker.pid,limiter_pid=limiter.pid,actual_ROS_nodes=actual_nodes,
                     begin_ros_ns=begin,execution_stamp_ns=token,decision_ns=decision_ns,decision_words=words,final_words=final_words,
                     state_at_decision=state,raw=str(raw),raw_sha256=sha(raw),latch=str(active),latch_sha256=sha(active),
                     latch_events_sha256=sha(str(active)+'.events.bin'),controller_identity=str(identity),controller_fingerprint=binding['actual_fingerprint'],
