@@ -4,10 +4,11 @@ from round24_common import *
 
 def run(cohort="round23"):
     rows=[]
-    root=R23 if cohort=='round23' else R22
+    root={'round23':R23,'round22':R22,'round24':OUT}[cohort]
     sources=sorted((root/'contacts').rglob('*.pbstream'))
     if cohort=='round22':sources=[p for p in sources if any(tag in p.parts for tag in WINDOWS)]
     for source in sources:
+        if cohort=='round24' and not (OUT/'windows'/source.relative_to(root/'contacts').parts[0]/'launch_return.json').exists():raise RuntimeError('Contact stream has not ended')
         if source.stat().st_size<1_000_000:continue
         before=source.stat();expected=sha(source);dest=Path(str(source)+'.gz');temporary=Path(str(dest)+'.new')
         if not dest.exists():
@@ -26,9 +27,9 @@ def run(cohort="round23"):
             raw_bytes=n,compressed_bytes=dest.stat().st_size,lossless=True,irreversible=False,verified=True,wall_ns=time.time_ns())
         with (OUT/'disk/contact_compression.jsonl').open('a') as f:f.write(json.dumps(row)+'\n');f.flush();os.fsync(f.fileno())
         source.unlink();rows.append(row);print('Lossless contacts',source.parent.parent.name,round(n/1e6,1),'->',round(dest.stat().st_size/1e6,1),'MB',flush=True)
-    save(OUT/'disk'/('contact_compression.json' if cohort=='round23' else 'contact_compression_round22.json'),dict(rows=rows,all_verified=True,irreversible=False))
+    save(OUT/'disk'/('contact_compression.json' if cohort=='round23' else 'contact_compression_'+cohort+'.json'),dict(rows=rows,all_verified=True,irreversible=False))
 
 if __name__=='__main__':
     (OUT/'disk').mkdir(parents=True,exist_ok=True)
     import sys
-    with allocation('Lossless inactive old contact-stream compression'):run('round22' if '--round22' in sys.argv else 'round23')
+    with allocation('Lossless inactive old contact-stream compression'):run('round24' if '--round24' in sys.argv else 'round22' if '--round22' in sys.argv else 'round23')

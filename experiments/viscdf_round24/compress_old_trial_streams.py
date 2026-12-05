@@ -1,7 +1,8 @@
 """Byte-preserving compression of all old1260 TB1 trial input/evidence streams.
 
 Every frame is retained. SHA verified from decompression before original unlink.
-No freshV3/V4 or task/model/612 asset is in this whitelist.
+FreshV3 is included only with explicit --fresh-V3 after complete assessment.
+No V4, task/model/612 asset is in this whitelist.
 """
 import argparse,gzip,hashlib,json,os,time
 from round24_common import *
@@ -14,13 +15,19 @@ def run(apply):
     for tag in WINDOWS+XG+NEW:
         if not json.loads((OUT/'CF_M'/tag/'result.json').read_text())['all_requested_samples_evaluated'] or not json.loads((OUT/'CF_S'/tag/'result_v3.json').read_text())['complete']:raise RuntimeError('CF must precede conversion')
     sessions={Path(json.loads(p.read_text())['session']) for c in ('fit','validation1','validation2') for p in (R23/'TB1'/c/'trials').glob('*.json')}
+    fresh='--fresh-V3' in sys.argv
+    if fresh:
+        assessment=json.loads((OUT/'TB2/V3/assessment.json').read_text())
+        if assessment['trial_count']!=480 or not json.loads((OUT/'qualification/TB2_M.json').read_text())['qualified']:raise RuntimeError('Fresh assessment incomplete')
+        sessions={Path(json.loads(p.read_text())['session']) for p in (OUT/'TB2/V3/trials').glob('*.json')}
     registry=OUT/'disk/trial_stream_archives.json';known=json.loads(registry.read_text()) if registry.exists() else dict(rows={})
     files=[]
     for folder in sorted(sessions):
-        if not str(folder).startswith(str(R23/'TB1')+'/'):raise RuntimeError('Outside old1260 scope')
+        scope=OUT/'TB2/V3' if fresh else R23/'TB1'
+        if not str(folder).startswith(str(scope)+'/'):raise RuntimeError('Outside enrolled trial scope')
         files += [folder/'physics.bin',*(folder/'command_audit').glob('*.bin'),*(folder/'trials').glob('*.events.bin')]
     candidates=[p for p in files if p.exists() and p.stat().st_size>=32768 and str(p)not in known['rows']]
-    save(OUT/'disk/trial_stream_compression_plan.json',dict(files=[dict(path=str(p),bytes=p.stat().st_size) for p in candidates],apply=apply,unique_bytes_omitted=False))
+    save(OUT/'disk'/('fresh_V3_stream_compression_plan.json' if fresh else 'trial_stream_compression_plan.json'),dict(files=[dict(path=str(p),bytes=p.stat().st_size) for p in candidates],apply=apply,unique_bytes_omitted=False))
     if not apply:return
     total_before=total_after=0
     for n,p in enumerate(candidates):
@@ -39,10 +46,10 @@ def run(apply):
         known['rows'][str(p)]=row;known.update(lossless=True,unique_information_deleted=False)
         save(registry,known);p.unlink();total_before+=size;total_after+=dest.stat().st_size
         if n%100==0:print('Lossless old trial stream',n+1,'/',len(candidates),'freed GB',round((total_before-total_after)/1e9,3),flush=True)
-    save(OUT/'disk/trial_stream_compression_result.json',dict(files=len(candidates),before_bytes=total_before,after_bytes=total_after,freed_bytes=total_before-total_after,registry_sha256=sha(registry),unique_information_deleted=False))
+    save(OUT/'disk'/('fresh_V3_stream_compression_result.json' if fresh else 'trial_stream_compression_result.json'),dict(files=len(candidates),before_bytes=total_before,after_bytes=total_after,freed_bytes=total_before-total_after,registry_sha256=sha(registry),unique_information_deleted=False))
     print('Old1260 streams lossless GB',total_before/1e9,'->',total_after/1e9,flush=True)
 
 if __name__=='__main__':
     import sys
-    p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');p.add_argument('--fresh-V3',action='store_true');args=p.parse_args()
     with allocation('Old1260 physical/evidence byte-preserving compression'):run(args.apply)

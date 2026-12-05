@@ -31,7 +31,7 @@ def run():
             native=json.loads((OUT/'CF_M'/tag/'native_case_summary.json').read_text());ee=oracle.transforms(np.asarray(worst['q'])[None])['EE_link'][0,:3,3];row['goal_distance_m']=float(np.linalg.norm(ee-native['goal_position']))
             rows.append(row);g=totals.setdefault('consumed' if tag in NEW else mode,dict(windows=0,duration_s=0.,brake_seconds=[0.,0.],segments=0));g['windows']+=1;g['duration_s']+=duration;g['segments']+=row['brake_segments']
             for k in (0,1):g['brake_seconds'][k]+=duration*row['brake_fraction_interval'][k]
-        s=json.loads((OUT/'CF_S'/tag/'result_v3.json').read_text());blockers={}
+        s=json.loads((OUT/'CF_S'/tag/'result_v4.json').read_text());blockers={}
         for r in s['rows']:
             for a in r['alternatives']:
                 if a['safe']:continue

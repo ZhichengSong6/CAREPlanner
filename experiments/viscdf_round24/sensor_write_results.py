@@ -4,6 +4,7 @@ Source acquisition and write/commit clocks remain separate. Bootstrap FREE
 is never a sensor write. Missing horizons are censored rather than false.
 """
 import json
+import gzip,hashlib
 from pathlib import Path
 import numpy as np
 from round24_common import save,sha
@@ -11,12 +12,23 @@ WIRE=np.dtype([('source_ns','<u8'),('write_ns','<u8'),('revision','<u8'),('cell'
 
 def load(folder):
     parts=[];receipts=[]
-    for p in sorted((Path(folder)/'sensor_write_audit').glob('sensor_free_*.bin')):
+    root=Path(folder)/'sensor_write_audit'
+    files=sorted(set(root.glob('sensor_free_*.bin'))|set(root.glob('sensor_free_*.bin.gz')))
+    for physical in files:
+        archived=physical.suffix=='.gz';p=physical.with_suffix('') if archived else physical
+        if archived and p.exists():raise RuntimeError('Duplicate raw/archive journal')
         schema=json.loads(Path(str(p)+'.schema.json').read_text())
-        if schema['schema']!=2 or schema['record_bytes']!=WIRE.itemsize or p.stat().st_size%WIRE.itemsize:raise RuntimeError('Invalid sensor write journal')
-        a=np.fromfile(str(p),WIRE)
+        if archived:
+            receipt=json.loads(Path(str(physical)+'.archive.json').read_text())
+            if sha(physical)!=receipt['archive_sha256']:raise RuntimeError('Sensor archive hash differs')
+            with gzip.open(physical,'rb') as f:payload=f.read()
+            if len(payload)!=receipt['original_bytes'] or hashlib.sha256(payload).hexdigest()!=receipt['original_sha256']:raise RuntimeError('Sensor archive decoded hash differs')
+            size=len(payload);a=np.frombuffer(payload,WIRE);logical_sha=receipt['original_sha256']
+        else:
+            size=p.stat().st_size;a=np.fromfile(str(p),WIRE);logical_sha=sha(p)
+        if schema['schema']!=2 or schema['record_bytes']!=WIRE.itemsize or size%WIRE.itemsize:raise RuntimeError('Invalid sensor write journal')
         if len(a) and (np.any(a['cell']>=33212) or np.any(a['sensors']==0) or np.any(a['sensors']>=256) or np.any(a['write_ns']<a['source_ns'])):raise RuntimeError('Invalid accepted FREE provenance')
-        parts.append(a);receipts.append(dict(file=str(p),sha256=sha(p),records=len(a)))
+        parts.append(a);receipts.append(dict(file=str(p),sha256=logical_sha,records=len(a)))
     if not parts:raise RuntimeError('Native sensor write logger was not enrolled')
     a=np.concatenate(parts);a=a[np.argsort(a['write_ns'],kind='stable')]
     return a,receipts
