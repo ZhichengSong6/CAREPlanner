@@ -1,0 +1,158 @@
+#include <care_confidence_map/tb1_signoff.hpp>
+#include <care_velocity_controller/tb1_brake_channel.hpp>
+#include <sensor_msgs/JointState.h>
+#include <std_msgs/Bool.h>
+#include <std_msgs/String.h>
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <thread>
+
+namespace {
+using namespace care_tb1;
+using Latch=care_velocity_controller::SharedStopLatch;
+class Monitor {
+ public:
+  Monitor():latch_(Latch::instance()) {
+    s2_=flag("CARE_BRAKE_AWARE_MONITOR");s4_=flag("CARE_REALTIME_GLOBAL_STOP");
+    if(!s2_&&!s4_)return;
+    if(!latch_.enabled())throw std::runtime_error("TB1 monitor needs the production output latch");
+    initialize(engine_);latch_path_=environment("CARE_STOP_LATCH_FILE");
+    journal_.open(environment("CARE_TB1_AUDIT_DIR")+"/monitor.jsonl",std::ios::app);
+    if(!journal_)throw std::runtime_error("TB1 monitor ledger unavailable");
+    hold_=node_.advertise<std_msgs::Bool>("/care_planner/execution_gcdf/hard_hold",1,true);
+    report_=node_.advertise<std_msgs::String>("/care_planner/execution/tb1_monitor_summary",10,true);
+    grid_sub_=node_.subscribe<sensor_msgs::PointCloud2>("/care_planner/diagnostics/tracking_evidence",100,
+      [this](const sensor_msgs::PointCloud2ConstPtr& p){engine_.grid(p);std::lock_guard<std::mutex> lock(inputs_);
+        grids_.push_back(p);while(grids_.size()>500)grids_.pop_front();});
+    state_sub_=node_.subscribe<sensor_msgs::JointState>("/care_arm/joint_states",100,
+      [this](const sensor_msgs::JointStateConstPtr& p){std::lock_guard<std::mutex> lock(inputs_);
+        states_.push_back(p);while(states_.size()>200)states_.pop_front();});
+    if(s4_){physical_=open(environment("CARE_PHYSICS_TRACE_FILE").c_str(),O_RDONLY|O_CLOEXEC);
+      if(physical_<0)throw std::runtime_error("TB1 physical trace unavailable");
+      global_file_=environment("CARE_GLOBAL_STOP_FILE");}
+    sampler_=std::thread([this]{sampleCommands();});
+    if(s4_)physics_worker_=std::thread([this]{checkPhysics();});
+    timer_=node_.createTimer(ros::Duration(.01),&Monitor::tick,this);
+  }
+  ~Monitor(){quit_=true;if(sampler_.joinable())sampler_.join();if(physics_worker_.joinable())physics_worker_.join();if(physical_>=0)close(physical_);}
+ private:
+  void sampleCommands(){
+    while(!quit_){try{
+      auto gate=latch_.guard();const auto frame=readLimiterFrame(latch_path_);
+      std::lock_guard<std::mutex> lock(inputs_);
+      if(!have_frame_||frame.sequence!=last_frame_.sequence||frame.pid!=last_frame_.pid){
+        // A skipped sequence means an issued command could be missing. It is
+        // never silently reconstructed from equal received velocities.
+        if(have_frame_&&(frame.pid!=last_frame_.pid||frame.sequence!=last_frame_.sequence+1))history_error_="Trusted command sequence gap";
+        if(have_frame_&&frame.sim_ns<last_frame_.sim_ns)history_error_="Trusted command time reversed";
+        Command command;command.effective_ns=frame.sim_ns;std::copy_n(frame.velocity,7,command.velocity.begin());
+        if(!commands_.empty()&&commands_.back().effective_ns==command.effective_ns)commands_.back()=command;
+        else commands_.push_back(command);
+        while(commands_.size()>500)commands_.pop_front();last_frame_=frame;have_frame_=true;
+      }
+    }catch(const std::exception& e){std::lock_guard<std::mutex> lock(inputs_);sample_error_=e.what();}
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  void hold(){std_msgs::Bool message;message.data=true;hold_.publish(message);}
+  void missing(const std::string& why){
+    {auto gate=latch_.guard();gate->tripIfBelow(std::numeric_limits<double>::quiet_NaN(),.005,ros::Time::now().toNSec(),0);}
+    hold();ROS_ERROR_STREAM_THROTTLE(.1,"TB1 state/input brake: "<<why);
+  }
+  void global(const char* why,std::uint64_t event){
+    const auto now=ros::Time::now().toNSec();
+    {auto gate=latch_.guard();gate->tripIfBelow(-1.,.005,now,event);}
+    std::lock_guard<std::mutex> serialized(global_mutex_);
+    const int fd=open(global_file_.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    if(fd>=0){std::ostringstream text;text<<"{\"reason\":\""<<why<<"\",\"event_sim_ns\":"<<event
+        <<",\"detected_sim_ns\":"<<now<<",\"latency_sim_s\":"<<double(now>=event?now-event:0)*1e-9<<"}\n";
+      const auto bytes=text.str();const auto n=write(fd,bytes.data(),bytes.size());const int synced=fsync(fd);close(fd);
+      if(n!=ssize_t(bytes.size())||synced)throw std::runtime_error("TB1 global stop persistence failed");
+    }else if(errno!=EEXIST)throw std::runtime_error("TB1 global stop file unavailable");
+    global_=true;hold();ROS_ERROR_STREAM("TB1 GLOBAL STOP "<<why<<" event="<<event<<" detected="<<now);
+  }
+  sensor_msgs::PointCloud2ConstPtr historicalGrid(std::uint64_t time){
+    std::lock_guard<std::mutex> lock(inputs_);sensor_msgs::PointCloud2ConstPtr best;
+    for(const auto& p:grids_)if(p->header.stamp.toNSec()<=time&&(!best||p->header.stamp>best->header.stamp))best=p;
+    return best;
+  }
+  void checkPhysics(){
+    constexpr std::size_t bytes=236;unsigned char data[bytes];
+    while(!quit_){try{
+      if(!active_||global_){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
+      {auto gate=latch_.guard();if(gate->words()[24]){const auto event=gate->words()[25]?gate->words()[25]:gate->words()[6];
+        gate.reset();global("original_output_after_stop",event);continue;}}
+      const auto n=pread(physical_,data,bytes,physical_offset_);if(n<0)throw std::runtime_error("Physical read failed");
+      if(n!=ssize_t(bytes)){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
+      std::uint64_t stamp;double state[28];std::uint32_t contacts;
+      std::memcpy(&stamp,data,8);std::memcpy(state,data+8,224);std::memcpy(&contacts,data+232,4);
+      if(stamp>ros::Time::now().toNSec()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
+      physical_offset_+=bytes;if(stamp<active_ns_)continue;
+      if(contacts){global("contact",stamp);continue;}
+      if(last_physics_ns_&&stamp!=last_physics_ns_+1000000ULL)throw std::runtime_error("Physical stream1ms gap");
+      for(int side:{0,14}){
+        const auto at=side?stamp:stamp-1000000ULL;const auto wire=historicalGrid(at);
+        if(!wire||at-wire->header.stamp.toNSec()>100000000ULL)throw std::runtime_error("Physical preceding map absent/stale");
+        Grid grid=engine_.snapshot(ros::Time::now().toSec());grid.read(wire);
+        Vector q=Eigen::Map<Vector>(state+side,7);
+        if(engine_.physicalFloor(q,grid)<.005){global("d_min_below_h",at);break;}
+      }
+      last_physics_ns_=stamp;
+      if(ros::Time::now().toNSec()>stamp+200000000ULL)throw std::runtime_error("Physical check backlog exceeds0.2sim seconds");
+    }catch(const std::exception& e){if(active_&&!global_)missing(e.what());std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
+  }
+  void ready(std::uint64_t now){
+    const std::string path=environment("CARE_TB1_READY_FILE"),temporary=path+".new";
+    std::ofstream file(temporary);file<<"{\"ready\":true,\"sim_ns\":"<<now<<",\"parameter_sha256\":\""<<engine_.errors().sha()<<"\"}\n";
+    if(!file||!file.flush())throw std::runtime_error("TB1 ready persistence failed");file.close();
+    if(rename(temporary.c_str(),path.c_str()))throw std::runtime_error("TB1 ready atomic rename failed");
+    std_msgs::String message;message.data="TB1 ready=1 parameters="+engine_.errors().sha();report_.publish(message);
+  }
+  void tick(const ros::TimerEvent&){
+    std::unique_lock<std::mutex> serialized(ticks_,std::try_to_lock);if(!serialized||global_)return;
+    try{
+      const auto began=Latch::monotonicNs();const auto decision=ros::Time::now().toNSec();
+      sensor_msgs::JointStateConstPtr measured;std::vector<Command> history;std::string error;std::uint64_t latest=0;
+      {std::lock_guard<std::mutex> lock(inputs_);
+        for(const auto& p:states_)if(p->header.stamp.toNSec()<=decision&&(!measured||p->header.stamp>measured->header.stamp))measured=p;
+        history.assign(commands_.begin(),commands_.end());error=history_error_;if(have_frame_)latest=last_frame_.sim_ns;
+      }
+      if(!active_){
+        if(!armed()||!measured||decision-measured->header.stamp.toNSec()>50000000ULL||history.empty())return;
+        if(!historicalGrid(decision>1000000ULL?decision-1000000ULL:0))return;
+        engine_.snapshot(double(decision)*1e-9);active_ns_=decision;ready(decision);active_=true;
+      }
+      if(!s2_)return;
+      {auto gate=latch_.guard();if(gate->latched())return;}
+      if(!error.empty())throw std::runtime_error(error);
+      if(!measured||decision-measured->header.stamp.toNSec()>50000000ULL||latest+20000000ULL<decision||latest>decision+1000000ULL)
+        throw std::runtime_error("Measured state/issued command missing, stale or future");
+      State state;state.stamp_ns=measured->header.stamp.toNSec();
+      for(int j=0;j<7;++j){const auto it=std::find(measured->name.begin(),measured->name.end(),engine_.jointNames()[j]);const auto k=std::size_t(it-measured->name.begin());
+        if(it==measured->name.end()||k>=measured->position.size()||k>=measured->velocity.size())throw std::runtime_error("Incomplete TB1 measured state");
+        state.q[j]=measured->position[k];state.dq[j]=measured->velocity[k];}
+      double map_stamp=0.;double prediction=engine_.predictClearance(state,decision,history,double(decision)*1e-9,&map_stamp);
+      const auto numeric_ready=Latch::monotonicNs();bool negative;
+      {auto gate=latch_.guard();const auto at=ros::Time::now().toNSec();
+        if(at>decision+10000000ULL||at>std::uint64_t(map_stamp*1e9)+100000000ULL)prediction=std::numeric_limits<double>::quiet_NaN();
+        negative=gate->tripIfBelow(prediction,.005,at,state.stamp_ns);
+        if(negative)care_velocity_controller::CommandAudit::record(began,at,9,4,state.stamp_ns,Joint{});
+      }
+      if(negative)hold();
+      journal_<<"{\"decision_ns\":"<<decision<<",\"checked_ns\":"<<ros::Time::now().toNSec()<<",\"numeric_ready_mono_ns\":"<<numeric_ready
+        <<",\"compute_us\":"<<double(numeric_ready-began)/1000.<<",\"prediction_m\":";
+      if(std::isfinite(prediction))journal_<<std::setprecision(17)<<prediction;else journal_<<"null";
+      journal_<<",\"negative\":"<<(negative?"true":"false")<<",\"state_ns\":"<<state.stamp_ns<<",\"command_count\":"<<history.size()<<"}\n";
+      if(!journal_.flush())throw std::runtime_error("TB1 monitor evidence write failed");
+    }catch(const std::exception& e){if(active_)missing(e.what());else ROS_WARN_STREAM_THROTTLE(1.,"TB1 waiting: "<<e.what());}
+  }
+  ros::NodeHandle node_;Safety engine_;Latch& latch_;ros::Subscriber grid_sub_,state_sub_;ros::Publisher hold_,report_;ros::Timer timer_;
+  std::mutex inputs_,ticks_,global_mutex_;std::deque<sensor_msgs::PointCloud2ConstPtr> grids_;std::deque<sensor_msgs::JointStateConstPtr> states_;
+  std::deque<Command> commands_;LimiterFrame last_frame_{};bool have_frame_=false;std::string history_error_,sample_error_,latch_path_,global_file_;
+  std::thread sampler_,physics_worker_;std::atomic<bool> quit_{false},active_{false},global_{false};bool s2_=false,s4_=false;
+  std::atomic<std::uint64_t> active_ns_{0},last_physics_ns_{0};int physical_=-1;off_t physical_offset_=0;std::ofstream journal_;
+};
+}
+int main(int argc,char** argv){ros::init(argc,argv,"tb1_monitor");try{Monitor monitor;ros::AsyncSpinner spinner(2);spinner.start();ros::waitForShutdown();}
+  catch(const std::exception& e){ROS_FATAL_STREAM("TB1 monitor startup: "<<e.what());return 1;}return 0;}

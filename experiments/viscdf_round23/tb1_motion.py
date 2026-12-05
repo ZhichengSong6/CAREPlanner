@@ -9,8 +9,9 @@ def build():
     folder=WORKTREE/'experiments/viscdf_round23';binary=TMP/'libtb1_motion.so'
     subprocess.run(['c++','-std=c++14','-O3','-shared','-fPIC',str(folder/'tb1_motion_api.cpp'),'-o',str(binary)+'.new'],check=True)
     __import__('os').replace(str(binary)+'.new',binary)
+    header=WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'
     save(OUT/'TB1/core_build.json',dict(binary=str(binary),sha256=sha(binary),
-        shared_implementation=str(folder/'tb1_motion.hpp'),header_sha256=sha(folder/'tb1_motion.hpp'),
+        shared_implementation=str(header),header_sha256=sha(header),
         qualified=False,latency_measured=False,error_envelope_fitted=False))
     return binary
 

@@ -1,0 +1,36 @@
+// Offline adapter only. All motion and continuous UNKNOWN checks are the
+// same header functions linked into the actual selector and monitor.
+#include <care_confidence_map/tb1_safety.hpp>
+#include <memory>
+namespace {std::unique_ptr<care_tb1::Safety> engine;std::set<std::size_t> mask;std::string error;}
+extern "C" const char* tb1_forecast_error(){return error.c_str();}
+extern "C" int tb1_forecast_init(const char* parameters,const char* sha,const char* fk,const char* primitives,const char* maskfile){
+  try{engine.reset(new care_tb1::Safety);engine->initialize(parameters,sha,fk,primitives,maskfile);
+    boost::property_tree::ptree tree;boost::property_tree::read_json(maskfile,tree);mask.clear();
+    for(const auto& row:tree.get_child("voxels")){std::vector<int> index;
+      for(const auto& value:row.second.get_child("index"))index.push_back(value.second.get_value<int>());
+      mask.insert((index[0]*38+index[1])*23+index[2]);}
+    return 0;
+  }catch(const std::exception& e){error=e.what();return 1;}
+}
+extern "C" int tb1_forecast(const double* q,const double* dq,std::int64_t state_stamp,std::int64_t decision,
+    const std::int64_t* command_stamps,const double* commands,int command_count,const unsigned char* states,double* result){
+  try{
+    if(!engine||command_count<1)throw std::runtime_error("TB1 forecast not initialized or empty history");
+    care_tb1::State state;state.stamp_ns=state_stamp;std::copy_n(q,7,state.q.begin());std::copy_n(dq,7,state.dq.begin());
+    std::vector<care_tb1::Command> history(command_count);for(int i=0;i<command_count;++i){history[i].effective_ns=command_stamps[i];std::copy_n(commands+7*i,7,history[i].velocity.begin());}
+    sensor_msgs::PointCloud2Ptr wire(new sensor_msgs::PointCloud2);wire->height=38;wire->width=38;wire->point_step=55;wire->row_step=38*55;wire->data.resize(38*wire->row_step);wire->fields.resize(5);
+    for(int j=0;j<4;++j){auto& field=wire->fields[j];field.name=std::vector<std::string>{"x","y","z","resolution"}[j];field.offset=8*j;field.datatype=sensor_msgs::PointField::FLOAT64;field.count=1;}
+    wire->fields[4].name="state";wire->fields[4].offset=32;wire->fields[4].datatype=sensor_msgs::PointField::UINT8;wire->fields[4].count=23;
+    for(int x=0;x<38;++x)for(int y=0;y<38;++y){const double metadata[4]={-.95+.05*x,-.95+.05*y,0.,.05};
+      auto* column=wire->data.data()+x*wire->row_step+y*55;std::memcpy(column,metadata,32);std::memcpy(column+32,states+(x*38+y)*23,23);}
+    care_tb1::Grid grid;grid.mask=mask;grid.read(wire);const auto forecast=engine->counterfactual(state,decision,history,grid);
+    result[0]=forecast.raw_lower_m;result[1]=forecast.tube_lower_m;
+    const auto names=care_tb1::movingLinks();const auto it=std::find(names.begin(),names.end(),forecast.raw.link);
+    result[2]=it==names.end()?-1.:double(it-names.begin());
+    result[3]=forecast.raw.point.x();result[4]=forecast.raw.point.y();result[5]=forecast.raw.point.z();
+    result[6]=forecast.raw.proof_budget_remaining;result[7]=forecast.tube.proof_budget_remaining;
+    for(int j=0;j<7;++j)result[8+j]=engine->errors().speed(names[j],forecast.prediction.decision_command);
+    return 0;
+  }catch(const std::exception& e){error=e.what();return 1;}
+}

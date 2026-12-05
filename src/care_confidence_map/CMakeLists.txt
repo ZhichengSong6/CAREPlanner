@@ -307,9 +307,9 @@ install(DIRECTORY legacy/config
 install(FILES scripts/primitive_point_geometry.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 
-add_executable(brake_safety_monitor_b3_node src/brake_safety_monitor_b3_node.cpp)
-add_dependencies(brake_safety_monitor_b3_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
-target_link_libraries(brake_safety_monitor_b3_node trajectory_risk_evaluator ${catkin_LIBRARIES} pinocchio::pinocchio)
+add_executable(tb1_monitor_node src/tb1_monitor_node.cpp)
+add_dependencies(tb1_monitor_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+target_link_libraries(tb1_monitor_node trajectory_risk_evaluator ${catkin_LIBRARIES} pinocchio::pinocchio)
 
 install(TARGETS
   body_sample_model
@@ -323,7 +323,7 @@ install(TARGETS
   trajectory_vbc_selector_temporal_cluster_node
   trajectory_vbc_selector_legacy_node
   predicted_vbc_auditor_node
-  brake_safety_monitor_b3_node
+  tb1_monitor_node
   ARCHIVE DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
@@ -344,4 +344,4 @@ find_package(OpenSSL REQUIRED)
 target_link_libraries(tof_fusion_self_filter_node OpenSSL::Crypto)
 target_link_libraries(body_sample_model OpenSSL::Crypto)
 target_link_libraries(trajectory_vbc_selector_temporal_cluster_node OpenSSL::Crypto)
-target_link_libraries(brake_safety_monitor_b3_node OpenSSL::Crypto)
+target_link_libraries(tb1_monitor_node OpenSSL::Crypto)

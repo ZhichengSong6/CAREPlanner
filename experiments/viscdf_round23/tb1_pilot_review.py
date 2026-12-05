@@ -10,7 +10,7 @@ def run(cohort):
     from stock_compare_score import materials
     rows=load_trials(cohort);oracle=Oracle();parts,_=materials();lever=levers(oracle,parts);motion=Motion()
     delays=[latency(r) for r in rows];L=max(r['decision_to_decelerated_sim_ns'] for r in delays)+10_000_000
-    sessions={r['session']:Session(r['session']) for r in rows};report=[]
+    sessions={path:Session(path) for path in sorted({r['session'] for r in rows})};report=[]
     for r in rows:
         f=feature(r,sessions[r['session']],motion,oracle,parts,lever,L)
         report.append(dict(index=r['index'],state_age_ms=f['state_age_ns']/1e6,normal_samples=f['normal_samples'],

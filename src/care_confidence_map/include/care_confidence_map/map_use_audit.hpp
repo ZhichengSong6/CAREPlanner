@@ -20,6 +20,18 @@ class MapUseAudit {
   }
   static bool enabled() { static const bool on=[] {
     const char* v=std::getenv("CARE_MAP_USE_AUDIT_LOG");return v&&std::string(v)=="true";}();return on; }
+  static void beginEvaluation(std::uint64_t candidate) {
+    if(!enabled())return;auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
+    log.current_candidate_=candidate;log.current_query_=0;++log.evaluation_;
+  }
+  static void finishEvaluation(std::uint64_t candidate,const char* outcome) {
+    if(!enabled())return;auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
+    log.links_<<"{\"evaluation\":"<<log.evaluation_<<",\"candidate_stamp_ns\":"<<candidate
+      <<",\"query_sequence\":"<<(candidate==log.current_candidate_?log.current_query_:0)
+      <<",\"node\":\""<<ros::this_node::getName()<<"\",\"outcome\":\""<<outcome
+      <<"\",\"monotonic_ns\":"<<ros::SteadyTime::now().toNSec()<<"}\n";
+    if(!log.links_.flush())throw std::runtime_error("Map evaluation link write failed");
+  }
   template<class Service> static void record(const Service& srv,std::uint64_t candidate,
       const std::string& role,std::uint64_t received_sim_ns,std::uint64_t received_wall_ns) {
     if(!enabled())return;
@@ -27,6 +39,7 @@ class MapUseAudit {
     ros::serialization::OStream si(in.data(),in.size()),so(out.data(),out.size());
     ros::serialization::serialize(si,srv.request);ros::serialization::serialize(so,srv.response);
     auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
+    log.current_query_=log.sequence_+1;
     log.stream_<<"{\"sequence\":"<<++log.sequence_<<",\"candidate_stamp_ns\":"<<candidate
       <<",\"node\":\""<<ros::this_node::getName()<<"\",\"role\":\""<<role
       <<"\",\"instance\":\""<<srv.response.evidence_instance<<"\",\"revision\":"<<srv.response.evidence_revision
@@ -41,7 +54,10 @@ class MapUseAudit {
     if(!p||!*p)throw std::runtime_error("Map audit requires enrolled directory");
     const std::string name=std::string(p)+"/map_use_"+std::to_string(getpid())+".jsonl";
     if(access(name.c_str(),F_OK)==0)throw std::runtime_error("Never reuse map audit file");
-    stream_.open(name);if(!stream_)throw std::runtime_error("Cannot open map consumption audit");}
-  std::ofstream stream_;std::mutex mutex_;std::uint64_t sequence_=0;
+    stream_.open(name);if(!stream_)throw std::runtime_error("Cannot open map consumption audit");
+    const std::string link=std::string(p)+"/evaluation_links_"+std::to_string(getpid())+".events";
+    if(access(link.c_str(),F_OK)==0)throw std::runtime_error("Never reuse map evaluation link file");
+    links_.open(link);if(!links_)throw std::runtime_error("Cannot open map evaluation link audit");}
+  std::ofstream stream_,links_;std::mutex mutex_;std::uint64_t sequence_=0,evaluation_=0,current_candidate_=0,current_query_=0;
 };
 }

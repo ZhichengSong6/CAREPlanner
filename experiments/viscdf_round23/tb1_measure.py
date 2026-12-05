@@ -45,10 +45,11 @@ class Session:
         keep=(times>=start)&(times<=end)
         return times[keep],q[keep],dq[keep],int(rows['contacts'].sum())
 
-    def known_history(self,row):
+    def known_history(self,row,state_ns=None):
         # Only limiter publications completed before the actual predicate.
         # Actual future brake outputs can be used for evaluation, never input.
-        state_ns=int(row['state_at_decision'][0]);decision=row['decision_ns'];mono=row['decision_words'][4]
+        if state_ns is None:state_ns=int(row['state_at_decision'][0])
+        decision=row['decision_ns'];mono=row['decision_words'][4]
         known=self.commands[(self.commands['pid']==row['limiter_pid'])&(self.commands['end']<=mono)]
         if not len(known):raise RuntimeError('No causal issued-command history')
         order=np.argsort(known['sim'],kind='stable');known=known[order]
@@ -88,7 +89,7 @@ def planned_origin(row):
     curve=dt*(v0-v1)/8 if np.all(abs(delta-.5*dt*(v0+v1))<=1e-9) else np.zeros(7)
     return q0+s*delta+4*s*(1-s)*curve,(delta+4*(1-2*s)*curve)/dt
 
-def feature(row,session,motion,oracle,parts,lever,latency_ns):
+def feature(row,session,motion,oracle,parts,lever,latency_ns,validate_recorded_state_ages=False):
     state=np.asarray(row['state_at_decision'],float);times,commands=session.known_history(row)
     prediction=motion.predict(state[1:8],state[8:15],int(state[0]),row['decision_ns'],times,commands,latency_ns=latency_ns)
     t,q,dq,contacts=session.observed(row['start_ns'],row['end_ns'])
@@ -101,6 +102,17 @@ def feature(row,session,motion,oracle,parts,lever,latency_ns):
     with np.load(row['raw']) as raw:
         if 'reference' not in raw or not len(raw['reference']):raise RuntimeError('No normal reference-state recording')
         reference=raw['reference'].copy()
+        measured=raw['joint'].copy() if validate_recorded_state_ages else None
+    evaluated_ages=[row['decision_ns']-int(state[0])]
+    if validate_recorded_state_ages:
+        aged=measured[(measured[:,0]>=row['decision_ns']-50_000_000)&(measured[:,0]<=row['decision_ns'])]
+        for older in aged:
+            if int(older[0])==int(state[0]):continue
+            age_t,age_commands=session.known_history(row,state_ns=int(older[0]))
+            old_prediction=motion.predict(older[1:8],older[8:15],int(older[0]),row['decision_ns'],age_t,age_commands,latency_ns=latency_ns)
+            old_q=interpolate(old_prediction['times_ns'],old_prediction['q'],tb)
+            brake_error=np.maximum(brake_error,differences(oracle,parts,old_q,qb))
+            evaluated_ages.append(row['decision_ns']-int(older[0]))
     normal_keep=(normal_t>=reference[0,0])&(normal_t<=reference[-1,0]);normal_t=normal_t[normal_keep];normal_actual=normal_actual[normal_keep]
     normal_q=interpolate(reference[:,0],reference[:,1:8],normal_t)
     normal_v=interpolate(reference[:,0],reference[:,8:15],normal_t)
@@ -123,7 +135,7 @@ def feature(row,session,motion,oracle,parts,lever,latency_ns):
         origin_speed=origin_speed,actual_origin_speed=actual_origin_speed,actual_origin_speed_upper=actual_origin_speed_upper,predicted_displacement=displacement,measured_displacement=measured_displacement,
         normal_samples=len(normal_t),planned_stop_samples=len(tb),brake_samples=len(tb),physical_acceleration_mps2=acceleration,
         state_age_ns=row['decision_ns']-int(state[0]),actual_multi_joints=int(np.count_nonzero(abs(dq[physical_i])>=.01)),
-        source_history_samples=len(times),future_command_rows_used=0)
+        source_history_samples=len(times),future_command_rows_used=0,evaluated_state_ages_ns=evaluated_ages)
 
 def stats(v):
     return dict(n=len(v),p50=float(np.percentile(v,50)),p99=float(np.percentile(v,99)),maximum=float(max(v)))
@@ -134,7 +146,7 @@ def run(cohort,mode):
     rows=load_trials(cohort)
     if not rows:raise RuntimeError('No fresh physical trials')
     if mode=='fit' and cohort!='fit':raise RuntimeError('Validation results cannot fit the model')
-    sessions={r['session']:Session(r['session']) for r in rows};motion=Motion();oracle=Oracle();parts,geometry_sha=materials();lever=levers(oracle,parts)
+    sessions={path:Session(path) for path in sorted({r['session'] for r in rows})};motion=Motion();oracle=Oracle();parts,geometry_sha=materials();lever=levers(oracle,parts)
     latencies=[latency(r) for r in rows]
     if mode=='fit':
         # Joint trajectories advance in simulation time. Wall delay is
@@ -148,7 +160,7 @@ def run(cohort,mode):
         envelope=np.asarray([[np.nan if v is None else v for v in parameters['e_m'][link]] for link in LINKS])
     summaries=[];violations=[]
     for number,row in enumerate(rows):
-        f=feature(row,sessions[row['session']],motion,oracle,parts,lever,latency_ns)
+        f=feature(row,sessions[row['session']],motion,oracle,parts,lever,latency_ns,validate_recorded_state_ages=mode!='fit')
         details={}
         for phase in ('normal','brake'):
             errors=f[phase+'_error'];indices=f[phase+'_bins']
@@ -169,6 +181,7 @@ def run(cohort,mode):
             predicted_displacement_m=f['predicted_displacement'].tolist(),measured_displacement_m=f['measured_displacement'].tolist(),
             normal_samples=f['normal_samples'],planned_stop_samples=f['planned_stop_samples'],brake_samples=f['brake_samples'],physical_acceleration_mps2=f['physical_acceleration_mps2'],
             actual_multi_joints=f['actual_multi_joints'],source_history_samples=f['source_history_samples'],future_command_rows_used=0,
+            evaluated_state_ages_ns=f['evaluated_state_ages_ns'],
             controller_fingerprint=row['controller_fingerprint'],checks=details)
         summaries.append(summary);save(OUT/'TB1'/cohort/'features'/('%04d.json'%row['index']),summary)
         if (number+1)%20==0:print('TB1',mode,number+1,'/',len(rows),'violating phases',len(violations),flush=True)
@@ -190,7 +203,7 @@ def run(cohort,mode):
         parameters=dict(schema='care_tb1_v1_candidate',qualified=False,latency_ns=latency_ns,maximum_state_age_ns=50_000_000,
             limiter_period_ns=10_000_000,acceleration_rad_s2=[3,3,4,4,6,6,6],hard_floor_m=.005,speed_upper_mps=SPEED_UPPER.tolist(),
             e_m=e,lever_m={link:lever[i].tolist() for i,link in enumerate(LINKS)},raw_error_max_m=raw,observations=observations,distributions=distributions,fit_trials=len(rows),
-            implementation_sha256=sha(WORKTREE/'experiments/viscdf_round23/tb1_motion.hpp'),geometry_sha256=geometry_sha,
+            implementation_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),geometry_sha256=geometry_sha,
             actuation_sha256=sha(OUT/'TB1/actuation_candidate_build.json'),method=description(),validation_used_for_fit=False,
             L_definition='Maximum actual simulation-time decision->first decelerated writeSim command in fit, plus one10ms limiter period. Wall delay and first owned delay-profile output are reported separately; clocks are never substituted.')
         save(OUT/'TB1/parameters.json',parameters)
@@ -207,6 +220,22 @@ def run(cohort,mode):
             domain_reached=bool(actual.max()>=2.05*1.1),distributions=distributions,
             retrospective_125_69_104_complete=False,parameter_sha256=sha(OUT/'TB1/parameters.json'),method=description(),
             scope='New physical trials only. Final qualification also requires the three stock historical trials and complete source/controller/build checks.')
+        freeze=json.loads((OUT/'TB1/freeze.json').read_text())
+        expected_controller='eb5c9ab81f15e46b4464e00e53ab278527ca4ac928937d2fb01bf8ba11df6edd'
+        tracker='aaa340bd26f64dfd612ec6a732bb88d337e74a526208aa6741b35be016b0750f'
+        assessment.update(
+            latency_model_covers=all(r['decision_to_decelerated_sim_ns']<=latency_ns for r in latencies),
+            maximum_decelerated_latency_sim_ns=max(r['decision_to_decelerated_sim_ns'] for r in latencies),
+            state_age_supported=all(0<=r['state_age_ns']<=parameters['maximum_state_age_ns'] for r in summaries),
+            controller_consistent=all(r['controller_fingerprint']==expected_controller for r in rows),
+            actuation_build_consistent=all(r['actuation_build_sha256']==freeze['actuation_sha256'] for r in rows),
+            tracker_consistent=all(r['tracker_sha256']==tracker for r in rows),
+            original_after_latch=sum(r['original_after_latch'] for r in rows),
+            parameter_still_frozen=sha(OUT/'TB1/parameters.json')==freeze['parameter_sha256'],
+            independent_seed=json.loads((OUT/'TB1'/cohort/'pre_exposure.json').read_text())['independent_seed'])
+        ages=[age for r in summaries for age in r['evaluated_state_ages_ns']]
+        assessment['all_recorded_state_age_ms']=stats(np.asarray(ages)/1e6)
+        assessment['state_age_coverage_ms']=sorted(set(int(age//1_000_000) for age in ages))
         save(OUT/'TB1'/cohort/'assessment.json',assessment)
     print('TB1',mode,'completed',len(rows),flush=True)
 

@@ -1,5 +1,5 @@
 #include <fstream>
-#include <care_confidence_map/brake_safety_b3.hpp>
+#include <care_confidence_map/tb1_signoff.hpp>
 #include <care_confidence_map/map_use_audit.hpp>
 #include <care_velocity_controller/command_audit.hpp>
 #include <iomanip>
@@ -64,7 +64,7 @@ public:
   bool initialize()
   {
     loadParams();
-    care_confidence_map::startBrakeSignoffB3();
+    care_tb1::Signoff::instance().start();
     // Round23 TB1 is an ADDITIONAL check. Preserve the original loaded VBC
     // margin (20 mm in F0); a braking model must never lower this floor.
     // Midpoints without displacement bounds can skip initial shell points.
@@ -1873,6 +1873,7 @@ private:
       const std::string& trajectory_source,
       int candidate_count)
   {
+    care_confidence_map::MapUseAudit::finishEvaluation(current_eval_stamp_ns_,"safe_summary");
     publishCandidateActive(false);
     publishActiveSet({});
     publishActiveSetBundle({}, std::numeric_limits<double>::quiet_NaN());
@@ -1926,6 +1927,7 @@ private:
       const std::string& trajectory_source,
       const ros::Time& trajectory_epoch)
   {
+    care_confidence_map::MapUseAudit::finishEvaluation(current_eval_stamp_ns_,"selected_summary");
     // Passive decision-emission boundary, before any target/negative output.
     // Stage9/kind4 means an executed prediction crossed h; proposals have no
     // stop authority. This logger never suppresses or changes F0 decisions.
@@ -2138,10 +2140,11 @@ private:
     ros::Time identity_stamp = traj.header.stamp;
     if (identity_stamp.isZero()) identity_stamp = ros::Time::now();
     current_eval_stamp_ns_ = stampToNs(identity_stamp);
+    care_confidence_map::MapUseAudit::beginEvaluation(current_eval_stamp_ns_);
     current_eval_trigger_ = evaluation_trigger;
 
-    if(care_confidence_map::b3Flag("CARE_BRAKE_AWARE_SIGNOFF")) {
-      const auto audit=care_confidence_map::BrakeSignoffB3::instance().check(traj,
+    if(care_tb1::flag("CARE_BRAKE_AWARE_SIGNOFF")) {
+      const auto audit=care_tb1::Signoff::instance().check(traj,
           trajectory_source=="predicted"?"execution_audit":"signoff");
       if(!audit.safe) {
         current_eval_timing_.total_eval_ms=wallMs(eval_begin);last_swept_voxel_query_count_=audit.checked_centers;
@@ -2157,10 +2160,10 @@ private:
           layer.min_sweep_time_s=layer.max_sweep_time_s=audit.time_s;layer.member_indices={0};
           SpatialRegion region;region.member_indices={0};region.centroid=audit.point;region.distinct_link_count=1;layer.regions={region};
           selected_key_=candidateKey(c.point_base);has_selected_key_=true;
-          publishSelected(c,layer,{layer},{c},"B3_required_margin",trajectory_source,traj.header.stamp);
+          publishSelected(c,layer,{layer},{c},"TB1_required_margin",trajectory_source,traj.header.stamp);
         }else {
           publishCandidateActive(true);std_msgs::String negative;
-          negative.data="vbc success=0 has_violation=1 reason=B3_input_or_evidence_unavailable trajectory_source="+
+          negative.data="vbc success=0 has_violation=1 reason=TB1_input_or_evidence_unavailable trajectory_source="+
               trajectory_source+" trajectory_stamp_ns="+std::to_string(current_eval_stamp_ns_);summary_pub_.publish(negative);
         }
         return;
