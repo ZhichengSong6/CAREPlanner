@@ -40,7 +40,7 @@ def enroll(cohort):
     # Import/geometry generation is offline and must not run with Gazebo.
     from a1_oracle import Oracle
     from stock_compare_score import materials
-    oracle=Oracle();parts,geometry_sha=materials();catalog=[]
+    oracle=Oracle();parts,geometry_sha=materials();catalog=[];early_catalog=[]
     for tag in WINDOWS:
         folder=OLD/'windows'/tag
         result=json.loads((folder/'result.json').read_text())
@@ -48,7 +48,8 @@ def enroll(cohort):
             t=z['t_ns'];q=z['q'];start=result['clock']['arm_clock_ns']
             selected=np.flatnonzero((t>=start)&(t<=start+round(result['arrival_sim_s']*1e9)))[::200]
             catalog.extend(q[selected])
-    catalog=np.asarray(catalog)
+            early_catalog.extend(q[selected[t[selected]<=start+3_000_000_000]])
+    catalog=np.asarray(catalog);early_catalog=np.asarray(early_catalog)
     if not len(catalog):raise RuntimeError('No frozen physical pose catalog')
     seeds=dict(fit=62351201,validation1=62352201,validation2=62353201,pilot=62350201,pilot2=62350202)
     rng=np.random.default_rng(seeds[cohort]);count=8 if cohort.startswith('pilot') else 420
@@ -57,16 +58,17 @@ def enroll(cohort):
         # Classes overlap in measured reporting, not by relabeling a trial.
         kind=['cruise','accelerating','decelerating','near_zero','cruise','accelerating','decelerating'][index%7]
         near_subtype=['initial_hold','slow_cruise','terminal_hold'][(index//7)%3] if kind=='near_zero' else None
+        if kind=='near_zero' and near_subtype=='slow_cruise':target=float(rng.uniform(.001,.006))
+        elif kind=='near_zero':target=float(rng.choice([.3,1.,2.2]))
+        elif index%3==0:target=float(rng.uniform(2.12,2.30))
+        else:target=float(rng.choice([.015,.035,.075,.15,.3,.6,1.,1.5,1.9]))
         selected=None
-        for attempt in range(5000):
-            q=catalog[rng.integers(len(catalog))]+rng.uniform(-.025,.025,7)
+        for attempt in range(20000):
+            source_poses=early_catalog if target>=1.8 else catalog
+            q=source_poses[rng.integers(len(source_poses))]+rng.uniform(-.025,.025,7)
             direction=rng.normal(size=7);direction/=abs(direction).max()
             gain=max(material_speed(oracle,parts,q,direction).values())
             if gain<=.05:continue
-            if kind=='near_zero' and near_subtype=='slow_cruise':target=float(rng.uniform(.001,.006))
-            elif kind=='near_zero':target=float(rng.choice([.3,1.,2.2]))
-            elif index%3==0:target=float(rng.uniform(2.12,2.30))
-            else:target=float(rng.choice([.015,.035,.075,.15,.3,.6,1.,1.5,1.9]))
             peak=target/gain
             if peak>1.85:continue
             ramp=max(.02,float(np.max(abs(direction)*peak/(.88*acceleration))))
@@ -104,8 +106,8 @@ def enroll(cohort):
             selected=row;break
         if selected is None:raise RuntimeError('No screened TB1 stimulus '+str(index))
         rows.append(selected)
-        if len(rows)%50==0:print('TB1 enrolled',cohort,len(rows),'/',count,flush=True)
-    result=dict(cohort=cohort,seed=seeds[cohort],rows=rows,source_pose_catalog='Actual successful frozen F0 physical paths plus independent±0.025rad pose perturbation',
+        if len(rows)%10==0:print('TB1 enrolled',cohort,len(rows),'/',count,flush=True)
+    result=dict(cohort=cohort,seed=seeds[cohort],rows=rows,source_pose_catalog='Actual successful frozen F0 physical paths plus independent±0.025rad perturbation. Peak>=1.8m/s stimuli use the initial3s pose subset to avoid long high-speed reference excursions near terminal joint limits. Targets fixed before pose screening.',
         physical_results_reused=False,reference_type='trajectory_msgs/JointTrajectory at actual tracker committed input',
         frozen_acceleration_rad_s2=ACCELERATION,target_domain_mps=2.05*1.1,geometry_sha256=geometry_sha,
         speed_note='Stimulus peak is pre-screened from collision-material directional FK. Qualification counts use newly measured physical speeds, never these requested values.',

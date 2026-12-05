@@ -126,7 +126,8 @@ def run(cohort,limit=None):
     if limit is not None:pending=pending[:limit]
     if not pending:return
     folder=OUT/'TB1'/cohort/'sessions'/('%d'%time.time_ns());config=prepare(folder)
-    watch('TB1_'+cohort,folder);wait_ready();gate=check('calibration')
+    # Include per-trial arrays/summaries as well as the live session traces.
+    watch('TB1_'+cohort,OUT/'TB1'/cohort);wait_ready();gate=check('calibration')
     if not gate['allowed']:raise RuntimeError(str(gate['reasons']))
     save(folder/'startup_gate.json',gate)
     uri='http://127.0.0.1:'+str(port());children=[];logs=[]

@@ -16,8 +16,13 @@ def load_trials(cohort):
 class Session:
     def __init__(self,path):
         self.path=Path(path);file=self.path/'physics.bin'
-        if file.stat().st_size%PHYSICS.itemsize:raise RuntimeError('Partial physics trace')
-        self.physics=np.memmap(file,dtype=PHYSICS,mode='r')
+        self.trailing_bytes=file.stat().st_size%PHYSICS.itemsize
+        self.physics=np.memmap(file,dtype=PHYSICS,mode='r',shape=(file.stat().st_size//PHYSICS.itemsize,))
+        if not len(self.physics) or np.any(np.diff(self.physics['ns'])!=1_000_000):raise RuntimeError('Interior physical trace gap')
+        save(self.path/'physics_integrity.json',dict(complete_frames=len(self.physics),
+            first_complete_ns=int(self.physics['ns'][0]),last_complete_ns=int(self.physics['ns'][-1]),
+            trailing_bytes_retained=self.trailing_bytes,interior_gaps=0,
+            scope='A shutdown tail outside all completed trial scopes is retained but never decoded as a physical frame. Each trial separately requires complete1ms coverage through its recorded end.'))
         parts=[]
         for file in (self.path/'command_audit').glob('*.bin'):
             if file.stat().st_size%WIRE.itemsize:raise RuntimeError('Partial command producer row')
@@ -29,6 +34,7 @@ class Session:
         rows=np.concatenate(parts);self.commands=rows[rows['stage']==3];self.commands=self.commands[np.argsort(self.commands['end'],kind='stable')]
 
     def observed(self,start,end):
+        if self.physics['ns'][-1]<end:raise RuntimeError('Physical trace ends before completed trial scope')
         i=np.searchsorted(self.physics['ns'],start-1_000_000);j=np.searchsorted(self.physics['ns'],end,side='right')
         rows=self.physics[i:j]
         if not len(rows) or rows['ns'][0]>start or rows['ns'][-1]<end-2_000_000 or np.any(np.diff(rows['ns'])!=1_000_000):
@@ -56,13 +62,19 @@ def latency(row):
     decision=row['decision_words'][4];latch=row['decision_words'][5]
     actual=events[(events['stage']==7)&(events['kind']==2)&(events['mono']>=decision)]
     if not len(actual):raise RuntimeError('No actual stock writeSim brake output')
-    before=events[(events['stage']==7)&(events['mono']<decision)]
-    if not len(before):raise RuntimeError('No pre-decision hardware command')
-    initial=before[-1]['v'];changed=np.flatnonzero(np.any(abs(actual['v'])<abs(initial)-1e-8,axis=1))
-    first=actual[0 if not len(changed) else changed[0]]
+    limiter=events[(events['stage']==3)&(events['kind']==2)&(events['latched']==1)&(events['mono']>=decision)]
+    if not len(limiter):raise RuntimeError('No production limiter brake publication')
+    # The same stop-file lock covers limiter sidecar write, ROS publication,
+    # and its event. Therefore the first following hardware write cannot
+    # precede that trusted limiter brake command. An earlier owned delay-
+    # profile output is separately reported, not mislabeled as deceleration.
+    derived=actual[actual['mono']>=limiter[0]['mono']]
+    if not len(derived):raise RuntimeError('No limiter-derived writeSim brake command')
+    first=derived[0]
     return dict(decision_to_profile_us=(int(actual[0]['mono'])-decision)/1000.,
         decision_to_decelerated_us=(int(first['mono'])-decision)/1000.,
         decision_to_decelerated_sim_ns=max(0,int(first['sim'])-row['decision_ns']),
+        first_limiter_brake_mono_ns=int(limiter[0]['mono']),first_limiter_derived_writeSim_ns=int(first['sim']),
         decision_to_latch_us=(latch-decision)/1000.,
         latch_to_stage_us={str(stage):None if not row['final_words'][8+stage] else (row['final_words'][8+stage]-latch)/1000. for stage in (2,3,4,7)})
 
