@@ -19,6 +19,8 @@ def storage(tag):
         if not (packet/'retired.json').exists():
             for action in ('prepare','replay','retire'):step('current_retention.py',action,tag)
     else:print('Full anomalous minimum raw retained',tag,flush=True)
+    step('remove_duplicate_csv.py',tag)
+    step('archive_inactive_roslogs.py')
 
 def cohort(indices):
     from harness.round24_windows import registered_deployment

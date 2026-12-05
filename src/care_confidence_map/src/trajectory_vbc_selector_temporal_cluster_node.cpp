@@ -2143,7 +2143,7 @@ private:
     care_confidence_map::MapUseAudit::beginEvaluation(current_eval_stamp_ns_);
     current_eval_trigger_ = evaluation_trigger;
 
-    if(care_tb1::flag("CARE_BRAKE_AWARE_SIGNOFF")) {
+    if(care_tb1::flag("CARE_BRAKE_AWARE_SIGNOFF") || (care_tb1::flag("CARE_BRAKE_AWARE_MONITOR") && trajectory_source=="predicted")) {
       const auto audit=care_tb1::Signoff::instance().check(traj,
           trajectory_source=="predicted"?"execution_audit":"signoff");
       if(!audit.safe) {

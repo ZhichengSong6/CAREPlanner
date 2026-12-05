@@ -1,0 +1,44 @@
+"""Incremental source audit against the immutable deployed AV/F0L snapshot.
+
+Includes newly added (untracked) production files. Compile dependency receipts
+must separately prove no B3 reachability; source review never qualifies benches.
+"""
+import difflib,json
+from round24_common import *
+RULES={
+ 'tb1_safety.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','TB2 role checks and measured-prediction map receipt; only instantiated by explicit safety-layer entry points.'),
+ 'tb1_signoff.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Both off return identity; S1 loads S, execution audit loads M, measured rejection latches before evidence/negative publication.'),
+ 'tb1_monitor_node.cpp':('CARE_REALTIME_GLOBAL_STOP / CARE_TB2_INLINE_MONITOR','New P3-only monitor process. S4 retains1ms geometry/contact/original-output supervision and measured-rest certificate; no native F0 timer removed.'),
+ 'trajectory_vbc_selector_temporal_cluster_node.cpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Default-off added TB2 signoff/execution measured check; original20mm/10mm branches unchanged.'),
+ 'trajectory_execution_manager.cpp':('CARE_STOP_OUTPUT_LATCH / CARE_TB2_LOCAL_RECOVERY','Output guard, zero suppression after latch, authorized commit generation and queued-owner rejection only when enabled. Native GCDF/VBC hold conditions remain.'),
+ 'trajectory_execution_manager.hpp':('CARE_TB2_LOCAL_RECOVERY','Owner-aware reference publisher overload; old ABI wrapper retained.'),
+ 'joint_velocity_rate_limiter_node.py':('CARE_STOP_OUTPUT_LATCH / CARE_BRAKE_AWARE_MONITOR / CARE_TB2_LOCAL_RECOVERY','Calibrated production ramp retained; M guard before release; unsafe/stale fails closed; generation flushes retired queued input.'),
+ 'optimized_trajectory_continuity_node.py':('CARE_TB2_LOCAL_RECOVERY','Only newly native-approved commit plus fresh measured-rest M certificate may reset local latch; global/sticky continuation stops never reset.'),
+ 'tb1_brake_channel.py':('CARE_STOP_OUTPUT_LATCH','Exact accepted stock-validation trusted brake channel, called only inside enabled output latch path.'),
+ 'tb2_inline_monitor.py':('CARE_BRAKE_AWARE_MONITOR / CARE_TB2_INLINE_MONITOR','M-only same native forecast; actual original map/state/history; proposed next frame checked while output mutex held.11ms lease forces brake by unchanged21ms.'),
+ 'tb2_epoch.py':('CARE_TB2_LOCAL_RECOVERY','Default-off local generation protocol; wire-SHA authorization; immutable recovery evidence; global-file/sticky-violation checks.'),
+ 'tb2_epoch.hpp':('CARE_TB2_LOCAL_RECOVERY','Default-off producer/consumer generation and owner validation, no numerical command alteration when disabled.'),
+}
+
+def run():
+    source=TMP/'AV_heartbeat_c3/tree';rows=[];unknown=[]
+    prefixes=('src/care_confidence_map/','src/egocentric_arm_planner/','src/care_velocity_controller/')
+    for prefix in prefixes:
+        root=WORKTREE/prefix
+        for p in root.rglob('*'):
+            if not p.is_file() or p.is_symlink() or p.suffix not in ('.py','.cpp','.hpp','.h') or '__pycache__'in p.parts:continue
+            rel=p.relative_to(WORKTREE);old=source/rel
+            if old.exists() and old.read_bytes()==p.read_bytes():continue
+            # Limit this supplement to the actual P3 changes, while unchanged
+            # accepted AV logging files remain covered by their prior DA.
+            rule=RULES.get(p.name)
+            if rule is None:
+                unknown.append(str(rel));continue
+            a=old.read_text().splitlines() if old.exists()else[];b=p.read_text().splitlines()
+            hunks=[dict(before=[i+1,j],after=[k+1,l]) for op,i,j,k,l in difflib.SequenceMatcher(None,a,b,autojunk=False).get_opcodes() if op!='equal']
+            rows.append(dict(file=str(rel),sha256=sha(p),control=rule[0],review=rule[1],hunks=hunks))
+    value=dict(qualified=not unknown,baseline=str(source),files=rows,unclassified=unknown,source_review_only=True,physical_qualification=False,canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'))
+    save(OUT/'DA/P3_supplement.json',value);print('P3 source audit',len(rows),'unclassified',unknown)
+    if unknown:raise RuntimeError('Unclassified P3 production delta')
+
+if __name__=='__main__':run()

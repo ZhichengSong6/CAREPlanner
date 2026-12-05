@@ -18,7 +18,7 @@ def run(tags,retention_replay=False,event_bound=False):
     def only_new(path,value):save(OUT/'CF_S/native_evidence'/Path(path).relative_to(R23/'CF'),value)
     reader.save=only_new
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612'),str(ROOT/'.worktrees/online-planner-612/scripts')])
-    delta=int(json.loads((OUT/'CF_M/delay_bound.json').read_text())['delta_ns']);model=Forecast('S')
+    delta=int(json.loads((OUT/'CF_M/delay_bound.json').read_text())['delta_ns']);model=Forecast('S',artifact='tb2_reference' if event_bound else 'tb2_forecast')
     from a1_oracle import Oracle
     oracle=Oracle()
     for tag in tags:
@@ -96,7 +96,7 @@ def run(tags,retention_replay=False,event_bound=False):
             rejection_fraction_interval=[sum(r['rejected_certain'] for r in rows)/n,sum(r['rejected_possible'] for r in rows)/n],
             ambiguous_map_commits=sum(len(r['alternatives'])>1 for r in rows),
             publication_fallback_commits=sum('publication-time alternatives' in r['map_binding'] for r in rows),
-            rows=rows,scope='TB2-S diagnostic only, whole submitted reference plus all10ms stop-origin intervals. Native20mm VBC/10mm GCDF remain independent. Legacy callback/order ambiguity is explicit, not a unique DR claim.')
+            rows=rows,reference_adapter_sha256=sha(model.library._name),map_timestamp_ties='last actually received immutable input at the same ROS tick',scope='TB2-S diagnostic only, whole submitted reference plus all10ms stop-origin intervals. Native20mm VBC/10mm GCDF remain independent. Legacy callback/order ambiguity is explicit, not a unique DR claim.')
         save(destination,summary);print('CF_S completed',tag,n,summary['rejection_fraction_interval'],flush=True)
     save(OUT/'CF_S'/('event_retention_index.json' if retention_replay else 'event_index.json') if event_bound else OUT/'CF_S'/('retention_index.json' if retention_replay else 'index.json'),dict(tags=tags,e_S_sha256=model.parameter_sha256,diagnostic_only=True))
 

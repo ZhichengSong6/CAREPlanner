@@ -62,6 +62,7 @@ from repair_prefix_contract import parse as parse_prefix_contract, make as make_
 from geometric_restore import permits_unknown_conflicts, validate_fixed_start_reaudit
 from execution_motion_limits import effective_limits, violation as motion_limit_violation
 from shared_stop_latch import SharedStopLatch, NOMINAL, SUPPRESSED
+import tb2_epoch
 
 
 _TOKEN_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
@@ -83,6 +84,7 @@ class OptimizedTrajectoryContinuityNode:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._output_latch = SharedStopLatch()
+        if tb2_epoch.enabled():self._tb2_commit_approvals = {}
         self._timeline = None
         if os.environ.get('ROOT_OUT'):
             from ground_timeline import GroundTimeline
@@ -2512,6 +2514,21 @@ class OptimizedTrajectoryContinuityNode:
         if msg is None or not msg.points:
             return
         with self._state_guard('_publish_committed'), self._output_latch.guard() as stop:
+            tb2_approval = 0
+            if tb2_epoch.enabled():
+                if stop is None:raise RuntimeError('TB2 recovery requires the output latch')
+                if source == 'candidate_verified_safe_committed':
+                    tb2_approval = self._tb2_commit_approvals.get(msg.header.stamp.to_nsec(), 0)
+                if stop.latched and source == 'candidate_verified_safe_committed':
+                    import json
+                    ready_path = Path(os.environ['CARE_TB1_AUDIT_DIR'])/'local_rest_ready.json'
+                    try:ready = json.loads(ready_path.read_text())
+                    except (OSError, ValueError):ready = {}
+                    tb2_epoch.recover(stop, msg.header.stamp.to_nsec(), tb2_approval,
+                                      rospy.Time.now().to_nsec(), ready)
+                if msg.header.stamp.to_nsec() < tb2_epoch.epoch()[3]:
+                    stop.record(5,SUPPRESSED,rospy.Time.now().to_nsec())
+                    return
             if stop is not None and stop.latched:
                 stop.record(5,SUPPRESSED,rospy.Time.now().to_nsec())
                 self._last_source = 'shared_stop_latched'
@@ -2520,6 +2537,11 @@ class OptimizedTrajectoryContinuityNode:
                     msg.header.stamp.to_nsec() <= self._replacement_raw_floor_ns):
                 return
             self.committed_pub.publish(msg)
+            if tb2_epoch.enabled():
+                try:tb2_epoch.authorize_published(msg, source, tb2_approval)
+                except Exception:
+                    stop.trip_if_below(float('nan'), .005, rospy.Time.now().to_nsec(), msg.header.stamp.to_nsec())
+                    raise
             if stop is not None:
                 velocity=msg.points[0].velocities
                 stop.record(5,NOMINAL,rospy.Time.now().to_nsec(),velocity if len(velocity)==7 else (0.,)*7)
@@ -3510,6 +3532,8 @@ class OptimizedTrajectoryContinuityNode:
                                 execution_stamp_ns = int(
                                     committed.header.stamp.to_nsec())
                                 self._last_execution_stamp_ns = execution_stamp_ns
+                                if tb2_epoch.enabled():
+                                    self._tb2_commit_approvals[execution_stamp_ns] = int(diag.get('audited_trajectory_stamp_ns', 0))
                                 self._committed_master = copy.deepcopy(committed)
                                 self._committed_received = now
                                 self._commit_count += 1

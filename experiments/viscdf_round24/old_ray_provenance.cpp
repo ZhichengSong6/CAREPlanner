@@ -16,8 +16,9 @@ extern "C" void traverse(const double* rays,int count,const float* confidence,co
     if(!std::isfinite(p[9])||!std::isfinite(p[10])||!std::isfinite(p[11]))continue;
     bool near=p[12]==1.;int ni=cell(p[9],p[10],p[11]);
     if(!near&&ni>=0)near=occupancy[ni]<=.5f&&std::max(std::max(confidence[ni],prior?bootstrap[ni]:0.f),test[ni])>.5f;
+    const double inv=1./range,ux=dx*inv,uy=dy*inv,uz=dz*inv;
     const double end=hit?std::max(start,range-endpoint_guard):range;
-    if(near&&end>=start)for(double d=start;d<end;d+=step){int j=cell(p[3]+dx/range*d,p[4]+dy/range*d,p[5]+dz/range*d);if(j>=0)output[j]|=std::uint32_t(1)<<sensor;}
+    if(near&&end>=start)for(double d=start;d<end;d+=step){int j=cell(p[3]+ux*d,p[4]+uy*d,p[5]+uz*d);if(j>=0)output[j]|=std::uint32_t(1)<<sensor;}
     const int ei=cell(p[0],p[1],p[2]);if(hit&&ei>=0)occupied[ei]=true;
   }
   for(int i=0;i<N;++i)if(occupied[i]||occupancy[i]>.5f)output[i]=0;

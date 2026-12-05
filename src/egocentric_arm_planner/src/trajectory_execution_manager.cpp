@@ -2,6 +2,7 @@
 #include <care_confidence_map/trajectory_motion.hpp>
 #include "egocentric_arm_planner/execution_motion_contract.hpp"
 #include <care_velocity_controller/shared_stop_latch.hpp>
+#include <care_velocity_controller/tb2_epoch.hpp>
 #include <care_velocity_controller/command_audit.hpp>
 
 #include <algorithm>
@@ -415,6 +416,11 @@ void TrajectoryExecutionManager::trajectoryCallback(
       stop->record(2,care_velocity_controller::SharedStopLatch::SUPPRESSED,now.toNSec(),{});
       return;
     }
+    if(care_velocity_controller::tb2::recoveryEnabled()&&
+       !care_velocity_controller::tb2::authorizedTrajectory(*msg,care_velocity_controller::tb2::epoch())) {
+      if(stop)stop->record(2,care_velocity_controller::SharedStopLatch::SUPPRESSED,now.toNSec(),{});
+      return;
+    }
     if (external_safety_hold_) {
       ROS_WARN_STREAM_THROTTLE(.5, "Reject new execution during external safety hold");
       return;
@@ -531,11 +537,11 @@ void TrajectoryExecutionManager::executionTimerCallback(
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
 
-    if(shared_stop)external_safety_hold_=true;
+    if(shared_stop&&!care_velocity_controller::tb2::recoveryEnabled())external_safety_hold_=true;
 
     has_joint_state = has_joint_state_;
     has_received_trajectory = has_received_trajectory_;
-    external_safety_hold = external_safety_hold_ || vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0;
+    external_safety_hold = external_safety_hold_ || vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0 || (care_velocity_controller::tb2::recoveryEnabled()&&shared_stop);
     vbc_safety_hold = vbc_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0;
     external_safety_hold_start = external_safety_hold_start_time_;
     external_safety_hold_event_count = external_safety_hold_event_count_;
@@ -548,7 +554,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
     }
     // A genuine execution safety stop retires its reference; it is not a
     // paused trajectory which may resume after a later clear message.
-    if ((external_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0) &&
+    if ((external_safety_hold_ || execution_vbc_stop_stamp_ns_ != 0 || (care_velocity_controller::tb2::recoveryEnabled()&&shared_stop)) &&
         has_active_trajectory_ && active_execution_stamp_ns_ > 0 && !stop_state_.token) {
       const double stopped_phase = std::max(0.0, (now-active_trajectory_start_time_).toSec());
       aborted_execution_stamps_.insert(active_execution_stamp_ns_);
@@ -641,7 +647,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   if(stopping) {
     const auto zero=makeZeroVelocityCommand();
-    publishVelocityCommand(zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);publishReferenceState(q_measured,zero);
+    publishVelocityCommand(zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);publishReferenceState(q_measured,zero,execution_stamp_ns);
     publishSummary(false,false,trajectory_seq,execution_stamp_ns,phase_s,remaining_s,0.,
         -1,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::quiet_NaN(),source,now);
     return;
@@ -650,7 +656,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
   if (external_safety_hold) {
     const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
     publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
-    publishReferenceState(q_measured, dq_zero);
+    publishReferenceState(q_measured, dq_zero, execution_stamp_ns);
     publishSummary(
         active, complete, trajectory_seq, execution_stamp_ns,
         phase_s, remaining_s, 0.0,
@@ -676,7 +682,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       have_reference = true;
     } else {
       publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::HOLD,execution_stamp_ns);
-      publishReferenceState(q_measured, dq_zero);
+      publishReferenceState(q_measured, dq_zero, execution_stamp_ns);
       publishSummary(
           false, false, 0, 0, 0.0, 0.0, 0.0,
           -1, std::numeric_limits<double>::quiet_NaN(),
@@ -795,7 +801,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
       }
       const auto zero = makeZeroVelocityCommand();
       publishVelocityCommand(zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
-      publishReferenceState(q_measured, zero);
+      publishReferenceState(q_measured, zero, execution_stamp_ns);
       maybePublishReplanRequest(std::numeric_limits<double>::infinity());
       publishSummary(
           false, false, trajectory_seq, execution_stamp_ns, phase_s,
@@ -817,7 +823,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
     if (hold_when_tracking_error_large_) {
       const Eigen::VectorXd dq_zero = makeZeroVelocityCommand();
       publishVelocityCommand(dq_zero,care_velocity_controller::SharedStopLatch::BRAKE,execution_stamp_ns);
-      publishReferenceState(q_measured, dq_zero);
+      publishReferenceState(q_measured, dq_zero, execution_stamp_ns);
       publishSummary(
           active, complete, trajectory_seq, execution_stamp_ns,
           phase_s, remaining_s, tracking_error,
@@ -834,7 +840,7 @@ void TrajectoryExecutionManager::executionTimerCallback(
 
   publishVelocityCommand(dq_cmd,source=="active_trajectory"?care_velocity_controller::SharedStopLatch::NOMINAL:
       care_velocity_controller::SharedStopLatch::HOLD,execution_stamp_ns);
-  publishReferenceState(q_ref, dq_ref);
+  publishReferenceState(q_ref, dq_ref, execution_stamp_ns);
   publishSummary(
       active, complete, trajectory_seq, execution_stamp_ns,
       phase_s, remaining_s, tracking_error,
@@ -1133,6 +1139,13 @@ void TrajectoryExecutionManager::publishVelocityCommand(
   auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
   auto source=static_cast<care_velocity_controller::SharedStopLatch::Kind>(audit_kind);
   if(stop&&stop->latched()){std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;}
+  if(care_velocity_controller::tb2::recoveryEnabled()) {
+    const auto epoch=care_velocity_controller::tb2::epoch();
+    if(audit_owner<epoch[3]) {
+      std::fill(msg.data.begin(),msg.data.end(),0.);source=care_velocity_controller::SharedStopLatch::BRAKE;
+    }
+    care_velocity_controller::tb2::label(msg,epoch,audit_owner,std::uint64_t(source));
+  }
   const auto audit_begin=care_velocity_controller::CommandAudit::begin();
   velocity_command_pub_.publish(msg);
   if(audit_begin)care_velocity_controller::CommandAudit::record(audit_begin,ros::Time::now().toNSec(),2,
@@ -1146,11 +1159,25 @@ void TrajectoryExecutionManager::publishVelocityCommand(
 void TrajectoryExecutionManager::publishReferenceState(
     const Eigen::VectorXd& q_ref,
     const Eigen::VectorXd& dq_ref) {
+  publishReferenceState(q_ref,dq_ref,0);
+}
+
+void TrajectoryExecutionManager::publishReferenceState(
+    const Eigen::VectorXd& q_ref,
+    const Eigen::VectorXd& dq_ref,std::uint64_t owner) {
   auto stop=care_velocity_controller::SharedStopLatch::instance().guard();
   if(stop&&stop->latched()) {stop->record(2,care_velocity_controller::SharedStopLatch::SUPPRESSED,
       ros::Time::now().toNSec(),{});return;}
+  if(care_velocity_controller::tb2::recoveryEnabled()) {
+    const auto epoch=care_velocity_controller::tb2::epoch();
+    if(owner<epoch[3])return;
+  }
   sensor_msgs::JointState msg;
   msg.header.stamp = ros::Time::now();
+  if(care_velocity_controller::tb2::recoveryEnabled()) {
+    const auto epoch=care_velocity_controller::tb2::epoch();
+    msg.header.frame_id="care_tb2_reference_v1:"+std::to_string(epoch[2])+":"+std::to_string(owner);
+  }
   msg.name = joint_names_;
   msg.position.resize(static_cast<std::size_t>(q_ref.size()));
   msg.velocity.resize(static_cast<std::size_t>(dq_ref.size()));

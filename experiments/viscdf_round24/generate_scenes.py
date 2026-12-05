@@ -48,13 +48,27 @@ class Geometry:
         if np.any(q<self.oracle.limits[:,0]) or np.any(q>self.oracle.limits[:,1]):return np.array([0.,0.,0.])
         out=np.empty(3);b=np.ascontiguousarray(boxes,float).reshape(-1,6);self.lib.scene_clearance(self.handles,self.body(q),len(self.parts),self.owners,b,len(b),out);return out
     def edge(self,a,b,boxes):
-        # Material movement <=reach*L1(dq); relative self movement <=2x.
-        # Each interval's endpoints clear at least the half-interval bound.
-        count=max(2,int(math.ceil(np.abs(b-a).sum()/.025))+1);path=np.linspace(a,b,count);padding=self.reach*np.abs(b-a).sum()/(count-1)
-        for q in path:
-            d=self.clearance(q,boxes)
-            if d[0]<=.001+padding/2 or d[1]<=.001+padding or d[2]<=.001+padding/2:return None
-        return path
+        # End-point Lipschitz bounds certify every continuous joint interval.
+        # Refine close clearances rather than confusing a coarse proof failure
+        # with a physical collision. The geometry threshold remains1mm.
+        points={0.:(a,self.clearance(a,boxes)),1.:(b,self.clearance(b,boxes))};budget=[20000]
+        def certify(lo,hi,depth=0):
+            qa,da=points[lo];qb,db=points[hi]
+            if np.any(da<=.001) or np.any(db<=.001):return False
+            l1=float(np.abs(qb-qa).sum());pad=self.reach*l1
+            if l1<=.025 and min(da[0],db[0])>.001+pad/2 and min(da[1],db[1])>.001+pad and min(da[2],db[2])>.001+pad/2:return True
+            if depth>=24 or budget[0]<=0:return False
+            mid=(lo+hi)/2;q=(qa+qb)/2;points[mid]=(q,self.clearance(q,boxes));budget[0]-=1
+            return certify(lo,mid,depth+1) and certify(mid,hi,depth+1)
+        if not certify(0.,1.):return None
+        return np.asarray([points[t][0] for t in sorted(points)])
+
+    def direct_collision(self,a,b,boxes):
+        # Positive FCL intersection evidence for the "requires detour" label.
+        for q in np.linspace(a,b,257):
+            d=float(self.clearance(q,boxes)[0])
+            if d<=0.:return dict(q=q.tolist(),environment_clearance_m=d)
+        return None
 
 def plan(g,q0,qgoal,boxes,rng,budget=2500):
     edge=g.edge(q0,qgoal,boxes)
@@ -82,6 +96,26 @@ def plan(g,q0,qgoal,boxes,rng,budget=2500):
             full.extend(e[:-1])
         full.append(waypoints[-1]);return np.asarray(full),'bidirectional_RRT'
     return None,'budget_exhausted'
+
+def narrow_crossing(g,path,boxes,axis):
+    # A useful narrow channel must separate start and goal and actually be
+    # crossed inside the common two-box wall slab, not merely approached.
+    ee=g.oracle.transforms(path)['EE_link'][:,:3,3];perp=1-axis
+    mid=(boxes[0,:3]+boxes[1,:3])/2;plane=mid[perp]
+    if (ee[0,perp]-plane)*(ee[-1,perp]-plane)>=0:return None
+    # Boxes were appended negative side first, then positive side.
+    lo=boxes[0,axis]+boxes[0,axis+3]/2;hi=boxes[1,axis]-boxes[1,axis+3]/2
+    zlo=max(b[2]-b[5]/2 for b in boxes[:2]);zhi=min(b[2]+b[5]/2 for b in boxes[:2])
+    for i in range(len(path)-1):
+        if (ee[i,perp]-plane)*(ee[i+1,perp]-plane)>0:continue
+        a,b=path[i].copy(),path[i+1].copy();fa=ee[i,perp]-plane
+        for _ in range(40):
+            q=(a+b)/2;p=g.oracle.transforms(q[None])['EE_link'][0,:3,3];f=p[perp]-plane
+            if fa*f>0:a=q;fa=f
+            else:b=q
+        if lo+.02<p[axis]<hi-.02 and zlo+.01<p[2]<zhi-.01:
+            return dict(crossing_point_m=p.tolist(),separation_axis=int(axis),crossing_axis=int(perp),plane_m=float(plane),inner_faces_m=[float(lo),float(hi)],gap_m=float(hi-lo),common_vertical_slab_m=[float(zlo),float(zhi)],joint_edge_index=i,actual_FK_bisection_steps=40,start_goal_opposite_sides=True)
+    return None
 
 def world(path,boxes):
     tree=ET.parse(F0_SOURCE/'src/arm_description/worlds/maixsense_empty.world');w=tree.find('world')
@@ -118,23 +152,26 @@ def run():
             boxes=np.asarray(boxes);endpoints=[g.clearance(q,boxes) for q in (q0,qgoal)]
             if min(x[0] for x in endpoints)<.05 or min(x[1] for x in endpoints)<=.001 or min(x[2] for x in endpoints)<=.001:continue
             direct=g.edge(q0,qgoal,boxes)
-            if category=='detour' and direct is not None:continue
+            detour_witness=None
+            if category=='detour':
+                if direct is not None:continue
+                detour_witness=g.direct_collision(q0,qgoal,boxes)
+                if detour_witness is None:continue
             if category in ('nonblocking','no_workspace_obstacle') and direct is None:continue
             path,method=(direct,'direct_joint_path') if direct is not None else plan(g,q0,qgoal,boxes,rng)
             if path is None:continue
-            # Narrow is a specified local two-box gap; independently disclose
-            # whether the feasible witness actually passes through it.
+            crossing=None
             if category=='narrow_channel':
-                ee=g.oracle.transforms(path)['EE_link'][:,:3,3];mid=(boxes[0,:3]+boxes[1,:3])/2;rad=np.linalg.norm(ee-mid,axis=1)
-                if rad.min()>.18:continue
+                crossing=narrow_crossing(g,path,boxes,axis)
+                if crossing is None:continue
             np.savez_compressed(dest/'feasible_path.npz',q=path,boxes=boxes,q0=q0,qgoal=qgoal)
             world(dest/'scene.world',boxes)
             result=dict(**row,attempt=attempt+1,obstacles=[dict(center_m=b[:3].tolist(),size_m=b[3:].tolist()) for b in boxes],obstacle_count=len(boxes),feasible=True,planner=method,whole_arm_endpoint_clearance_m=[float(x[0]) for x in endpoints],direct_path_feasible=direct is not None,path_points=len(path),scene_sha256=sha(dest/'scene.world'),geometry_sha256=sha(g.binary),actual_collision_URDF_sha256=sha(g.urdf),path_sha256=sha(dest/'feasible_path.npz'),loaded=False,goal_position_error_m=goal_position_error,goal_rotation_error_rad=goal_rotation_error,
-                empty_category='1–4 boxes outside proven whole-arm reach; zero workspace obstacles, preserving requested box-count range' if category=='no_workspace_obstacle' else None)
+                direct_environment_collision=detour_witness,channel_crossing=crossing,empty_category='1–4 boxes outside proven whole-arm reach; zero workspace obstacles, preserving requested box-count range' if category=='no_workspace_obstacle' else None)
             save(receipt,result);results.append(result);found=True;print('GEN',row['index'],category,row['split'],'feasible',method,flush=True);break
         if not found:raise RuntimeError('Fixed scene seed exhausted feasibility generation '+str(row))
     save(OUT/'GEN/manifest.json',dict(design_sha256=sha(OUT/'GEN/design.json'),tasks_sha256=sha(tasks),scenes=results,development=10,test=30,loading_complete=False,all_meshes_actual_collision=True,maximum_joint_material_reach_bound_m=g.reach,
-        parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,edge_continuous_padding='whole-arm reach*L1 joint change, relative self double; midpoint bound from both interval endpoints',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))
+        parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,edge_continuous_padding='Adaptive end-point Lipschitz proof: whole-arm reach*L1 joint change, relative self double; refine unproved gaps; positive actual FCL collision required for detour class',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))
 
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])

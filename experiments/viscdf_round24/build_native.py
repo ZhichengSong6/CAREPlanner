@@ -6,12 +6,15 @@ import subprocess
 from round24_common import ROOT,WORKTREE,TMP,OUT,sha,save
 
 TARGETS={
+    'tb2_online':('experiments/viscdf_round24/tb2_online_api.cpp',True),
+    'tb2_reference':('experiments/viscdf_round24/tb2_forecast_api.cpp',True),
+    'tb2_monitor_node':('src/care_confidence_map/src/tb1_monitor_node.cpp',False),
     'tb2_forecast':('experiments/viscdf_round24/tb2_forecast_api.cpp',True),
     'trajectory_vbc_selector_temporal_cluster_node':('src/care_confidence_map/src/trajectory_vbc_selector_temporal_cluster_node.cpp',False),
     'confidence_map_node':('src/care_confidence_map/src/confidence_map_node.cpp',False),
 }
 
-def build(target,syntax=False):
+def build(target,syntax=False,p3=False):
     relative,shared=TARGETS[target]
     runtime=ROOT/'outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime'
     base=runtime/'build/care_confidence_map'
@@ -22,7 +25,7 @@ def build(target,syntax=False):
     flags=[word for key in ('CXX_DEFINES','CXX_INCLUDES','CXX_FLAGS') for word in shlex.split(settings[key])]
     includes=['-I'+str(WORKTREE/'src'/p/'include') for p in ('egocentric_arm_planner','care_confidence_map','care_collision_cdf','care_velocity_controller','arm_model','arm_trajectory')]
     includes.append('-I'+str(ROOT/'.runtime_tmp/c629_build/LV2/tree/src/care_confidence_map/include'))
-    source=WORKTREE/relative;folder=TMP/'TB2_native';folder.mkdir(parents=True,exist_ok=True)
+    source=WORKTREE/relative;folder=TMP/('P3_native' if p3 else 'TB2_native');folder.mkdir(parents=True,exist_ok=True)
     obj=folder/(target+'.o');dependencies=folder/(target+'.d')
     command=['/usr/bin/c++',*includes,*flags,*(['-include','pinocchio/fwd.hpp'] if target=='confidence_map_node' else [])]
     if syntax:
@@ -51,7 +54,7 @@ def build(target,syntax=False):
         if not dependency.is_absolute():dependency=base/dependency
         dependency=dependency.resolve()
         if dependency.is_file():source_dependencies[str(dependency)]=sha(dependency)
-    save(OUT/'TB2/native_build'/(target+'.json'),dict(file=str(destination),sha256=sha(destination),
+    save(OUT/('P3/native_build' if p3 else 'TB2/native_build')/(target+'.json'),dict(file=str(destination),sha256=sha(destination),
         source=str(source),source_sha256=sha(source),dependency_sha256=sha(dependencies),
         source_dependencies=source_dependencies,
         frozen_libraries={name:dict(file=file,sha256=sha(file)) for name,file in libraries.items()},
@@ -62,6 +65,6 @@ def build(target,syntax=False):
 
 if __name__=='__main__':
     import argparse
-    parser=argparse.ArgumentParser();parser.add_argument('targets',nargs='+',choices=list(TARGETS));parser.add_argument('--syntax',action='store_true')
+    parser=argparse.ArgumentParser();parser.add_argument('targets',nargs='+',choices=list(TARGETS));parser.add_argument('--syntax',action='store_true');parser.add_argument('--p3',action='store_true')
     args=parser.parse_args()
-    for target in args.targets:build(target,args.syntax)
+    for target in args.targets:build(target,args.syntax,args.p3)

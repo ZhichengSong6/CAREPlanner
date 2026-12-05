@@ -91,7 +91,10 @@ def writes(tag,lib):
         lib.traverse(rays,len(rays),*[np.ascontiguousarray(before[n]) for n in ('confidence','occupancy','bootstrap','test')],int(before['prior']),
             *[cfg[n] for n in ('ray_free_start_range','ray_step','ray_endpoint_guard_distance','ray_min_valid_range','ray_max_valid_range')],mask)
         actual=(np.abs(after['seen']*1e9-stamp)<.5)&(after['confidence']>.5)&(after['occupancy']<=.5)
-        mismatch=np.flatnonzero(actual!=(mask!=0));checks.append(dict(source_ns=stamp,post_revision=maps.versions[vi]['revision'],mismatched_cells=int(len(mismatch)),target_mismatches=[i for i in mismatch.tolist() if i in target_ids]))
+        mismatch=np.flatnonzero(actual!=(mask!=0))
+        carried=(np.abs(before['seen']*1e9-stamp)<.5)&(before['confidence']>.5)&(after['occupancy']<=.5)
+        carry_mismatch=np.flatnonzero(actual!=((mask!=0)|carried))
+        checks.append(dict(source_ns=stamp,packet_receipt_ns=meta['receipt_ns'],post_revision=maps.versions[vi]['revision'],before_record_ns=maps.versions[vi-1]['ros_ns'],post_record_ns=maps.versions[vi]['ros_ns'],mismatched_cells=int(len(mismatch)),target_mismatches=[i for i in mismatch.tolist() if i in target_ids],already_same_stamp_cells=int(carried.sum()),after_carry_mismatches=carry_mismatch.tolist(),carry_targets=[i for i in np.flatnonzero(carried).tolist() if i in target_ids],mismatch_detail=[dict(cell=int(i),predicted=bool(mask[i]),actual=bool(actual[i]),before_seen_ns=int(round(before['seen'][i]*1e9))) for i in mismatch[:50]]))
         # A mismatch anywhere prevents treating this packet as a qualified replay.
         if len(mismatch):missing.append(dict(source_ns=stamp,cells=mismatch[:50].tolist()));continue
         upper=max(stamp,int(maps.versions[vi]['ros_ns']))

@@ -14,10 +14,12 @@ using Latch=care_velocity_controller::SharedStopLatch;
 class Monitor {
  public:
   Monitor():latch_(Latch::instance()) {
-    s2_=flag("CARE_BRAKE_AWARE_MONITOR");s4_=flag("CARE_REALTIME_GLOBAL_STOP");
+    inline_=flag("CARE_TB2_INLINE_MONITOR");
+    if(flag("CARE_BRAKE_AWARE_MONITOR")&&!inline_)throw std::runtime_error("TB2-M requires the inline output-chain monitor");
+    s2_=false;s4_=flag("CARE_REALTIME_GLOBAL_STOP");
     if(!s2_&&!s4_)return;
     if(!latch_.enabled())throw std::runtime_error("TB1 monitor needs the production output latch");
-    initialize(engine_);latch_path_=environment("CARE_STOP_LATCH_FILE");
+    initializeTB2(engine_,"M");latch_path_=environment("CARE_STOP_LATCH_FILE");
     journal_.open(environment("CARE_TB1_AUDIT_DIR")+"/monitor.jsonl",std::ios::app);
     if(!journal_)throw std::runtime_error("TB1 monitor ledger unavailable");
     hold_=node_.advertise<std_msgs::Bool>("/care_planner/execution_gcdf/hard_hold",1,true);
@@ -31,7 +33,7 @@ class Monitor {
     if(s4_){physical_=open(environment("CARE_PHYSICS_TRACE_FILE").c_str(),O_RDONLY|O_CLOEXEC);
       if(physical_<0)throw std::runtime_error("TB1 physical trace unavailable");
       global_file_=environment("CARE_GLOBAL_STOP_FILE");}
-    sampler_=std::thread([this]{sampleCommands();});
+    if(!inline_)sampler_=std::thread([this]{sampleCommands();});
     if(s4_)physics_worker_=std::thread([this]{checkPhysics();});
     timer_=node_.createTimer(ros::Duration(.01),&Monitor::tick,this);
   }
@@ -100,6 +102,10 @@ class Monitor {
         Vector q=Eigen::Map<Vector>(state+side,7);
         if(engine_.physicalFloor(q,grid)<.005){global("d_min_below_h",at);break;}
       }
+      if(inline_) {
+        bool quiet=true;for(int j=21;j<28;++j)quiet=quiet&&std::isfinite(state[j])&&std::abs(state[j])<=1e-5;
+        if(quiet){if(!rest_begin_ns_)rest_begin_ns_=stamp;}else rest_begin_ns_=0;
+      }
       last_physics_ns_=stamp;
       if(ros::Time::now().toNSec()>stamp+200000000ULL)throw std::runtime_error("Physical check backlog exceeds0.2sim seconds");
     }catch(const std::exception& e){if(active_&&!global_)missing(e.what());std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
@@ -117,8 +123,42 @@ class Monitor {
   }
   void maybeReady(std::uint64_t now){
     if(ready_sent_||!forecast_ok_||global_)return;
+    if(inline_){auto gate=latch_.guard();if(!gate||gate->latched())return;}
     if(s4_&&(!last_physics_ns_||last_physics_ns_+200000000ULL<now))return;
     ready(now);
+  }
+  bool inlineCertificate(std::uint64_t now){
+    try{boost::property_tree::ptree row;boost::property_tree::read_json(latch_path_+".tb2_certificate.json",row);
+      const auto at=row.get<std::uint64_t>("decision_ns");
+      return row.get<bool>("safe")&&row.get<std::string>("e_M_sha256")==engine_.errors().sha()&&now>=at&&now-at<=20000000ULL;
+    }catch(...){return false;}
+  }
+  void restReady(std::uint64_t now,const sensor_msgs::JointStateConstPtr& measured){
+    const auto began=rest_begin_ns_.load(),checked=last_physics_ns_.load();
+    if(!inline_||!began||checked<began+50000000ULL||checked>now||now-checked>200000000ULL||!measured)return;
+    try{
+      auto gate=latch_.guard();if(!gate->latched()||gate->words()[24]||access(global_file_.c_str(),F_OK)==0)return;
+      if(measured->header.stamp.toNSec()>now||now-measured->header.stamp.toNSec()>50000000ULL)return;
+      const auto frame=readLimiterFrame(latch_path_);for(double v:frame.velocity)if(v!=0.)return;
+      State state;state.stamp_ns=measured->header.stamp.toNSec();
+      for(int j=0;j<7;++j){const auto it=std::find(measured->name.begin(),measured->name.end(),engine_.jointNames()[j]);const auto k=std::size_t(it-measured->name.begin());
+        if(it==measured->name.end()||k>=measured->position.size()||k>=measured->velocity.size())throw std::runtime_error("TB2 recovery measured state incomplete");
+        state.q[j]=measured->position[k];state.dq[j]=measured->velocity[k];}
+      boost::property_tree::ptree source;boost::property_tree::read_json(environment("CARE_TB1_AUDIT_DIR")+"/issued_history.json",source);
+      if(source.get<std::string>("e_M_sha256")!=engine_.errors().sha())throw std::runtime_error("TB2 recovery role differs");
+      std::vector<Command> commands;
+      for(const auto& row:source.get_child("commands")){std::vector<double> v;for(const auto& x:row.second)v.push_back(x.second.get_value<double>());
+        if(v.size()!=8)throw std::runtime_error("TB2 recovery command history dimensions");if(v[0]>double(now))continue;
+        Command c;c.effective_ns=std::int64_t(v[0]);std::copy_n(v.data()+1,7,c.velocity.begin());commands.push_back(c);}
+      const double prediction=engine_.predictClearance(state,now,commands,double(now)*1e-9);
+      const std::string path=environment("CARE_TB1_AUDIT_DIR")+"/local_rest_ready.json",temporary=path+".new";
+      std::ofstream file(temporary);file<<std::setprecision(17)<<"{\"safe\":"<<(prediction>=.005?"true":"false")<<",\"physical_rest\":true,\"e_M_sha256\":\""<<engine_.errors().sha()
+        <<"\",\"latch_mono_ns\":"<<gate->words()[5]<<",\"decision_ns\":"<<now<<",\"state_age_ns\":"<<now-state.stamp_ns
+        <<",\"physical_rest_dwell_ns\":"<<checked-began<<",\"physics_checked_ns\":"<<checked<<",\"prediction_m\":"<<prediction<<"}\n";
+      if(!file||!file.flush())throw std::runtime_error("TB2 rest ready persistence failed");file.close();
+      const int fd=open(temporary.c_str(),O_RDONLY|O_CLOEXEC);if(fd<0||fsync(fd)){if(fd>=0)close(fd);throw std::runtime_error("TB2 rest ready sync failed");}close(fd);
+      if(rename(temporary.c_str(),path.c_str()))throw std::runtime_error("TB2 rest ready rename failed");
+    }catch(const std::exception& e){ROS_WARN_STREAM_THROTTLE(1.,"TB2 local recovery remains locked: "<<e.what());}
   }
   void tick(const ros::TimerEvent&){
     std::unique_lock<std::mutex> serialized(ticks_,std::try_to_lock);if(!serialized||global_)return;
@@ -130,12 +170,12 @@ class Monitor {
         history.assign(commands_.begin(),commands_.end());error=history_error_;if(have_frame_)latest=last_frame_.sim_ns;
       }
       if(!active_){
-        if(!armed()||!measured||decision-measured->header.stamp.toNSec()>50000000ULL||history.empty())return;
+        if(!armed()||!measured||decision-measured->header.stamp.toNSec()>50000000ULL||(!inline_&&history.empty()))return;
         if(!error.empty())throw std::runtime_error(error);
         if(!historicalGrid(decision>1000000ULL?decision-1000000ULL:0))return;
         engine_.snapshot(double(decision)*1e-9);active_ns_=decision;active_=true;
       }
-      if(!s2_){forecast_ok_=true;maybeReady(decision);return;}
+      if(!s2_){forecast_ok_=!inline_||inlineCertificate(decision);maybeReady(decision);restReady(decision,measured);return;}
       {auto gate=latch_.guard();if(gate->latched())return;}
       if(!error.empty())throw std::runtime_error(error);
       if(!measured||decision-measured->header.stamp.toNSec()>50000000ULL||latest+20000000ULL<decision||latest>decision+1000000ULL)
@@ -173,8 +213,8 @@ class Monitor {
   ros::NodeHandle node_;Safety engine_;Latch& latch_;ros::Subscriber grid_sub_,state_sub_;ros::Publisher hold_,report_;ros::Timer timer_;
   std::mutex inputs_,ticks_,global_mutex_;std::deque<sensor_msgs::PointCloud2ConstPtr> grids_;std::deque<sensor_msgs::JointStateConstPtr> states_;
   std::deque<Command> commands_;LimiterFrame last_frame_{};bool have_frame_=false;std::string history_error_,sample_error_,latch_path_,global_file_;
-  std::thread sampler_,physics_worker_;std::atomic<bool> quit_{false},active_{false},global_{false};bool s2_=false,s4_=false,ready_sent_=false,forecast_ok_=false;
-  std::atomic<std::uint64_t> active_ns_{0},last_physics_ns_{0};int physical_=-1;off_t physical_offset_=0;std::ofstream journal_;
+  std::thread sampler_,physics_worker_;std::atomic<bool> quit_{false},active_{false},global_{false};bool s2_=false,s4_=false,inline_=false,ready_sent_=false,forecast_ok_=false;
+  std::atomic<std::uint64_t> active_ns_{0},last_physics_ns_{0},rest_begin_ns_{0};int physical_=-1;off_t physical_offset_=0;std::ofstream journal_;
 };
 }
 int main(int argc,char** argv){ros::init(argc,argv,"tb1_monitor");try{Monitor monitor;ros::AsyncSpinner spinner(2);spinner.start();ros::waitForShutdown();}

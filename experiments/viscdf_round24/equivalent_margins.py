@@ -48,7 +48,7 @@ def run():
             rows.append(dict(link=link,speed_mps=v,**{r+'_mm':None if not values[r] else max(x['equivalent_mm'] for x in values[r]) for r in tables},TB1_mm=oldrow['TB1_family_max_mm'],B3_mm=oldrow['B3_r_mm'],measured_band_mps=[previous[v],v],measured_count=len(empirical),measured_max_displacement_mm=None if not empirical else 1000*max(r['measured_displacement_m'][j] for r in empirical),family=values,excluded=excluded))
         print('TB2 finite direction equivalents',link,flush=True)
     zero=[dict(link=l,h_mm=5.,M_h_plus_e0_mm=1000*(.005+tables['M']['e_m'][l][0]),S_h_plus_e0_mm=1000*(.005+tables['S']['e_m'][l][0]),F0_VBC_mm=20.) for l in LINKS]
-    save(OUT/'TB2/equivalent_comparison.json',dict(rows=rows,zero=zero,family_definition=old['family'],fit_indices=old['fit_indices'],role_sha256={r:sha(OUT/'TB2'/('e_'+r+'.json')) for r in tables},scope='Finite diagnostic direction family only. Unreachable link/speed combinations are null with exclusion counts; not a universal r(link,v). Empirical maxima are grouped speed-band observations, not paired exact-speed values.'))
+    save(OUT/'TB2/equivalent_comparison.json',dict(rows=rows,zero=zero,family_definition=old['family'],fit_indices=old['fit_indices'],role_sha256={r:sha(OUT/'TB2'/('e_'+r+'.json')) for r in tables},scope='Finite diagnostic direction family only. Null denotes no supported admissible member in this finite direction family, with exclusion counts; not a universal r(link,v). Empirical maxima are grouped speed-band observations, not paired exact-speed values.'))
 
 if __name__=='__main__':
     with allocation('Offline TB2 finite-direction equivalent margins'):run()

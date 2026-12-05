@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from joint_position_envelope import cap_velocity
 from shared_stop_latch import SharedStopLatch, NOMINAL, BRAKE, SUPPRESSED
 import command_audit
+import tb2_epoch
+from tb2_inline_monitor import InlineMonitor
 import threading
 
 import numpy as np
@@ -27,6 +29,10 @@ class JointVelocityRateLimiter:
     def __init__(self):
         self._lock = threading.Lock()
         self._output_latch = SharedStopLatch()
+        self._brake_channel = None
+        if self._output_latch.enabled:
+            from tb1_brake_channel import BrakeChannel
+            self._brake_channel = BrakeChannel(os.environ['CARE_STOP_LATCH_FILE'])
         self._stopping = False
 
         self.rate = float(rospy.get_param("~rate", 100.0))
@@ -77,6 +83,11 @@ class JointVelocityRateLimiter:
             self._position_sub = rospy.Subscriber('/care_arm/joint_states', JointState, self._position_cb, queue_size=1, tcp_nodelay=True)
 
         self._desired = np.zeros(self.dof, dtype=np.float64)
+        self._tb2_seen_epoch = None
+        self._tb2_desired_owner = 0
+        self._tb2_desired_kind = 3
+        self._tb2_monitor = InlineMonitor(self.joint_names)
+        if self._tb2_monitor.enabled:self._tb2_monitor.seed_zero(0,[0.]*7)
         self._last_output = np.zeros(self.dof, dtype=np.float64)
         self._desired_received = None
         self._last_tick = None
@@ -149,6 +160,17 @@ class JointVelocityRateLimiter:
                 1.0, "[joint_velocity_rate_limiter] non-finite desired command")
             return
         with self._lock, self._output_latch.guard() as stop:
+            if tb2_epoch.enabled():
+                epoch=tb2_epoch.epoch()
+                if self._tb2_seen_epoch != epoch[2]:
+                    self._desired_received=None;self._desired=np.zeros(self.dof);self._last_output=np.zeros(self.dof)
+                    self._tb2_seen_epoch=epoch[2]
+                if not tb2_epoch.command_authorized(msg,epoch):
+                    self._desired_received=None;self._desired=np.zeros(self.dof)
+                    if stop is not None:stop.record(3,SUPPRESSED,rospy.Time.now().to_nsec())
+                    return
+                self._tb2_desired_owner=int(msg.layout.dim[0].label.split(':')[2])
+                self._tb2_desired_kind=int(msg.layout.dim[0].label.split(':')[3])
             self._input_count += 1
             if stop is not None and stop.latched:
                 self._desired = np.zeros(self.dof, dtype=np.float64)
@@ -207,6 +229,11 @@ class JointVelocityRateLimiter:
     def _timer_tick(self, _event):
         now = rospy.Time.now()
         with self._lock, self._output_latch.guard() as stop:
+            if tb2_epoch.enabled():
+                epoch=tb2_epoch.epoch()
+                if self._tb2_seen_epoch != epoch[2]:
+                    self._desired_received=None;self._desired=np.zeros(self.dof);self._last_output=np.zeros(self.dof)
+                    self._tb2_seen_epoch=epoch[2]
             shared_stop = stop is not None and stop.latched
             if shared_stop:
                 self._desired = np.zeros(self.dof, dtype=np.float64)
@@ -251,20 +278,31 @@ class JointVelocityRateLimiter:
                     if changed: status += '_position_envelope'
                 else:
                     self._position_unavailable_cycles += 1
+            if self._tb2_monitor.enabled and not shared_stop:
+                if not self._tb2_monitor.propose(stop,now.to_nsec(),output):
+                    shared_stop=True;fresh=False;self._desired_received=None;self._desired=np.zeros(self.dof)
+                    output=last+np.clip(-last,-max_delta,max_delta)
+                    status='tb2_monitor_ramp_to_zero'
             limited = bool(np.any(np.abs(raw_delta - limited_delta) > 1e-10))
             accel = np.abs(output - last) / max(dt, 1e-9)
             ratio = float(np.max(accel / self.acceleration_limits)) if self.dof else 0.0
             msg = Float64MultiArray()
             msg.data = output.astype(float).tolist()
+            if tb2_epoch.enabled():
+                tb2_epoch.tag(msg,tb2_epoch.epoch(),self._tb2_desired_owner,
+                              BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else self._tb2_desired_kind)
             if self._shutdown_requested():
                 return
             # Serialize publication with hold callbacks: an accepted hold cannot
             # be followed by an output computed from an older nonzero request.
+            if self._brake_channel is not None:
+                self._brake_channel.publish(stop, now.to_nsec(), msg.data)
             audit_begin = command_audit.begin()
             self.pub.publish(msg)
+            self._tb2_monitor.issued(now.to_nsec(),msg.data)
             command_audit.record(audit_begin, now.to_nsec(), 3,
-                BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else 8,
-                0, msg.data)
+                BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else self._tb2_desired_kind if tb2_epoch.enabled() else 8,
+                self._tb2_desired_owner if tb2_epoch.enabled() else 0, msg.data)
             if self.stamped_pub is not None:
                 stamped = JointState()
                 stamped.header.stamp = now
@@ -273,7 +311,7 @@ class JointVelocityRateLimiter:
                 stamped.velocity = msg.data
                 self.stamped_pub.publish(stamped)
             if stop is not None:
-                stop.record(3,BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else NOMINAL,
+                stop.record(3,BRAKE if shared_stop or self._vbc_hold or self._gcdf_hold or not fresh else self._tb2_desired_kind if tb2_epoch.enabled() else NOMINAL,
                             now.to_nsec(),msg.data)
             self._last_output = output
             self._last_tick = now

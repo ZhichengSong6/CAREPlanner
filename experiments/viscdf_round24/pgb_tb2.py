@@ -75,7 +75,7 @@ def run(all_links=False):
         for start in range(0,len(pool['q']),512):
             h,r,v=model.requirements(pool['q'][start:start+512]);hard.append(h);reserve.append(r);valid.append(v)
         pool['hard']=np.vstack(hard);pool['reserve']=np.vstack(reserve);pool['valid']=np.concatenate(valid)
-        np.savez_compressed(requirements,reserve=pool['reserve'],valid=v,TB2_sha256=sha(tablefile))
+        np.savez_compressed(requirements,hard=pool['hard'],reserve=pool['reserve'],valid=pool['valid'],TB2_sha256=sha(tablefile),M_sha256=sha(monitorfile))
     small=yaml.safe_load((ROOT/'outputs/r1_unknown_task_lookahead_20261117/graduated_initial_prior_100mm_map.yaml').read_text())['current_body_prior']['link_inflation_radius']
     big=yaml.safe_load((ROOT/'.runtime_tmp/c621_sources/phase_e/src/care_confidence_map/config/confidence_map_static_box_ray.yaml').read_text())['current_body_prior']['link_inflation_radius']
     edges={'h':{},'r0':{}}

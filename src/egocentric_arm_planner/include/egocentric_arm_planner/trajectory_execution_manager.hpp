@@ -129,6 +129,8 @@ private:
 
   void publishReferenceState(const Eigen::VectorXd& q_ref,
                              const Eigen::VectorXd& dq_ref);
+  void publishReferenceState(const Eigen::VectorXd& q_ref,
+                             const Eigen::VectorXd& dq_ref,std::uint64_t owner);
 
   void publishSummary(bool trajectory_active,
                       bool trajectory_complete,

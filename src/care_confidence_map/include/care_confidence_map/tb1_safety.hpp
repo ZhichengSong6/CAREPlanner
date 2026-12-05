@@ -100,8 +100,10 @@ class Safety {
     sensor_msgs::PointCloud2ConstPtr wire;{std::lock_guard<std::mutex> lock(grid_mutex_);
       // A different ROS process can receive /clock before this one. Retain
       // the latest actually received NONFUTURE grid, never a future view and
-      // never an artificial timestamp rewrite of the latest message.
-      for(const auto& candidate:grids_)if(candidate->header.stamp.toSec()<=now&&(!wire||candidate->header.stamp>wire->header.stamp))wire=candidate;}
+      // never an artificial timestamp rewrite of the latest message. Equal
+      // ROS timestamps retain the last actually received message: distinct
+      // immutable map versions can legitimately share one1ms clock tick.
+      for(const auto& candidate:grids_)if(candidate->header.stamp.toSec()<=now&&(!wire||candidate->header.stamp>=wire->header.stamp))wire=candidate;}
     if(!wire||now-wire->header.stamp.toSec()<0.||now-wire->header.stamp.toSec()>.10)throw std::runtime_error("TB1 missing/stale map");
     Grid result;result.mask=mask_;result.read(wire);return result;
   }
@@ -158,11 +160,12 @@ class Safety {
   // No threshold predicate/latch decision is evaluated here; the caller
   // performs that comparison in the output-chain stop-file critical section.
   double predictClearance(const State& state,std::int64_t decision,const std::vector<Command>& history,double now,double* map_stamp=nullptr,
-      std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr){
+      std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr,sensor_msgs::PointCloud2ConstPtr* used_map=nullptr){
     if(errors_.role()=="S")throw std::runtime_error("Execution audit/monitor must use TB2-M");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);const auto grid=snapshot(now);
     if(map_stamp)*map_stamp=grid.wire->header.stamp.toSec();if(map_version)*map_version=grid.version;
     if(exact_map_stamp)*exact_map_stamp=grid.wire->header.stamp.toNSec();
+    if(used_map)*used_map=grid.wire;
     const auto stop=care_tb1::predict(state,decision,history,errors_.parameters());
     std::map<std::string,double> margin;for(const auto& link:movingLinks())margin[link]=.005+errors_.error(link,errors_.speed(link,stop.decision_command));
     Audit result;int budget=100000;checkPrediction(grid,stop,margin,Joint{},0.,0,budget,result,true);

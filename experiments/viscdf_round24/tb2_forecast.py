@@ -6,10 +6,11 @@ from round24_common import OUT,TMP,F0_SOURCE,STUDY,sha
 
 class Forecast:
     _active_key=None
-    def __init__(self,role):
+    def __init__(self,role,artifact="tb2_forecast"):
         if role not in ("M","S"):raise ValueError("Explicit TB2 role required")
         self.role=role
-        binary=TMP/'TB2_native/tb2_forecast.so';metadata=json.loads((OUT/'TB2/native_build/tb2_forecast.json').read_text())
+        if artifact not in ('tb2_forecast','tb2_reference'):raise ValueError('Unknown frozen forecast artifact')
+        binary=TMP/('TB2_native/'+artifact+'.so');metadata=json.loads((OUT/('TB2/native_build/'+artifact+'.json')).read_text())
         if sha(binary)!=metadata['sha256']:raise RuntimeError('Native TB1 forecast adapter changed')
         self.library=ct.CDLL(str(binary));self.library.tb1_forecast_error.restype=ct.c_char_p
         array=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS')
