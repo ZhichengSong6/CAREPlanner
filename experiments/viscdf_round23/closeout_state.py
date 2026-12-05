@@ -54,7 +54,8 @@ def run():
     bench=[dict(path=str(f),sha256=sha(f),mtime_ns=f.stat().st_mtime_ns) for f in (OUT/'TB1').rglob('*.latch')]
     save(OUT/'ST/closeout_inventory.json',dict(operational_markers=markers,TB1_trial_latches=bench,
         scope='Operational global/diagnostic stops listed separately from intentionally latched per-trial calibration state. No per-trial latch was reset or released.'))
-    pg=json.loads((OUT/'PGb_TB1/result.json').read_text());greedy=json.loads((OUT/'PGb_TB1/greedy.json').read_text())
+    pg_folder=OUT/'PGb_TB1_all_links'
+    pg=json.loads((pg_folder/'result.json').read_text());greedy=json.loads((pg_folder/'greedy.json').read_text())
     if len(greedy)!=2:raise RuntimeError('Both P2 reduction orders must finish before closeout')
     tb=json.loads((OUT/'qualification/TB1.json').read_text())
     if tb['qualified']:raise RuntimeError('This closeout branch is specifically the twice-failed TB1 route')

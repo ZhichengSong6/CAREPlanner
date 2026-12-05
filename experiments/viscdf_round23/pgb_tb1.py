@@ -34,19 +34,21 @@ def native_prior(model,q,radii):
     return mask
 
 
-def run():
+def run(all_links=False):
     tablefile=OUT/'TB1/parameters.json';table=json.loads(tablefile.read_text())
     receiptfile=OUT/'qualification/TB1.json'
     qualified=receiptfile.exists() and json.loads(receiptfile.read_text()).get('qualified') is True
     if not qualified and os.environ.get('CARE_PGB_UNQUALIFIED_CANDIDATE')!='true':
         raise RuntimeError('TB1 not qualified; explicitly mark a twice-failed candidate before offline-only use')
-    folder=OUT/'PGb_TB1';folder.mkdir(exist_ok=True)
+    folder=OUT/('PGb_TB1_all_links' if all_links else 'PGb_TB1');folder.mkdir(exist_ok=True)
+    cachefolder=OUT/'PGb_TB1' if all_links else folder
     save(folder/'model_scope.json',dict(qualified=qualified,parameter_sha256=sha(tablefile),
         static_margin_m={l:.005+table['e_m'][l][0] for l in LINKS},
-        VBC20mm_unchanged_online=True,search_scope='Offline P2 h versus h+e(0), as requested; this search does not relax the online F0 VBC requirement.'))
+        VBC20mm_unchanged_online=True,coordinate_order=(['base_link']+LINKS if all_links else LINKS),
+        search_scope='Offline P2 h versus h+e(0), as requested; this search does not relax the online F0 VBC requirement.'))
     # Redirect every generated artifact before constructing the offline model.
-    closure.output=lambda root:folder
-    cached.stage=lambda root:folder
+    closure.output=lambda root:cachefolder
+    cached.stage=lambda root:cachefolder
     serial.stage=lambda root:folder
     model,variants,z=cached.source_inputs(ROOT);pool={k:z[k].copy() for k in z.files};z.close()
     model.r=np.array([0.]+[.005+table['e_m'][l][0] for l in LINKS])
@@ -80,7 +82,7 @@ def run():
         for previous in retained+trials:
             source=folder/'priors'/(previous['name']+'.json')
             saved=json.loads(source.read_text()) if source.exists() else None
-            if saved and saved['TB1_sha256']==sha(tablefile) and saved['ids']==np.flatnonzero(prior).tolist():
+            if saved and saved['radii_m']==previous['radii_m'] and saved['TB1_sha256']==sha(tablefile) and saved['ids']==np.flatnonzero(prior).tolist():
                 import copy
                 result=copy.deepcopy(previous);result.update(name=name,radii_m=radii,
                     identical_prior_reuse=dict(source=previous['name'],source_sha256=sha(source)))
@@ -154,9 +156,10 @@ def run():
             scope='Finite corrected reversible PRM; not an impossibility proof',TB1_sha256=sha(tablefile)))
         return
     initial=min(good,key=lambda r:r['cells']);runs=[]
+    coordinates=['base_link']+LINKS if all_links else LINKS
     for reverse in (False,True):
         r=dict(initial['radii_m']);steps=[]
-        for link in (LINKS[::-1] if reverse else LINKS):
+        for link in (coordinates[::-1] if reverse else coordinates):
             n=0
             while r[link]>small[link]+1e-10:
                 proposal=dict(r);proposal[link]=max(small[link],r[link]-.025)
@@ -174,4 +177,4 @@ def run():
 if __name__=='__main__':
     os.environ['CARE_ROUND18_P2']='true'
     from exclusive_compute import allocation
-    with allocation('offline TB1 prior search',parallel_offline=True):run()
+    with allocation('offline TB1 prior search',parallel_offline=True):run(all_links=os.environ.get('CARE_PGB_ALL_LINKS')=='true')
