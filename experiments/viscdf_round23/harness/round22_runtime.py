@@ -13,6 +13,7 @@ def install(root,runtime,row,controls):
     recorded=row['stack']=='F0L'
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_MODEL_PAYLOAD_AUDIT_LOG=str(recorded and row['model_payload_audit']).lower(),
+        CARE_REHEARSAL_KIND=str(row.get('rehearsal','')),
         CARE_VISCDF_ONLY_VIEW_SEARCH='false',ACTUATOR_COMMAND_WATCHDOG='false',
         CARE_COMMAND_AUDIT_DIR=str(folder/'command_audit'),CARE_MAP_USE_AUDIT_DIR=str(folder/'map_use_audit'),
         CARE_MODEL_PAYLOAD_AUDIT_DIR=str(folder/'model_payload_audit'),CARE_VISCDF_AUDIT_DIR=str(folder/'viscdf_audit'),
@@ -66,7 +67,7 @@ def install_goal_observer(runtime,row):
     body=body.replace(anchor,anchor+'        if round22_prearm.poll_stop():\n            scene_guard_abort=dict(reason="round23_global_stop")\n            break\n')
     anchor='                    arm_pub.publish(args.arm_token)'
     if body.count(anchor)!=1:raise RuntimeError('Unknown final task-arm publication')
-    body=body.replace(anchor,'                    round22_prearm.assert_can_arm()\n'+anchor)
+    body=body.replace(anchor,'                    round22_prearm.before_arm()\n'+anchor+'\n                    round22_prearm.arm_emitted()')
     put(runtime,path,body.encode(),0o755)
     # Imported from the pinned round23 harness through PYTHONPATH, not copied
     # over frozen safety timer modules.

@@ -10,7 +10,7 @@ import numpy as np
 import rospy
 from sensor_msgs.msg import JointState,PointCloud2
 from std_msgs.msg import Bool,String
-from round22_common import OUT,WORKTREE,ROOT,sha,save
+from round22_common import OUT,WORKTREE,ROOT,DISK,sha,save
 
 _state=None;_grid=None;_token=0;_ready=False;_monitor=None;_subs=[];_hold=None;_stop=None;_stationary=None;_stop_start=None
 def folder():return Path(os.environ['CARE_ROUND23_WINDOW_DIR'])
@@ -42,6 +42,23 @@ def assert_can_arm():
     age=rospy.Time.now().to_nsec()-live['checked_physics_ns']
     if not live.get('ready') or not 0<=age<=200_000_000:
         raise RuntimeError('External physics evidence not current at task arm')
+
+def arm_record(event,**extra):
+    row=dict(event=event,sim_ns=rospy.Time.now().to_nsec(),monotonic_ns=time.monotonic_ns(),wall_ns=time.time_ns(),**extra)
+    with (folder()/'arm_events.jsonl').open('a') as f:f.write(json.dumps(row)+'\n');f.flush();os.fsync(f.fileno())
+
+def before_arm():
+    arm_record('before_arm')
+    if os.environ.get('CARE_REHEARSAL_KIND')=='R-A':
+        target=folder()/'diagnostic_abort.json'
+        with target.open('x') as f:
+            json.dump(dict(reason='rehearsal_abort_before_arm',diagnostic_abort=True,sim_ns=rospy.Time.now().to_nsec(),wall_ns=time.time_ns()),f)
+            f.flush();os.fsync(f.fileno())
+        _hold.publish(Bool(data=True));arm_record('diagnostic_injected')
+    assert_can_arm()
+
+def arm_emitted():
+    arm_record('arm_emitted')
 
 def attest():
     subprocess.run(['/usr/bin/python3',str(WORKTREE/'experiments/viscdf_round23/controller_binding.py'),
@@ -76,8 +93,8 @@ def prearm():
     if (OUT/'online_stop.json').exists():raise RuntimeError('Round23 global stop retained')
     deadline=time.monotonic()+180;disk_wait_began=None
     while True:
-        d=json.loads((OUT/'disk/live.json').read_text());age=time.time_ns()-d['wall_ns']
-        healthy=0<=age<=4e9 and not d['pause_starts']
+        from disk_accounting import reasons
+        d=json.loads((DISK/'live.json').read_text());healthy=not reasons(d) and d.get('watch_tag')==folder().name
         budget=d['project_upper_bytes'] is not None and d['project_upper_bytes']+11.3e9<=100e9 and d['project_upper_bytes']<=92e9
         if healthy and budget:break
         if disk_wait_began is None:disk_wait_began=time.time_ns()

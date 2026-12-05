@@ -10,6 +10,7 @@ STUDY = ROOT/'outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff'
 OUT = STUDY/'viscdf_round23'
 OLD = STUDY/'viscdf_round22'
 TMP = ROOT/'.runtime_tmp/viscdf_round23'
+DISK = OUT/'disk_v2'
 TMP.mkdir(parents=True,exist_ok=True)
 for _temporary_variable in ('TMPDIR','TMP','TEMP'):
     os.environ[_temporary_variable]=str(TMP)
@@ -49,20 +50,22 @@ def protocol():
         formal_view_search='unchanged F0 VisCDF plus original analytical FOV/LOS',
         h_m=.005,acceleration_rad_s2=ACCELERATION,prior_cells_at_case014=1227,
         mask_cells=22,floor_prior=False,seed=2026112620,window_sim_s=60,
-        revision='round23 continuation revised: TB1',brake_model='TB1',TB1_user_approved=True,
+        revision='round23 continuation2',brake_model='TB1',TB1_user_approved=True,
         cancelled=['B4','complete historical decision replay','V2 training'],
-        priorities=['P1','P2','P3','P4'],
+        priorities=['ST','R-A','R-B','P1','P2','P3','P4'],P1_P2_independent=True,
         command_chain=['local SCP/signoff/commit','tracker','100Hz limiter','stock controller','writeSim'],
         preserve_native_VBC_m=.020,preserve_native_GCDF_m=.010,
-        HO_seed=2026120423,formal_start_limit=20,count_prearm_exclusions=True,
+        HO_seed=2026120423,formal_start_limit=20,count_prearm_exclusions=False,
+        non_motion_start_limit=10,rehearsal_limit=3,
+        formal_start_definition='benchmark arm followed by at least one committed-trajectory motion command at tracker producer',
         controller_mismatch_counts_as_start=False,
         first_gazebo_limit_bytes=76_000_000_000,first_task_limit_bytes=70_000_000_000,
         storage_limit_bytes=100_000_000_000,pause_above_bytes=92_000_000_000,
         startup_estimate_bytes=1_300_000_000,reserve_bytes=10_000_000_000,
-        disk_period_s=2,disk_max_gap_s=4,
+        disk_period_s=2,disk_max_gap_s=4,whole_scan_max_age_s=120,
         no_Gazebo_with_large_A1_or_V2=True,no_component_release=True,
         global_stop_conditions=['d_min<h','contact','original_output_after_predicted<h'],
-        requirements={'F0L':['CB','DA','DK'],'F+':['CB','DA','TB1','S1','S2','S3','S4','DK']})
+        requirements={'F0L':['CB','DA','RH','DK'],'F+':['CB','DA','RH','TB1','S1','S2','S3','S4','DK']})
 
 if __name__=='__main__':
     target=OUT/'protocol.json'

@@ -2,14 +2,12 @@
 import argparse
 import json
 import time
-from common import OUT
+from round23_common import OUT,DISK
+from disk_accounting import reasons
 
-def check(kind,first=False):
-    row=json.loads((OUT/'disk/live.json').read_text())
-    errors=[]
-    heartbeat_age=time.time_ns()-row['wall_ns']
-    if heartbeat_age<0 or heartbeat_age>4e9:errors.append('disk heartbeat stale or future-dated')
-    if row['pause_starts']:errors.append('disk monitoring/start pause')
+def check(kind,first=False,rehearsal=False):
+    row=json.loads((DISK/'live.json').read_text())
+    errors=reasons(row)
     used=row['project_upper_bytes']
     if used is None:errors.append('no completed disk scan')
     else:
@@ -19,6 +17,7 @@ def check(kind,first=False):
     if used is not None and used>92_000_000_000:errors.append('project exceeds92GB pause threshold')
     required={'calibration':['CB'], 'F0':['CB'], 'F0L':['CB','DA'],
               'F+':['CB','DA','TB1','S1','S2','S3','S4']}[kind]
+    if kind in ('F0','F0L','F+') and not rehearsal:required=required+['RH']
     for key in required:
         p=OUT/'qualification'/f'{key}.json'
         if not p.exists() or json.loads(p.read_text()).get('qualified') is not True:

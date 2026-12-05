@@ -72,7 +72,7 @@ def trial(workspace, tag):
     declared = load(Path(pathname))
     row = declared["row"]
     study = "viscdf_round23" if row.get("round")==23 else "viscdf_round22" if row.get("round")==22 else "612_round"+str(row.get("round",11))
-    pr = workspace / STUDY / study / row.get("series", row["stage"]) / "preregistration.json"
+    pr = Path(os.environ.get('CARE_ROUND23_REGISTRATION_FILE',str(workspace / STUDY / study / row.get("series", row["stage"]) / "preregistration.json")))
     if (
         declared["tag"] != tag
         or declared["registration_sha256"] != digest(pr)

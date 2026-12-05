@@ -3,7 +3,7 @@ import ctypes as ct
 import json
 from pathlib import Path
 import numpy as np
-from common import ROOT,OUT,STUDY,F0_SOURCE,sha,save
+from round23_common import ROOT,OUT,STUDY,F0_SOURCE,sha,save
 from window_score import native_grids,PHYSICS
 from command_proof import WIRE
 

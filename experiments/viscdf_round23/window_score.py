@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 import numpy as np
-from common import ROOT,WORKTREE,OUT,STUDY,JOINTS,sha,save
+from round23_common import ROOT,WORKTREE,OUT,STUDY,JOINTS,sha,save
 from command_proof import prove
 
 PHYSICS=np.dtype([('ns','<i8'),('states','<f8',28),('contacts','<u4')])

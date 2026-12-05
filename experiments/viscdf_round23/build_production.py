@@ -1,7 +1,7 @@
 """Reuse pinned compiler recipes, isolated round23 output, stock never rebuilt."""
 import argparse
 import importlib.util
-from common import WORKTREE,TMP,OUT
+from round23_common import WORKTREE,TMP,OUT
 
 def run(targets):
     spec=importlib.util.spec_from_file_location('_round23_pinned_recipes',WORKTREE/'experiments/viscdf_round22/build_native.py')

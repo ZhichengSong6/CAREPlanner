@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import numpy as np
-from common import save,sha
+from round23_common import save,sha
 
 WIRE=np.dtype([('seq','<u8'),('begin','<u8'),('end','<u8'),('sim','<u8'),('stage','<u8'),('kind','<u8'),('owner','<u8'),('pid','<u8'),('v','<f8',7)])
 

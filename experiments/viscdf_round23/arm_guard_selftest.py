@@ -47,7 +47,25 @@ def run():
         if name=='retained_hard_stop' and diagnostic.exists():raise RuntimeError('Hard stop was relabelled diagnostic')
         poll_rows.append(dict(case=name,stopped=stopped,hold_publications=len(holds),
             hard_marker_present=marker.exists(),diagnostic_present=diagnostic.exists(),retained_marker_bytes_unchanged=True))
-    result=dict(passed=True,rows=rows,poll_cases=poll_rows,production_guard_source_sha256=sha(source),
+    rehearsal_rows=[]
+    helpers=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('assert_can_arm','arm_record','before_arm','arm_emitted')]
+    for kind in ('R-A','R-B'):
+        folder=root/('rehearsal_'+kind);folder.mkdir();window=folder/'window';window.mkdir();holds=[]
+        save(window/'supervisor_live.json',dict(ready=True,checked_physics_ns=999_000_000))
+        ns=dict(OUT=folder,folder=lambda:window,json=json,time=time,
+            os=types.SimpleNamespace(environ={'CARE_REHEARSAL_KIND':kind},fsync=os.fsync),_ready=True,
+            _monitor=types.SimpleNamespace(poll=lambda:None),_hold=types.SimpleNamespace(publish=holds.append),Bool=lambda **v:v,
+            rospy=types.SimpleNamespace(Time=types.SimpleNamespace(now=lambda:types.SimpleNamespace(to_nsec=lambda:1_000_000_000))))
+        exec(compile(ast.Module(body=helpers,type_ignores=[]),str(source),'exec'),ns)
+        emitted=0;error=None
+        try:ns['before_arm']();emitted+=1;ns['arm_emitted']()
+        except RuntimeError as e:error=str(e)
+        events=[json.loads(l) for l in (window/'arm_events.jsonl').read_text().splitlines()]
+        wanted=0 if kind=='R-A' else 1
+        if emitted!=wanted or sum(r['event']=='arm_emitted' for r in events)!=wanted:raise RuntimeError('Rehearsal final-arm hook failed '+kind)
+        if (window/'diagnostic_abort.json').exists()!=(kind=='R-A'):raise RuntimeError('Rehearsal diagnostic isolation failed')
+        rehearsal_rows.append(dict(kind=kind,emitted=emitted,error=error,events=events))
+    result=dict(passed=True,rows=rows,poll_cases=poll_rows,rehearsal_hook_cases=rehearsal_rows,production_guard_source_sha256=sha(source),
         live_stop_files_touched=False,task_starts=0,scope='Exact production final-arm guard function, isolated filesystem/clock fixtures; all fixture markers retained')
     save(OUT/'checks/final_arm_guard.json',result);print(json.dumps(result,indent=2))
 

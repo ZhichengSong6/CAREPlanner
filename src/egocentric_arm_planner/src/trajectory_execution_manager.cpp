@@ -475,6 +475,11 @@ void TrajectoryExecutionManager::trajectoryCallback(
 
 void TrajectoryExecutionManager::executionTimerCallback(
     const ros::TimerEvent&) {
+  struct CycleAudit {
+    std::uint64_t began=care_velocity_controller::CommandAudit::begin();
+    ~CycleAudit(){if(began)care_velocity_controller::CommandAudit::record(
+        began,ros::Time::now().toNSec(),12,0,0,std::array<double,7>{});}
+  } cycle_audit;
   const ros::Time now = ros::Time::now();
   bool shared_stop=false;
   {auto stop=care_velocity_controller::SharedStopLatch::instance().guard();shared_stop=stop&&stop->latched();}

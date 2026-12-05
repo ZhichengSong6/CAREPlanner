@@ -191,6 +191,7 @@ class JointVelocityRateLimiter:
     def _timer_cb(self, _event):
         if self._shutdown_requested():
             return
+        cycle_begin = command_audit.begin()
         try:
             self._timer_tick(_event)
         except rospy.ROSException:
@@ -199,6 +200,9 @@ class JointVelocityRateLimiter:
             # propagate. Never wait on a callback/RPC from the shutdown hook.
             if not self._shutdown_requested():
                 raise
+        finally:
+            if cycle_begin:
+                command_audit.record(cycle_begin, rospy.Time.now().to_nsec(), 13, 0, 0, [0.] * 7)
 
     def _timer_tick(self, _event):
         now = rospy.Time.now()
