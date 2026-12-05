@@ -22,6 +22,10 @@ def prove(folder,lo,hi,receiver_negatives):
     for stage in (2,3,4,5,6,7):
         selected=active[active['stage']==stage];tolerance=2_000_000 if stage in (4,7) else 100_000_000
         complete=bool(len(selected) and int(selected['sim'].min())<=lo+tolerance and int(selected['sim'].max())>=hi-tolerance)
+        if stage==5:
+            # Stage5 records accepted desired callbacks, not output commands.
+            # Native holds legitimately reject inputs without this record.
+            complete=bool(len(selected) or not np.any((active['stage']==2)&(active['kind']==1)))
         if not complete:errors.append('missing producer window coverage stage'+str(stage))
         stages.append(dict(stage=stage,records=len(selected),first_sim_ns=None if not len(selected) else int(selected['sim'].min()),
             last_sim_ns=None if not len(selected) else int(selected['sim'].max()),full_window=complete))

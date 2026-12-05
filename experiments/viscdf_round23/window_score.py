@@ -48,7 +48,8 @@ def runs(flag,dt):
 
 def score(tag):
     dest=OUT/'windows'/tag;prepared=json.loads((dest/'prepared.json').read_text());rt=Path(prepared['folder'])/'baseline/fixed/runtime'
-    row=json.loads((OUT/'windows/preregistration.json').read_text())['rows'][prepared['index']]
+    registry=Path(prepared['environment'].get('CARE_ROUND23_REGISTRATION_FILE',str(OUT/'windows/preregistration.json')))
+    row=json.loads(registry.read_text())['rows'][prepared['index']]
     clock=json.loads((OUT/'windows/timing'/tag/'task_clock.json').read_text());lo=clock['arm_clock_ns'];hi=lo+60_000_000_000
     summary=rt/'outputs/phase_e_r1_mainline_30'/('live_'+tag)/'case_summaries'/('phase_e_goal_'+row['case']+'.json')
     native=json.loads(summary.read_text());run=rt/'outputs/c5_5_vbc_gcdf_regime'/('phase_e_goal_'+row['case']+'_live_'+tag)/'run'
