@@ -15,6 +15,7 @@ class Forecast:
         self.library.tb1_forecast_init.argtypes=[ct.c_char_p]*5
         self.library.tb1_forecast.argtypes=[array,array,ct.c_int64,ct.c_int64,integer,array,ct.c_int,byte,array]
         self.library.tb1_boundary.argtypes=[array,array,ct.c_int64,ct.c_int64,integer,array,ct.c_int,ct.c_uint64,array]
+        self.library.tb1_reference_audit.argtypes=[integer,array,array,ct.c_int,byte,ct.c_int64,array]
         parameter=OUT/'TB1/parameters.json';primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
         mask=STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'
         self.parameter_sha256=sha(parameter)
@@ -41,3 +42,11 @@ class Forecast:
         if code==2:return None
         if code:self.failure()
         return dict(point=result[:3].tolist(),cell=int(result[3]))
+    def audit(self,relative_ns,q,v,states,now=1_000_000_000):
+        relative_ns=np.ascontiguousarray(relative_ns,np.int64);q=np.ascontiguousarray(q,float);v=np.ascontiguousarray(v,float)
+        states=np.ascontiguousarray(states,np.uint8).reshape(-1)
+        if q.shape!=(len(relative_ns),7) or v.shape!=q.shape or states.shape!=(33212,):raise ValueError('TB1 reference adapter dimensions')
+        result=np.empty(6,float)
+        if self.library.tb1_reference_audit(relative_ns,q,v,len(q),states,now,result):self.failure()
+        return dict(safe=bool(result[0]),stop_origin_intervals=int(result[1]),geometry_intervals=int(result[2]),budget_remaining=int(result[3]),
+            minimum_slack_m=None if not np.isfinite(result[4]) else float(result[4]),has_blocker=bool(result[5]),reason=self.library.tb1_forecast_error().decode())

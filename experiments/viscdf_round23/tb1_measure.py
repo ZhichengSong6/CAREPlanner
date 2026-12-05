@@ -126,7 +126,9 @@ def feature(row,session,motion,oracle,parts,lever,latency_ns,validate_recorded_s
     normal_error=np.concatenate((normal_error,planned_stop_error));normal_bins=np.concatenate((normal_bins,planned_stop_bins))
     physical_i=int(np.argmin(abs(t-row['decision_ns'])));actual_origin_speed=speeds(oracle,parts,q[physical_i:physical_i+1],dq[physical_i:physical_i+1],upper=False)[0]
     actual_origin_speed_upper=speeds(oracle,parts,q[physical_i:physical_i+1],dq[physical_i:physical_i+1])[0]
-    near=np.array([int(np.argmin(abs(t-(row['decision_ns']+shift)))) for shift in (-5_000_000,5_000_000)])
+    # Classify the incoming motion, not its response to the stop. The prior
+    # symmetric window could include the first actual brake output.
+    near=np.array([int(np.argmin(abs(t-(row['decision_ns']+shift)))) for shift in (-11_000_000,-1_000_000)])
     near_speed=speeds(oracle,parts,q[near],dq[near],upper=False).max(axis=1)
     acceleration=(near_speed[1]-near_speed[0])/max(1e-9,(int(t[near[1]])-int(t[near[0]]))/1e9)
     displacement=differences(oracle,parts,np.repeat(prediction['q'][:1],len(prediction['q']),axis=0),prediction['q']).max(axis=0)

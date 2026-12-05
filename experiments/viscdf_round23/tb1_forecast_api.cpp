@@ -52,3 +52,18 @@ extern "C" int tb1_boundary(const double* q,const double* dq,std::int64_t state_
     for(int j=0;j<3;++j)result[j]=point[j];result[3]=cell;return 0;
   }catch(const std::exception& e){error=e.what();return 1;}
 }
+
+extern "C" int tb1_reference_audit(const std::int64_t* relative_ns,const double* q,const double* v,int count,
+    const unsigned char* states,std::int64_t now,double* result){
+  try{
+    if(!engine||count<1)throw std::runtime_error("TB1 reference audit not initialized or empty");
+    const auto grid=makeGrid(states);sensor_msgs::PointCloud2Ptr wire(new sensor_msgs::PointCloud2(*grid.wire));wire->header.stamp.fromNSec(now);engine->grid(wire);
+    ros::Time::init();ros::Time stamp;stamp.fromNSec(now);ros::Time::setNow(stamp);
+    trajectory_msgs::JointTrajectory trajectory;trajectory.joint_names=engine->jointNames();trajectory.header.stamp=stamp;
+    for(int i=0;i<count;++i){trajectory_msgs::JointTrajectoryPoint point;point.time_from_start.fromNSec(relative_ns[i]);
+      point.positions.assign(q+7*i,q+7*(i+1));point.velocities.assign(v+7*i,v+7*(i+1));trajectory.points.push_back(point);}
+    const auto audit=engine->audit(trajectory,double(now)*1e-9);
+    result[0]=audit.safe?1.:0.;result[1]=audit.stop_origins;result[2]=audit.intervals;result[3]=audit.proof_budget_remaining;
+    result[4]=audit.minimum_slack;result[5]=audit.has_blocker?1.:0.;error=audit.reason;return 0;
+  }catch(const std::exception& e){error=e.what();return 1;}
+}

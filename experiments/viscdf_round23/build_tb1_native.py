@@ -34,7 +34,12 @@ def build(target,syntax=False):
     destination=folder/(target+('.so' if shared else ''));temporary=Path(str(destination)+'.new')
     link[link.index('-o')+1]=str(temporary)
     if shared:link.insert(1,'-shared')
-    # Keep the exact retained native shared-library ABI; no main-tree build.
+    # Bind every native shared library to the recorded F0 artifact, rather
+    # than whichever main-tree library happens to occupy a recipe pathname.
+    import json
+    baseline=json.loads((WORKTREE/'experiments/viscdf_round22/baseline.json').read_text())
+    libraries={Path(v['file']).name:v['file'] for v in baseline['F0_binaries'].values() if v['file'].endswith('.so')}
+    link=[libraries.get(Path(word).name,word) if word.endswith('.so') else word for word in link]
     subprocess.run([*link,'-lcrypto','-pthread'],cwd=base,check=True);os.replace(temporary,destination)
     deptext=dependencies.read_text()
     forbidden=['brake_bound_b3','brake_table_b3','brake_safety_b3','brake_safety_monitor_b3']
@@ -49,6 +54,7 @@ def build(target,syntax=False):
     save(OUT/'TB1/native_build'/(target+'.json'),dict(file=str(destination),sha256=sha(destination),
         source=str(source),source_sha256=sha(source),dependency_sha256=sha(dependencies),
         source_dependencies=source_dependencies,
+        frozen_libraries={name:dict(file=file,sha256=sha(file)) for name,file in libraries.items()},
         forbidden_B3_dependencies=[],compile_command=command,link_command=link,
         physical_qualification=False,controller_plugin_replaced=False))
     print('TB1 built',target,sha(destination),flush=True)

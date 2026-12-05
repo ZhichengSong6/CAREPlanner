@@ -10,6 +10,13 @@ from pathlib import Path
 from common import OUT,WORKTREE,F0_SOURCE,sha,save
 
 REVIEW={
+ 'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','Single candidate predictor, called only by explicitly enabled TB1 checks or offline calibration/CF; parameters unqualified after two failed batches.'),
+ 'src/care_confidence_map/include/care_confidence_map/tb1_grid.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR / CARE_REALTIME_GLOBAL_STOP','Native UNKNOWN grid adapter used only by enabled candidate safety checks; no F0 map changes.'),
+ 'src/care_confidence_map/include/care_confidence_map/tb1_parameters.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR','SHA-bound candidate error/latency reader; unsupported bins fail closed.'),
+ 'src/care_confidence_map/include/care_confidence_map/tb1_safety.hpp':('CARE_BRAKE_AWARE_SIGNOFF / CARE_BRAKE_AWARE_MONITOR / CARE_REALTIME_GLOBAL_STOP','Candidate shared geometry checker; boundaryPoint is reachable only from offline/bench ABI, not the task view search.'),
+ 'src/care_confidence_map/include/care_confidence_map/tb1_signoff.hpp':('CARE_BRAKE_AWARE_SIGNOFF','Explicit disabled identity before initialization; retains original20mm VBC and10mm GCDF. No qualified F+ windows.'),
+ 'src/care_velocity_controller/include/care_velocity_controller/tb1_brake_channel.hpp':('CARE_STOP_OUTPUT_LATCH','Trusted sidecar under the same immutable stop-file mutex; candidate stock/limiter path only when S3 enabled.'),
+ 'src/care_confidence_map/src/tb1_monitor_node.cpp':('CARE_BRAKE_AWARE_MONITOR / CARE_REALTIME_GLOBAL_STOP','Separate candidate S2/S4 executable exits without those flags. Never started in formal F0L, and P3 remains blocked.'),
  'src/care_collision_cdf/scripts/cdf_input_audit.py':('CARE_MODEL_PAYLOAD_AUDIT_LOG','Only records exact model input/output payloads; original scalar/gradient math untouched.'),
  'src/care_confidence_map/CMakeLists.txt':('build only','Adds optional braking tools/includes; does not select a runtime controller.'),
  'src/care_confidence_map/package.xml':('build only','Optional braking dependency.'),
@@ -46,7 +53,7 @@ def inventory(root):
     return {str(p.relative_to(root)):p for sub in ('src','scripts') for p in (root/sub).rglob('*')
             if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
 
-def run():
+def run(supplement=False):
     a,b=inventory(F0_SOURCE),inventory(WORKTREE);rows=[];unchanged=0;unknown=[]
     for rel in sorted(set(a)|set(b)):
         old=sha(a[rel]) if rel in a else None;new=sha(b[rel]) if rel in b else None
@@ -74,10 +81,17 @@ def run():
             a_mismatches=sum(r['a_off_mismatches'] for r in limiter['rows']),b_mismatches=sum(r['b_logging_mismatches'] for r in limiter['rows']),
             model_values_bitwise_equal=model['passed']),production_binaries=fingerprints,
         scope='Every src/scripts file against recovered F0 source bytes, including additions/deletions. Experiment harness separately frozen in deployment manifest. No claim to reconstruct absent historical callbacks.')
-    save(OUT/'DA/difference_audit.json',result)
-    save(OUT/'qualification/DA.json',dict(qualified=result['qualified'],audit_sha256=sha(OUT/'DA/difference_audit.json'),
-        revised_plan='Full historical RP explicitly replaced by code audit',unannotated=unknown))
+    if supplement:
+        result['accepted_P1_audit_sha256']=sha(OUT/'DA/difference_audit.json')
+        result['scope']+=' Candidate-only closeout supplement; does not rewrite the accepted P1 audit or qualify P3.'
+        save(OUT/'DA/TB1_supplement.json',result)
+    else:
+        save(OUT/'DA/difference_audit.json',result)
+        save(OUT/'qualification/DA.json',dict(qualified=result['qualified'],audit_sha256=sha(OUT/'DA/difference_audit.json'),
+            revised_plan='Full historical RP explicitly replaced by code audit',unannotated=unknown))
     print(json.dumps(dict(qualified=result['qualified'],changed_files=len(rows),unchanged_files=unchanged,unannotated=unknown),indent=2))
     if unknown:raise RuntimeError('Unreviewed source differences')
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import sys
+    run(supplement='--supplement' in sys.argv)

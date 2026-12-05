@@ -68,12 +68,58 @@ def run():
     if old.exists():
         with np.load(old) as data:edges['h']={tuple(map(int,k)):(b.copy(),bool(v)) for k,b,v in zip(data['keys'],data['bits'],data['valid'])}
     # r0 edges must be recomputed for TB1, never inherited from B0/B1/B2.
+    retained=json.loads((folder/'trials.json').read_text()) if (folder/'trials.json').exists() else []
     trials=[]
     def one(name,radii):
         prior=native_prior(model.geom,model.q0,radii)|variants['P291']
         save(folder/'priors'/(name+'.json'),dict(radii_m=radii,cells=int(prior.sum()),ids=np.flatnonzero(prior).tolist(),TB1_sha256=sha(tablefile)))
+        # An identical set of initial FREE cells gives exactly the same P2
+        # problem: radii are used only to construct this set. Reuse a complete
+        # serial witness, never an optimistic batch-only result. This also
+        # resumes interrupted offline coordinate descent without repeating it.
+        for previous in retained+trials:
+            source=folder/'priors'/(previous['name']+'.json')
+            saved=json.loads(source.read_text()) if source.exists() else None
+            if saved and saved['TB1_sha256']==sha(tablefile) and saved['ids']==np.flatnonzero(prior).tolist():
+                import copy
+                result=copy.deepcopy(previous);result.update(name=name,radii_m=radii,
+                    identical_prior_reuse=dict(source=previous['name'],source_sha256=sha(source)))
+                trials.append(result);save(folder/'trials.json',trials)
+                print('PGb identical prior reuse',name,'from',previous['name'],result['cells'],flush=True)
+                return result
         model.out=folder/'p2/uniform_batch';model.out.mkdir(parents=True,exist_ok=True)
-        for mode in ('h','r0'):
+        # r0=h+e(0) is pointwise stronger than h. Its positive serial
+        # witness can be independently rechecked under h. A negative r0
+        # candidate cannot pass the two-margin shrink criterion, regardless
+        # of a separate h search; retain that fact as SKIPPED, never as a
+        # fabricated h-negative. The four alpha probes retain both searches.
+        for mode in ('r0','h'):
+            target=folder/'p2/uniform_paths'/(name+'_'+mode)
+            if not (target/'result.json').exists():
+                strong=folder/'p2/uniform_paths'/(name+'_r0')
+                if mode=='h' and (strong/'result.json').exists():
+                    strong_result=json.loads((strong/'result.json').read_text())
+                    if strong_result['arrived']:
+                        from pgb_witness_reuse import replay
+                        reused=replay(model,pool,prior,mode,strong,target,name,edges[mode])
+                        if reused is None:raise RuntimeError('Stronger-margin witness failed weaker-margin recheck')
+                        print('PGb h rechecked from current stronger r0 witness',name,flush=True)
+                        continue
+                    if not name.startswith('TB1_alpha'):
+                        save(target/'result.json',dict(variant=name,mode=mode,arrived=None,
+                            skipped='The stronger r0 probe failed, so this shrink cannot pass both margins; no h-negative claim.',
+                            stronger_result_sha256=sha(strong/'result.json')))
+                        continue
+                donors=[r for r in trials if r['modes'][mode]['arrived']]
+                if donors:
+                    from pgb_witness_reuse import replay
+                    previous=donors[-1]['modes'][mode]
+                    donor=folder/'p2/uniform_paths'/(previous['variant']+'_'+mode)
+                    if (donor/'path.npz').exists():
+                        reused=replay(model,pool,prior,mode,donor,target,name,edges[mode])
+                        if reused is not None:
+                            print('PGb revalidated serial witness',name,mode,'from',previous['variant'],flush=True)
+                            continue
             batch(model,pool,name,prior,mode,shared_edge_cache=edges[mode])
             serial.run(ROOT,{name:prior},modes=(mode,),source_override=(model,dict(variants),pool),edge_cache_override=edges)
         modes={m:json.loads((folder/'p2/uniform_paths'/(name+'_'+m)/'result.json').read_text()) for m in ('h','r0')}
@@ -128,4 +174,4 @@ def run():
 if __name__=='__main__':
     os.environ['CARE_ROUND18_P2']='true'
     from exclusive_compute import allocation
-    with allocation('offline TB1 prior search'):run()
+    with allocation('offline TB1 prior search',parallel_offline=True):run()
