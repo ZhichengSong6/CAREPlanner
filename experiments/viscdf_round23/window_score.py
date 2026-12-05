@@ -35,7 +35,7 @@ def native_grids(bag):
 def csv_messages(path,lo,hi):
     if not path.exists():return []
     with path.open() as f:
-        rows=csv.DictReader(f);return [(int(r['%time']),r.get('field.data','')) for r in rows if lo<=int(r['%time'])<=hi]
+        rows=csv.DictReader(f);return [(int(r['%time']),','.join([r.get('field.data','')]+r.get(None,[]))) for r in rows if lo<=int(r['%time'])<=hi]
 
 
 def runs(flag,dt):

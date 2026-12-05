@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 from zipfile import ZipFile
-from round23_common import ROOT,OUT,sha,save
+from round23_common import ROOT,OUT,DISK,sha,save
 
 
 def maintain(tag):
@@ -21,7 +21,12 @@ def maintain(tag):
         def __truediv__(self,key):
             if key!='snapshots':raise RuntimeError('Unexpected lossless output route')
             return OUT/'windows'
-    lossless.stage=lambda root:Here();lossless.run(ROOT,tag)
+    lossless.stage=lambda root:Here()
+    # Raw full-float frames are already the complete retained evidence.
+    # Re-encode only when reserve benefits from it, rather than spending
+    # several minutes recompressing every safely budgeted window.
+    usage=json.loads((DISK/'live.json').read_text())['project_upper_bytes']
+    if usage>84_000_000_000:lossless.run(ROOT,tag)
     archive=next(rt.glob('*live_'+tag+'.zip'));retained=folder/'native_original.zip'
     if not retained.exists():os.link(archive,retained)
     if sha(retained)!=sha(archive):raise RuntimeError('Raw archive hardlink mismatch')

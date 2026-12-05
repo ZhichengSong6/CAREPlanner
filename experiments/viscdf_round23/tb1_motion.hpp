@@ -16,7 +16,7 @@ struct State {std::int64_t stamp_ns;Joint q,dq;};
 struct Parameters {
   std::int64_t latency_ns=20000000; // UNIT-TEST CANDIDATE ONLY; replace from measured max+10ms.
   std::int64_t maximum_state_age_ns=50000000,limiter_period_ns=10000000,sample_period_ns=1000000,hold_ns=50000000;
-  Joint acceleration{{3.,3.,4.,4.,6.,6.,6.}},velocity_limit{{2.,2.,2.,2.,2.5,2.5,2.5}};
+  Joint acceleration{{3.,3.,4.,4.,6.,6.,6.}},velocity_limit{{2.,2.,2.,2.,2.,2.,2.}};
 };
 struct Sample {std::int64_t stamp_ns;Joint q,command;};
 struct Prediction {Joint decision_q{},decision_command{};std::int64_t state_age_ns=0,brake_start_ns=0,zero_command_ns=0;std::vector<Sample> samples;};

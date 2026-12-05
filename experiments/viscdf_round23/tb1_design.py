@@ -1,0 +1,109 @@
+"""Fresh calibration stimuli, not a reuse of any B3 physical qualification."""
+import json
+import numpy as np
+from round23_common import OUT,OLD,WINDOWS,ACCELERATION,save,sha
+
+def profile(row,t):
+    hold=row['hold_s'];ramp=row['ramp_s'];plateau=row['plateau_s'];peak=row['peak_rad_s']
+    t=max(0.,float(t)-hold)
+    if t<=ramp:distance=.5*peak/ramp*t*t;speed=peak/ramp*t
+    elif t<=ramp+plateau:distance=.5*peak*ramp+peak*(t-ramp);speed=peak
+    elif t<=2*ramp+plateau:
+        d=t-ramp-plateau;distance=.5*peak*ramp+peak*plateau+peak*d-.5*peak/ramp*d*d;speed=peak*(1-d/ramp)
+    else:distance=peak*(ramp+plateau);speed=0.
+    direction=np.asarray(row['direction']);return np.asarray(row['q0'])+direction*distance,direction*speed
+
+def material_speed(oracle,parts,q,direction):
+    eps=1e-6;frames=oracle.transforms(np.stack((q-eps*direction,q,q+eps*direction)))
+    speeds={}
+    for part in parts:
+        T=frames[part['link']]
+        points=np.einsum('nij,pj->npi',T[:,:3,:3],part['points'])+T[:,:3,3][:,None,:]
+        linear=(points[2]-points[0])/(2*eps)
+        rotation=(T[2,:3,:3]-T[0,:3,:3])/(2*eps)
+        upper=float(np.linalg.norm(linear,axis=1).max()+np.linalg.norm(rotation,ord=2)*part['cover'])
+        speeds[part['link']]=max(speeds.get(part['link'],0.),upper)
+    return speeds
+
+def floor_clearance(oracle,parts,poses):
+    frames=oracle.transforms(np.asarray(poses));minimum=float('inf')
+    for part in parts:
+        T=frames[part['link']]
+        z=np.einsum('nj,pj->np',T[:,2,:3],part['points'])+T[:,2,3,None]
+        minimum=min(minimum,float(z.min()-part['cover']))
+    return minimum
+
+def enroll(cohort):
+    if cohort not in ('fit','validation1','validation2','pilot'):raise ValueError(cohort)
+    destination=OUT/'TB1'/cohort/'design.json'
+    if destination.exists():return json.loads(destination.read_text())
+    # Import/geometry generation is offline and must not run with Gazebo.
+    from a1_oracle import Oracle
+    from stock_compare_score import materials
+    oracle=Oracle();parts,geometry_sha=materials();catalog=[]
+    for tag in WINDOWS:
+        folder=OLD/'windows'/tag
+        result=json.loads((folder/'result.json').read_text())
+        with np.load(folder/'physical_distances.npz') as z:
+            t=z['t_ns'];q=z['q'];start=result['clock']['arm_clock_ns']
+            selected=np.flatnonzero((t>=start)&(t<=start+round(result['arrival_sim_s']*1e9)))[::200]
+            catalog.extend(q[selected])
+    catalog=np.asarray(catalog)
+    if not len(catalog):raise RuntimeError('No frozen physical pose catalog')
+    seeds=dict(fit=62351201,validation1=62352201,validation2=62353201,pilot=62350201)
+    rng=np.random.default_rng(seeds[cohort]);count=8 if cohort=='pilot' else 420 if cohort=='fit' else 420
+    rows=[];acceleration=np.asarray(ACCELERATION)
+    for index in range(count):
+        # Classes overlap in measured reporting, not by relabeling a trial.
+        kind=['cruise','accelerating','decelerating','near_zero','cruise','accelerating','decelerating'][index%7]
+        near_subtype=['initial_hold','slow_cruise','terminal_hold'][(index//7)%3] if kind=='near_zero' else None
+        selected=None
+        for attempt in range(5000):
+            q=catalog[rng.integers(len(catalog))]+rng.uniform(-.025,.025,7)
+            direction=rng.normal(size=7);direction/=abs(direction).max()
+            gain=max(material_speed(oracle,parts,q,direction).values())
+            if gain<=.05:continue
+            if kind=='near_zero' and near_subtype=='slow_cruise':target=float(rng.uniform(.001,.006))
+            elif kind=='near_zero':target=float(rng.choice([.3,1.,2.2]))
+            elif index%3==0:target=float(rng.uniform(2.12,2.30))
+            else:target=float(rng.choice([.015,.035,.075,.15,.3,.6,1.,1.5,1.9]))
+            peak=target/gain
+            if peak>1.85:continue
+            ramp=max(.02,float(np.max(abs(direction)*peak/(.88*acceleration))))
+            row=dict(index=index,kind=kind,q0=q.tolist(),direction=direction.tolist(),peak_rad_s=peak,
+                ramp_s=ramp,plateau_s=.25,hold_s=.06,requested_peak_material_speed_mps=target)
+            phase=.06+(ramp+.12 if kind in ('cruise','near_zero') else .90*ramp if kind=='accelerating' else 1.15*ramp+.25)
+            if near_subtype=='initial_hold':phase=.03
+            elif near_subtype=='terminal_hold':phase=.06+2*ramp+.25+.07
+            duration=.06+2*ramp+.25+.12
+            samples=np.unique(np.r_[np.arange(0,duration,.02),.06,.06+ramp,.06+ramp+.25,.06+2*ramp+.25,duration])
+            poses=[profile(row,t)[0] for t in samples]
+            qstop,vstop=profile(row,phase)
+            # Pre-screen a generous100ms delay + frozen-axis stop; physical
+            # latency/error are still measured later and never inferred here.
+            for t in np.arange(0,.1+float(np.max(abs(vstop)/acceleration))+.03,.02):
+                delay=min(t,.1);brake=np.maximum(0.,t-.1)
+                time=np.minimum(brake,abs(vstop)/acceleration)
+                poses.append(qstop+vstop*delay+np.sign(vstop)*(abs(vstop)*time-.5*acceleration*time*time))
+            poses=np.asarray(poses)
+            if np.any(poses<oracle.limits[:,0]+.06) or np.any(poses>oracle.limits[:,1]-.06):continue
+            floor=floor_clearance(oracle,parts,poses)
+            if floor<.045:continue
+            row.update(trigger_phase_s=phase,duration_s=duration,screened_floor_m=floor,near_zero_subtype=near_subtype,
+                knots=[dict(t_s=float(t),q=profile(row,t)[0].tolist(),v=profile(row,t)[1].tolist()) for t in samples],
+                screening_attempts=attempt+1)
+            selected=row;break
+        if selected is None:raise RuntimeError('No screened TB1 stimulus '+str(index))
+        rows.append(selected)
+        if len(rows)%50==0:print('TB1 enrolled',cohort,len(rows),'/',count,flush=True)
+    result=dict(cohort=cohort,seed=seeds[cohort],rows=rows,source_pose_catalog='Actual successful frozen F0 physical paths plus independent±0.025rad pose perturbation',
+        physical_results_reused=False,reference_type='trajectory_msgs/JointTrajectory at actual tracker committed input',
+        frozen_acceleration_rad_s2=ACCELERATION,target_domain_mps=2.05*1.1,geometry_sha256=geometry_sha,
+        speed_note='Stimulus peak is pre-screened from collision-material directional FK. Qualification counts use newly measured physical speeds, never these requested values.',
+        independent_seed=cohort!='fit',qualified=False)
+    save(destination,result);return result
+
+if __name__=='__main__':
+    import sys
+    from exclusive_compute import allocation
+    with allocation('offline TB1 stimulus enrollment'):enroll(sys.argv[1])
