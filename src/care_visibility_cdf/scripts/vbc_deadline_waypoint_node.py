@@ -203,6 +203,8 @@ class VbcDeadlineWaypointNode:
 
         self.active_pub = rospy.Publisher(self.active_topic, Bool, queue_size=1)
         self.waypoint_pub = rospy.Publisher(self.waypoint_topic, Float64MultiArray, queue_size=1, latch=True)
+        from observation_publish_audit import wrap as audit_observation_publisher
+        self.waypoint_pub = audit_observation_publisher(self.waypoint_pub)
         self.zero_pub = rospy.Publisher(self.zero_topic, Float64MultiArray, queue_size=1, latch=True)
         self.deadline_pub = rospy.Publisher(self.deadline_topic, Float64, queue_size=1, latch=True)
         self.summary_pub = rospy.Publisher(self.summary_topic, String, queue_size=1, latch=True)

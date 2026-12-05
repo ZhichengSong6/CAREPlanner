@@ -1768,6 +1768,9 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                         points, q_vis, sensor_id))
                 geometry = self._per_sensor_runtime._candidate_geometry(points, q_vis, sensor_id)
                 compatible = bool(geometry['accepted'])
+                if compatible:
+                    from viscdf_filter_audit import carry_geometry
+                    carry_geometry(ob, geometry)
             else:
                 x = torch.tensor(
                     points, device=self.device, dtype=torch.float32)

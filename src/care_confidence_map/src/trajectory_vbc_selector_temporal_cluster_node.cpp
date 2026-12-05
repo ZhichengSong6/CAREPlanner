@@ -1912,7 +1912,7 @@ private:
              current_eval_stamp_ns_, active_set_bundle_seq_, min_margin_s_,
              map_resolution_, std::vector<Candidate>{}, std::vector<TemporalLayer>{}, geometry_backend_,
              continuous_motion_bound_enabled_,voxelSupportRadius())
-        << timingFields();
+        << timingFields() << care_confidence_map::MapUseAudit::identityFields(current_eval_stamp_ns_);
     std_msgs::String msg;
     msg.data = oss.str();
     summary_pub_.publish(msg);
@@ -2087,7 +2087,7 @@ private:
           << " margin_s=" << representative.margin_s;
     else
       oss << " see_time_s=inf margin_s=-inf";
-    oss << timingFields()
+    oss << timingFields() << care_confidence_map::MapUseAudit::identityFields(current_eval_stamp_ns_)
         << " vbc_evidence=" << care_confidence_map::vbcEvidence(
              current_eval_stamp_ns_, active_set_bundle_seq_, min_margin_s_,
              map_resolution_, candidates, layers, geometry_backend_, continuous_motion_bound_enabled_,voxelSupportRadius());

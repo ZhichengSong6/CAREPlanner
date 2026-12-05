@@ -26,11 +26,17 @@ class MapUseAudit {
   }
   static void finishEvaluation(std::uint64_t candidate,const char* outcome) {
     if(!enabled())return;auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
-    log.links_<<"{\"evaluation\":"<<log.evaluation_<<",\"candidate_stamp_ns\":"<<candidate
+    log.links_<<"{\"pid\":"<<getpid()<<",\"evaluation\":"<<log.evaluation_<<",\"candidate_stamp_ns\":"<<candidate
       <<",\"query_sequence\":"<<(candidate==log.current_candidate_?log.current_query_:0)
       <<",\"node\":\""<<ros::this_node::getName()<<"\",\"outcome\":\""<<outcome
       <<"\",\"monotonic_ns\":"<<ros::SteadyTime::now().toNSec()<<"}\n";
     if(!log.links_.flush())throw std::runtime_error("Map evaluation link write failed");
+  }
+  static std::string identityFields(std::uint64_t candidate) {
+    if(!enabled())return "";auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
+    if(candidate!=log.current_candidate_)throw std::runtime_error("Map evaluation identity mismatch");
+    return " map_audit_pid="+std::to_string(getpid())+" map_audit_evaluation="+std::to_string(log.evaluation_)
+      +" map_audit_query="+std::to_string(log.current_query_);
   }
   template<class Service> static void record(const Service& srv,std::uint64_t candidate,
       const std::string& role,std::uint64_t received_sim_ns,std::uint64_t received_wall_ns) {
@@ -40,7 +46,7 @@ class MapUseAudit {
     ros::serialization::serialize(si,srv.request);ros::serialization::serialize(so,srv.response);
     auto& log=instance();std::lock_guard<std::mutex> lock(log.mutex_);
     log.current_query_=log.sequence_+1;
-    log.stream_<<"{\"sequence\":"<<++log.sequence_<<",\"candidate_stamp_ns\":"<<candidate
+    log.stream_<<"{\"pid\":"<<getpid()<<",\"sequence\":"<<++log.sequence_<<",\"candidate_stamp_ns\":"<<candidate
       <<",\"node\":\""<<ros::this_node::getName()<<"\",\"role\":\""<<role
       <<"\",\"instance\":\""<<srv.response.evidence_instance<<"\",\"revision\":"<<srv.response.evidence_revision
       <<",\"query_sim_ns\":"<<srv.response.evidence_stamp.toNSec()<<",\"received_sim_ns\":"<<received_sim_ns

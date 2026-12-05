@@ -16,7 +16,7 @@ def observation_target_state(source):
     """
     return {key: copy.deepcopy(source[key])
             for key in ('q_vis', 'q_vis_joint_mask', 'per_sensor_selected_sensor_id',
-                        'per_sensor_hybrid_used') if key in source and
+                        'per_sensor_hybrid_used', 'audit_filter_receipt') if key in source and
             (key != 'q_vis_joint_mask' or source.get('q_vis_joint_mask_explicit', True))}
 
 
@@ -26,7 +26,7 @@ def restore_observation_target_state(destination, source):
     destination.update(target)
     if 'q_vis_joint_mask' not in target:
         destination.pop('q_vis_joint_mask', None)
-    for key in ('per_sensor_selected_sensor_id', 'per_sensor_hybrid_used'):
+    for key in ('per_sensor_selected_sensor_id', 'per_sensor_hybrid_used', 'audit_filter_receipt'):
         if key not in target:
             destination.pop(key, None)
 

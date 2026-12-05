@@ -78,8 +78,8 @@ class Reference {
 
 class Safety {
  public:
-  void initialize(const std::string& parameter,const std::string& sha,const std::string& fk_file,const std::string& primitive_file,const std::string& mask_file){
-    errors_.load(parameter,sha);std::string error;
+  void initialize(const std::string& parameter,const std::string& sha,const std::string& fk_file,const std::string& primitive_file,const std::string& mask_file,const std::string& expected_role="TB1"){
+    errors_.load(parameter,sha,expected_role);std::string error;
     if(!fk_.initializeKinematics(fk_file,"base_link",&error)||fk_.activeJointNames().size()!=7||!model_.load(primitive_file,{"base_link","world"},&error))throw std::runtime_error("TB1 geometry: "+error);
     const std::vector<std::string> expected{"joint1","joint2","joint3","joint4","wrist_joint1","wrist_joint2","wrist_joint3"};
     if(fk_.activeJointNames()!=expected)throw std::runtime_error("TB1 frozen joint order differs");

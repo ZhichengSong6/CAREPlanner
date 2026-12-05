@@ -1,3 +1,5 @@
+#include <care_confidence_map/snapshot_version.hpp>
+#include <care_confidence_map/sensor_free_audit.hpp>
 #include <thread>
 #include <condition_variable>
 #include <deque>
@@ -1608,6 +1610,12 @@ private:
       prior_first_main_.assign(grid_points_.size(),0);prior_first_strict_.assign(grid_points_.size(),0);
     }
     std::vector<uint8_t> free_mask(grid_points_.size(), 0);
+    const bool sensor_audit = care_confidence_map::SensorFreeAudit::enabled();
+    std::vector<std::uint32_t> sensor_free_mask(sensor_audit ? grid_points_.size() : 0, 0);
+    std::vector<std::pair<std::uint32_t,std::uint32_t>> accepted_sensor_free;
+    auto audit_free_ray = [&](int index,int sensor) {
+      if(sensor_audit && sensor>=0 && sensor<8) sensor_free_mask.at(index)|=std::uint32_t(1)<<sensor;
+    };
     std::vector<uint8_t> strict_free_mask(near_guard_ ? grid_points_.size() : 0, 0);
     // CARE_GUARD_READONLY_BEGIN
     std::array<uint32_t,8> diag_total{},diag_denied{},diag_strict_denied{};
@@ -1847,6 +1855,7 @@ private:
             if (positionToGridIndex(p, index))
             {
               free_mask[static_cast<std::size_t>(index)] |= evidence_bit;
+              audit_free_ray(index, sensor_id);
               if(near_guard_ && strict_near_allowed && kind!=2) strict_free_mask[index]=1;
               if (index==view_index_ && view_unknown && (hit || kind == 2) && plane_source_valid && view_free.row<0)
                 view_free={int(ray_index),sensor_id,uint64_t(source_sec_value)*1000000000ULL+source_nsec_value};
@@ -1870,6 +1879,7 @@ private:
           int index=-1;
           if(positionToGridIndex(origin+direction*free_end,index)) {
             free_mask[index] |= Evidence::finite;
+              audit_free_ray(index, sensor_id);
             mark_residual_free(index,origin+direction*free_end,double(source_sec_value)+1e-9*double(source_nsec_value));
           }
         }
@@ -1928,6 +1938,7 @@ private:
           else if (!near_guard_ && kind != 2)
           {
             free_mask[static_cast<std::size_t>(endpoint_index)] |= evidence_bit;
+              audit_free_ray(endpoint_index, sensor_id);
             if(plane_source_valid)mark_residual_free(endpoint_index,endpoint,double(source_sec_value)+1e-9*double(source_nsec_value));
             if (endpoint_index == watched_index)
             {
@@ -2102,6 +2113,8 @@ private:
         gp.current_visibility = 1.0f;
         gp.confidence = 1.0f;
         gp.last_seen_time = stamp_sec;
+        if(sensor_audit && gp.occupancy<=.5f)
+          accepted_sensor_free.emplace_back(static_cast<std::uint32_t>(i),sensor_free_mask[i]);
         if(prior_trace && gp.occupancy<=.5f) {
           if(!prior_first_main_[i]) {prior_first_main_[i]=stamp.toNSec();prior_main_updates.push_back(i);}
           const bool finite=(free_mask[i]&care_confidence_map::RayFreeProvenance::finite) &&
@@ -2112,6 +2125,7 @@ private:
       }
     }
 
+    care_confidence_map::SensorFreeAudit::packet(stamp.toNSec(), accepted_sensor_free);
     // CARE_GUARD_READONLY_BEGIN
     if(map_pipeline_diagnostics_)for(int head=0;head<8;++head)
       ROS_INFO_STREAM("[NEAR_GUARD_COUNTS] source_ns=" << stamp.toNSec() << " head=" << head

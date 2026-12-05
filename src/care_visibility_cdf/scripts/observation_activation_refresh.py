@@ -224,6 +224,8 @@ class ActivationRefresh:
                     diagnostic.update(status='original_fallback', reason='activation_superseded')
                     return
                 ob = next(ob for ob in node._obligations if int(ob['id']) == snapshot['ob']['id'])
+                from viscdf_filter_audit import carry_geometry
+                carry_geometry(ob, selected['geometry'])
                 candidate = selected['candidate']
                 ob.update(q_vis=goal.copy(), q_vis_joint_mask=np.asarray(candidate['mask']).copy(),
                     per_sensor_selected_sensor_id=candidate['sensor_id'],

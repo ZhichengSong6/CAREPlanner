@@ -253,6 +253,8 @@ class ReplacementExecution(CandidateReplacement):
                     if not self._current(p):
                         return
                     ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
+                    from viscdf_filter_audit import carry_geometry
+                    carry_geometry(ob, geometry)
                     ob.update(q_vis=q.copy(), q_vis_joint_mask=np.asarray(
                         hybrid.get('selected_joint_mask', [1.]*7), dtype=float).reshape(7).copy(),
                         q_zero=np.asarray(result['q_zero'], dtype=float).copy(),

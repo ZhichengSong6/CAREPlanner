@@ -248,6 +248,9 @@ def _parse_skips(raw) -> Tuple[int, ...]:
 
 
 def build_per_sensor_model(checkpoint_path: str, device: torch.device, r1_bundle=None):
+    from observation_ablation import analytic_score
+    if analytic_score():
+        return load_r1_checkpoint(checkpoint_path,device) if r1_bundle is None else r1_bundle
     if os.environ.get('CARE_VISIBILITY_BACKEND', 'r1') == 'geometry':
         from geometry_visibility_backend import AnalyticGeometry
         if r1_bundle is None:
@@ -517,6 +520,10 @@ class PerSensorVisibilityRuntime:
         self.sensor_masks = torch.tensor(
             masks, device=self.device, dtype=torch.float32
         )
+
+        from observation_ablation import analytic_score
+        if analytic_score():
+            self.model.full_model.configure(self)
 
     def warmup(self) -> float:
         if self.device.type == "cuda":
@@ -1130,7 +1137,7 @@ class PerSensorVisibilityRuntime:
                 accepted = False
                 reject_reason = 'external_occupied_occlusion'
 
-        return {
+        result = {
             "accepted": accepted,
             "conservative_passes": bool(conservative_passes),
             "proposal_geometry": ('nominal_fov_with_los' if
@@ -1143,6 +1150,13 @@ class PerSensorVisibilityRuntime:
             "external_occlusion": external,
             "per_point": point_rows,
         }
+        from viscdf_filter_audit import record_filter
+        record_filter(result, points, q, sensor_id,
+            fov_pass=bool((conservative_passes or getattr(self, 'allow_nominal_proposals', False))
+                          and min_nom_margin >= 0.0),
+            los_pass=bool((not self.require_primitive_los or not any_occluded)
+                          and not (external or {}).get('blocked', False)))
+        return result
 
     def generate(
         self,
@@ -1437,9 +1451,12 @@ class PerSensorVisibilityRuntime:
 
         return {
             "enabled": True,
-            "visibility_backend": os.environ.get('CARE_VISIBILITY_BACKEND','r1'),
+            "visibility_backend": ('analytic_fov_los' if
+                os.environ.get('CARE_AV_ANALYTIC_SCORE','false')=='true' else os.environ.get('CARE_VISIBILITY_BACKEND','r1')),
+            **({'score_source': 'analytic_fov_los'} if
+               os.environ.get('CARE_AV_ANALYTIC_SCORE','false')=='true' else {}),
             "observation_selector": os.environ.get('CARE_OBSERVATION_SELECTOR','task'),
-            "value_kind": ('local_linearized_joint_margin_rad' if os.environ.get('CARE_VISIBILITY_BACKEND')=='geometry' else 'learned_cspace_distance_rad'),
+            "value_kind": ('local_linearized_joint_margin_rad' if os.environ.get('CARE_VISIBILITY_BACKEND')=='geometry' or os.environ.get('CARE_AV_ANALYTIC_SCORE','false')=='true' else 'learned_cspace_distance_rad'),
             "accepted": bool(selected is not None),
             "selected_sensor_id": (
                 int(selected["sensor_id"]) if selected is not None else -1
@@ -1450,6 +1467,8 @@ class PerSensorVisibilityRuntime:
             "selected_rank": (
                 int(selected["rank"]) if selected is not None else -1
             ),
+            **({"selected_filter_receipt": selected["geometry"].get("audit_filter_receipt")}
+               if os.environ.get('CARE_VISCDF_AUDIT_LOG', 'false') == 'true' and selected is not None else {}),
             "selected_q_vis": (
                 list(selected["q_candidate"]) if selected is not None else None
             ),

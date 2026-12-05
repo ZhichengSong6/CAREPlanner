@@ -14,7 +14,7 @@ class QueryAudit:
         folder=Path(os.environ['CARE_VISCDF_AUDIT_DIR']);folder.mkdir(parents=True,exist_ok=True)
         self.stream=(folder/('queries_%d.jsonl'%os.getpid())).open('x',buffering=1)
         self.selected_stream=(folder/('selected_%d.jsonl'%os.getpid())).open('x',buffering=1)
-        self.lock=threading.Lock();self.local=threading.local();self.sequence=0
+        self.lock=threading.Lock();self.local=threading.local();self.sequence=0;self.selected_sequence=0;self.source='viscdf'
     @staticmethod
     def stamp():
         # No ROS dependency for offline inference or imports.
@@ -28,13 +28,16 @@ class QueryAudit:
         end=time.perf_counter_ns();x=inputs.detach().cpu().tolist();y=outputs.detach().cpu().tolist()
         with self.lock:
             self.sequence+=1
-            row=dict(sequence=self.sequence,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),
+            self.local.last_record_sequence=self.sequence
+            row=dict(pid=os.getpid(),source=self.source,sequence=self.sequence,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),
                 head_ids=heads,inputs_p_then_q=x,outputs=y,model_ns=end-began,
                 role=getattr(self.local,'role','planner_query'))
             self.stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
     def selected(self,full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
         import torch
-        device=next(full_model.parameters()).device
+        anchor=next(full_model.parameters(),None)
+        if anchor is None:anchor=next(full_model.buffers())
+        device=anchor.device
         p=torch.as_tensor(points,dtype=torch.float32,device=device).reshape(-1,3)
         qq=torch.as_tensor(q,dtype=torch.float32,device=device).reshape(1,7).expand(len(p),7)
         self.local.role='selected_pose_measurement'
@@ -49,16 +52,24 @@ class QueryAudit:
             if isinstance(value,(list,tuple)):return [plain(v) for v in value]
             if hasattr(value,'tolist'):return plain(value.tolist())
             raise TypeError('Unsupported analytical audit field '+type(value).__name__)
-        row=dict(schema=2,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),observation_token=token,
+        from viscdf_filter_audit import binding
+        filter_binding=binding(analytical_filters, q, points, sensor, joint_mask)
+        row=dict(pid=os.getpid(),measurement_query_sequence=self.local.last_record_sequence,source=self.source,schema=3,filter_binding=filter_binding,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),observation_token=token,
             region_token=region,q=list(map(float,q)),points=p.cpu().tolist(),heads=values,selected_sensor=int(sensor),
             q_vis_joint_mask=plain(joint_mask),analytical_filters=plain(analytical_filters))
-        with self.lock:self.selected_stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
+        with self.lock:
+            self.selected_sequence+=1;row['selected_sequence']=self.selected_sequence
+            row['selection_event']='care_selection_audit_v1_%d_%d'%(os.getpid(),self.selected_sequence)
+            self.selected_stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
+        return row['selection_event']
 
 
 def attach(full_model):
-    if enabled():full_model._query_audit=QueryAudit()
+    if enabled():
+        full_model._query_audit=QueryAudit()
+        full_model._query_audit.source=getattr(full_model,'_audit_value_source','viscdf')
 
 
 def selected(full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
     audit=getattr(full_model,'_query_audit',None)
-    if audit is not None:audit.selected(full_model,token,region,q,points,sensor,joint_mask,analytical_filters)
+    if audit is not None:return audit.selected(full_model,token,region,q,points,sensor,joint_mask,analytical_filters)

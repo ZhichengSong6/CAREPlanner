@@ -1,0 +1,17 @@
+F0 observation dataflow, round24 source review (not a behavioral claim):
+The blocker-aware acquisition node receives rejected candidate VBC active sets.
+It clusters blockers, matches/accumulates obligations, and uses measured joint
+state as the learned projection seed. Union projection proposes q_zero/q_vis.
+Private sensor heads rank branches at that seed. The bounded branch optimizer
+uses each selected head's values and gradients; the already present analytic
+FOV and primitive/external LOS filter accepts/rejects the resulting poses.
+Task-rejoin ordering may consider a bounded alternative before choosing a target.
+The target carries an independent-joint mask, then normal SCP/VBC/GCDF certify
+its approach. Exact budgets must be copied from each prepared runtime's actual
+parameter dump; constructor defaults are not evidence of deployed parameters.
+AV-N skips acquisition generation before obligation creation. Passive map updates
+continue and ordinary SCP can replan the task; original safety checks may hold or
+reject it. It never declares an observation complete to bypass a safety check.
+AV-A interpretation question remains pending: the frozen candidate optimizer
+itself uses learned gradients. Identical candidate poses and no learned scoring
+cannot both be promised. No AV-A formal window is authorized by a guessed reply.

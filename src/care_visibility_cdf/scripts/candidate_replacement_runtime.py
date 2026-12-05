@@ -1106,6 +1106,8 @@ class CandidateReplacement:
                         return
                     ob = next(o for o in n._obligations if int(o['id']) == p['active_id'])
                     # Preserve identity, safety points, ancestor stack and edges.
+                    from viscdf_filter_audit import carry_selected
+                    carry_selected(ob, hybrid)
                     ob['q_vis'] = q.copy()
                     ob['q_vis_joint_mask'] = np.asarray(
                         hybrid.get('selected_joint_mask', [1.0] * 7),

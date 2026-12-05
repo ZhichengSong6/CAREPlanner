@@ -178,6 +178,10 @@ def load_r1_checkpoint(
     weights_only=False. SHA256 is verified BEFORE deserialization. This loader
     deliberately does not accept arbitrary downloaded checkpoints.
     """
+    from observation_ablation import analytic_score
+    if analytic_score():
+        from analytic_view_score import load
+        return load(device)
     backend = os.environ.get('CARE_VISIBILITY_BACKEND', 'r1')
     if backend == 'geometry':
         from geometry_visibility_backend import load_geometry

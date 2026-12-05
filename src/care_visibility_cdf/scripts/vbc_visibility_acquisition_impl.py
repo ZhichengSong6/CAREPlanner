@@ -715,6 +715,11 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
                 self.current_obligation_points_pub.publish(msg)
 
     def _maybe_generate(self) -> None:
+        # AV-N removes active viewing, retaining the independent native VBC,
+        # GCDF, replanning and execution safety timers.
+        from observation_ablation import no_search
+        if no_search():
+            return
         if not self._c47_ready:
             return
         # Reuse C4.6 accumulation/matching, but never clear from predicted SAFE.
@@ -800,6 +805,9 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
             q_vis_joint_mask_explicit='q_vis_joint_mask' in ob,
             per_sensor_selected_sensor_id=int(ob.get('per_sensor_selected_sensor_id', -1)),
             per_sensor_hybrid_used=bool(ob.get('per_sensor_hybrid_used', False)))
+        from viscdf_filter_audit import enabled as filter_audit_enabled
+        if filter_audit_enabled():
+            self._trace_published_target['audit_filter_receipt'] = ob.get('audit_filter_receipt')
         mask_label = "care_qmask_v1_" + "".join(
             "1" if float(v) > 0.5 else "0" for v in joint_mask)
         msg.layout.dim = [
@@ -813,9 +821,9 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
         msg.layout.dim.append(MultiArrayDimension(label=region, size=7, stride=7))
         if token != self._trace_last_target:
             from viscdf_query_audit import selected as audit_selected_pose
-            audit_selected_pose(self.model.full_model,token,region,q,ob['points'],
+            self._trace_last_audit_event = audit_selected_pose(self.model.full_model,token,region,q,ob['points'],
                 ob.get('per_sensor_selected_sensor_id',-1),joint_mask=joint_mask,
-                analytical_filters=ob.get('per_sensor_hybrid'))
+                analytical_filters=ob.get('audit_filter_receipt'))
             self._trace_last_target = token
             self._trace_observation("scheduled", observation_token=token,
                 generation_event_id=ob.get("generation_event_id", "legacy"),
@@ -825,6 +833,9 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
                 target_source=ob.get("shared_solution_mode", "individual"),
                 target_member_regions=ob.get("target_member_regions", [region]),
                 target_solver_points=ob.get("target_solver_points", np.asarray(ob["points"]).tolist()))
+        audit_event=getattr(self,'_trace_last_audit_event',None)
+        if audit_event:
+            msg.layout.dim.append(MultiArrayDimension(label=audit_event,size=7,stride=7))
         return msg
 
     def _record_seen_query(self, ob, published, seen, fraction, query_diag):

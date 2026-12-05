@@ -520,6 +520,8 @@ class AccumulatedMultiDeadlineWaypointNode(RollingVbcDeadlineWaypointNode):
                     "compute_ms", math.nan)),
             "q_vis_generation_ms": float(q_vis_generation_ms),
         }
+        from viscdf_filter_audit import carry_selected
+        carry_selected(ob, result.get('per_sensor_hybrid', {}))
         if getattr(self, '_activation_refresh', None) is not None:
             from observation_activation_refresh import accepted_candidate_pool
             ob['activation_candidate_pool'] = accepted_candidate_pool(
