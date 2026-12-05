@@ -26,24 +26,25 @@ def run(cohort):
     envelope={r:np.asarray([[np.nan if v is None else v for v in models[r]['e_m'][link]] for link in LINKS]) for r in models}
     for n,row in enumerate(rows):
         receipt=root/'features'/('%04d.json'%row['index']);source=root/'trials'/('%04d.json'%row['index'])
-        if receipt.exists():
+        if receipt.exists() and json.loads(receipt.read_text()).get('measurement_schema')==2:
             s=json.loads(receipt.read_text())
             if s['source_trial_sha256']!=sha(source) or s['role_sha256']!=freeze['role_sha256']:raise RuntimeError('Assessment cache identity differs')
         else:
             if row['session'] not in sessions:sessions[row['session']]=Session(row['session'])
             f=feature(row,sessions[row['session']],motion,oracle,parts,lever,21_000_000,validate_recorded_state_ages=True)
-            checks={}
+            checks={};observed_maxima={}
             for role,phase in [('M','brake'),('S','normal')]:
                 e=f[phase+'_error'];b=f[phase+'_bins']
                 if phase=='brake':b=np.repeat(b[None],len(e),axis=0)
                 limit=np.column_stack([envelope[role][j,b[:,j]] for j in range(7)])
+                observed_maxima[role]=[{str(int(band)):float(e[b[:,j]==band,j].max()) for band in np.unique(b[:,j])} for j in range(7)]
                 failed=~np.isfinite(limit)|(e>limit)
                 excess=np.where(np.isfinite(limit),e-limit,np.inf)
                 bad=[]
                 for j,link in enumerate(LINKS):
-                    if np.any(failed[:,j]):bad.append(dict(link=link,failed_checks=int(failed[:,j].sum()),maximum_excess_mm=float(excess[:,j].max()*1000),unsupported_bins=sorted(set(int(x) for x in b[~np.isfinite(limit[:,j]),j]))))
-                checks[role]=dict(passed=not bool(failed.any()),checks=int(e.size),failed_checks=int(failed.sum()),maximum_error_mm=float(e.max()*1000),maximum_excess_mm=float(excess.max()*1000),failures=bad)
-            s=dict(index=row['index'],source_trial_sha256=sha(source),role_sha256=freeze['role_sha256'],checks=checks,latency=latency(row),
+                    if np.any(failed[:,j]):bad.append(dict(link=link,failed_checks=int(failed[:,j].sum()),maximum_excess_mm=None if not np.isfinite(excess[:,j]).any() else float(excess[np.isfinite(excess[:,j]),j].max()*1000),unsupported_bins=sorted(set(int(x) for x in b[~np.isfinite(limit[:,j]),j]))))
+                checks[role]=dict(passed=not bool(failed.any()),checks=int(e.size),failed_checks=int(failed.sum()),maximum_error_mm=float(e.max()*1000),maximum_excess_mm=None if not np.isfinite(excess).any() else float(excess[np.isfinite(excess)].max()*1000),unsupported_checks=int((~np.isfinite(limit)).sum()),failures=bad)
+            s=dict(measurement_schema=2,observed_maxima_m=observed_maxima,actual_origin_material_speed_mps=f['actual_origin_speed'].tolist(),actual_origin_material_speed_upper_mps=f['actual_origin_speed_upper'].tolist(),index=row['index'],source_trial_sha256=sha(source),role_sha256=freeze['role_sha256'],checks=checks,latency=latency(row),
                 physical_acceleration_mps2=f['physical_acceleration_mps2'],actual_multi_joints=f['actual_multi_joints'],
                 speed_mps=float(f['actual_origin_speed'].max()),speed_upper_mps=float(f['actual_origin_speed_upper'].max()),
                 evaluated_state_ages_ns=f['evaluated_state_ages_ns'],state_age_ns=f['state_age_ns'],
@@ -57,7 +58,7 @@ def run(cohort):
         high=s['speed_mps']>=2.;multi=s['actual_multi_joints']>=2;acc=s['physical_acceleration_mps2']>.05
         return dict(highest20=high,near_zero=s['speed_upper_mps']<=.02,accelerating=acc,decelerating=s['physical_acceleration_mps2']<-.05,multi_joint=multi,high_multi_accelerating=high and multi and acc)
     types={k:[s for s in summaries if groups(s)[k]] for k in REQUIRED};types['all']=summaries
-    coverage={k:dict(n=len(v),**{r:dict(passed=sum(s['checks'][r]['passed'] for s in v),failed=sum(not s['checks'][r]['passed'] for s in v),max_excess_mm=max([s['checks'][r]['maximum_excess_mm'] for s in v] or [0.])) for r in ('M','S')}) for k,v in types.items()}
+    coverage={k:dict(n=len(v),**{r:dict(passed=sum(s['checks'][r]['passed'] for s in v),failed=sum(not s['checks'][r]['passed'] for s in v),unsupported_trials=sum(s['checks'][r].get('unsupported_checks',0)>0 for s in v),max_excess_mm=max([s['checks'][r]['maximum_excess_mm'] for s in v if s['checks'][r]['maximum_excess_mm']is not None] or [0.])) for r in ('M','S')}) for k,v in types.items()}
     ages=[a for s in summaries for a in s['evaluated_state_ages_ns']];age_bins=sorted(set(int(a//1_000_000) for a in ages))
     checks=dict(complete_count=len(rows)>=420,all_M_covered=all(s['checks']['M']['passed'] for s in summaries),strata=all(len(types[k])>=REQUIRED[k] for k in REQUIRED),
         state_age_0_to_50ms=all(i in age_bins for i in range(51)),controller=all(s['controller_fingerprint']==CONTROLLER for s in summaries),

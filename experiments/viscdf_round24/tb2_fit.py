@@ -14,11 +14,15 @@ from tb1_motion import Motion
 
 class ReadOnlySession(Session):
     def __init__(self,path):
-        self.path=Path(path);file=self.path/'physics.bin';self.trailing_bytes=file.stat().st_size%PHYSICS.itemsize
+        self.path=Path(path)
+        from physical_archives import source
+        file=source(self.path/'physics.bin');self.trailing_bytes=file.stat().st_size%PHYSICS.itemsize
         self.physics=np.memmap(file,dtype=PHYSICS,mode='r',shape=(file.stat().st_size//PHYSICS.itemsize,))
         if not len(self.physics) or np.any(np.diff(self.physics['ns'])!=1_000_000):raise RuntimeError('Physical interior gap')
         parts=[]
-        for file in (self.path/'command_audit').glob('*.bin'):
+        originals=set((self.path/'command_audit').glob('*.bin'))|{Path(str(p)[:-3]) for p in (self.path/'command_audit').glob('*.bin.gz')}
+        for original in sorted(originals):
+            file=source(original)
             if file.stat().st_size%WIRE.itemsize:raise RuntimeError('Partial producer record')
             a=np.fromfile(str(file),WIRE)
             if len(a) and (a['seq'][0]!=1 or np.any(np.diff(a['seq'].astype(np.int64))!=1)):raise RuntimeError('Producer sequence gap')

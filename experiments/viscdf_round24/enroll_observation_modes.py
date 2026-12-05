@@ -23,6 +23,8 @@ def run():
         if Path(rel).name in replacements:
             b=json.loads(replacements[Path(rel).name].read_text())
             if sha(b['file'])!=b['sha256']:raise RuntimeError('Unenrolled native artifact')
+            for dependency,wanted in b['source_dependencies'].items():
+                if sha(dependency)!=wanted:raise RuntimeError('Native dependency changed after compile '+dependency)
             if any(token in name for name in b['source_dependencies'] for token in ('brake_bound_b3','brake_table_b3','brake_safety_b3','brake_safety_monitor_b3')):raise RuntimeError('B3 reachable')
             entry.update(file=b['file'],sha256=b['sha256'])
         if sha(entry['file'])!=entry['sha256']:raise RuntimeError('Frozen dependency changed '+rel)
@@ -30,6 +32,7 @@ def run():
     if not target.exists():shutil.copy2(audit_library,target)
     if sha(target)!=sha(audit_library):raise RuntimeError('Passive stock audit differs')
     d['passive_stock_audit']=dict(file=str(target),sha256=sha(target),stock_controller_replaced=False)
+    save(OUT/'build/stock_output_gate.json',dict(file=str(target),sha256=sha(target),source_build=str(R23/'build/stock_output_gate.json'),byte_identical_to_round23=True,controller_replaced=False,scope='Passive emitter timing only; S3 disabled in F0L/AV'))
     for mode in ('F0L','AV-N','AV-A'):
         dest=OUT/'c'/('native_'+mode+'_round24.json')
         if dest.exists():

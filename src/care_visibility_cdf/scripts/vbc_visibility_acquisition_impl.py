@@ -719,6 +719,16 @@ class VisibilityAcquisitionWaypointNode(AccumulatedMultiDeadlineWaypointNode):
         # GCDF, replanning and execution safety timers.
         from observation_ablation import no_search
         if no_search():
+            # Search is disabled, but native readiness/status streams stay live.
+            # Pending raw blockers can mark an episode started even though no
+            # observation obligation was generated: never call that "seen".
+            if self._c47_ready:
+                now_s = rospy.Time.now().to_sec()
+                if now_s - self._last_visibility_check_s >= 1.0 / self.visibility_check_rate:
+                    self._last_visibility_check_s = now_s
+                    self._set_acquisition_completion(False)
+                    self._publish_acquisition_summary([])
+                self._publish_schedule()
             return
         if not self._c47_ready:
             return

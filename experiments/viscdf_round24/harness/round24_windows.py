@@ -25,8 +25,21 @@ def register():
     from register_windows import register as registered
     return registered()
 
+def registered_deployment():
+    register()
+    active=OUT/'windows/active_deployment_registration.json'
+    if not active.exists():return REG,json.loads(REG.read_text())['rows']
+    revision=json.loads(active.read_text());path=Path(revision['file'])
+    if sha(path)!=revision['sha256']:raise RuntimeError('Deployment revision changed')
+    base=json.loads(REG.read_text());current=json.loads(path.read_text())
+    if len(base['rows'])!=len(current['rows']):raise RuntimeError('Task registration changed')
+    for before,after in zip(base['rows'],current['rows']):
+        if {k:v for k,v in before.items() if k not in ('runtime_build_dir','native_record')}!={k:v for k,v in after.items() if k not in ('runtime_build_dir','native_record')}:
+            raise RuntimeError('Only a source/build revision may change after a facility-only rehearsal failure')
+    return path,current['rows']
+
 def prepare(index,attempt=1):
-    rows=register();row=rows[index]
+    registration,rows=registered_deployment();row=rows[index]
     if row['report_stack']=='WINNER':raise RuntimeError('DEV winner not yet frozen')
     if not (OUT/'c'/row['native_record']).exists():raise RuntimeError('Mode build not enrolled')
     from run_round11_b import tag_for,arguments
@@ -44,8 +57,8 @@ def prepare(index,attempt=1):
             if evidence.exists():evidence.rename(evidence.with_name(evidence.name+'_prepare_failed_'+stamp))
         save(OUT/'preparation_failures'/(tag+'_'+stamp+'.json'),dict(task_started=False,
             counted_formal_start=False,retained_private=str(retained),reason='Incomplete preparation retained before clean reconstruction'))
-    _,cmd,env=arguments(ROOT,OUT/'windows',REG,row,tag)
-    env['CARE_ROUND24_REGISTRATION_FILE']=str(REG)
+    _,cmd,env=arguments(ROOT,OUT/'windows',registration,row,tag)
+    env['CARE_ROUND24_REGISTRATION_FILE']=str(registration)
     os.environ.update(env);os.environ.update(CARE_DIAG_REBIND_RETAINED_MANIFEST='true',CARE_ROUND11_PREARM_WALL_S='180',CARE_ROUND11_TIMING_OPT='true',CARE_ROUND22_PREPARATION='true')
     import run_realtime_timing_diagnostic as realtime
     captured=[]
@@ -73,7 +86,7 @@ def gate(record):
     c=counts()
     if c['pending']:raise RuntimeError('Prior launch classification still unresolved')
     if c['formal']>=32 or c['non_motion']>=10:raise RuntimeError('Formal/non-motion start allowance exhausted')
-    row=json.loads(REG.read_text())['rows'][record['index']]
+    row=json.loads(Path(record['environment']['CARE_ROUND24_REGISTRATION_FILE']).read_text())['rows'][record['index']]
     rehearsal=bool(row.get('rehearsal'))
     if rehearsal and c['non_motion']>=10:raise RuntimeError('Nonformal allowance exhausted')
     # Every attempt before the first actually armed task must satisfy70GB,

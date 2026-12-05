@@ -95,7 +95,7 @@ def prearm():
     while True:
         from disk_accounting import reasons
         d=json.loads((DISK/'live.json').read_text());healthy=not reasons(d) and d.get('watch_tag')==folder().name
-        budget=d['project_upper_bytes'] is not None and d['project_upper_bytes']+11.3e9<=100e9 and d['project_upper_bytes']<=92e9
+        budget=d['project_upper_bytes'] is not None and d['project_upper_bytes']+14e9<=100e9 and d['project_upper_bytes']<=92e9
         if healthy and budget:break
         if disk_wait_began is None:disk_wait_began=time.time_ns()
         if time.monotonic()>deadline:raise RuntimeError('Disk monitoring/start gate did not recover before deadline')

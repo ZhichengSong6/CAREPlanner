@@ -12,7 +12,7 @@ from cf_tb1 import NEW,XG,WINDOWS
 from tb2_forecast import Forecast
 
 
-def run(tags,retention_replay=False):
+def run(tags,retention_replay=False,event_bound=False):
     spec=importlib.util.spec_from_file_location('_tb2_S_causal_reader',WORKTREE/'experiments/viscdf_round23/cf_tb1.py')
     reader=importlib.util.module_from_spec(spec);spec.loader.exec_module(reader)
     def only_new(path,value):save(OUT/'CF_S/native_evidence'/Path(path).relative_to(R23/'CF'),value)
@@ -22,7 +22,7 @@ def run(tags,retention_replay=False):
     from a1_oracle import Oracle
     oracle=Oracle()
     for tag in tags:
-        destination=OUT/'CF_S'/tag/('result_retention.json' if retention_replay else 'result_v3.json')
+        destination=OUT/'CF_S'/tag/(('result_v4_retention.json' if retention_replay else 'result_v4.json') if event_bound else ('result_retention.json' if retention_replay else 'result_v3.json'))
         if destination.exists():
             cached=json.loads(destination.read_text())
             if cached.get('complete') and cached.get('e_S_sha256')==model.parameter_sha256:continue
@@ -32,9 +32,19 @@ def run(tags,retention_replay=False):
         folder,start,end,target,clock=reader.context(tag)
         source=OUT/'retention_staging'/tag/'commits.json';commits=json.loads(source.read_text());rows=[]
         used=reader.NewInputs(tag,folder,grids,stamps) if tag in NEW else None
-        protocol={}
+        protocol={};approval_events={}
         if used is not None:
             raw=Path(json.loads((folder/'result.json').read_text())['raw_run_directory'])
+            if event_bound:
+                event_file=raw/'verification_outcome.csv'
+                with event_file.open() as stream:
+                    for event in csv.DictReader(stream):
+                        text=','.join([event.get('field.data','')]+event.get(None,[]));fields=dict(re.findall(r'(?:^|\s)([A-Za-z_0-9]+)=([^\s]+)',text))
+                        if fields.get('committed')!='1' or fields.get('result')!='safe':continue
+                        if 'audited_trajectory_stamp_ns'not in fields:continue
+                        key=int(fields['execution_stamp_ns'])
+                        approval_events.setdefault(key,[]).append(dict(candidate=int(fields['audited_trajectory_stamp_ns']),business_sequence=int(fields['seq']),event_receipt_ns=int(event['%time'])))
+                save(OUT/'CF_S'/tag/'approval_event_binding.json',dict(source=str(event_file),sha256=sha(event_file),rows=approval_events,ROS_Header_seq_used=False,reason='rospy.msg.serialize_message overwrites Header.seq with transport publication count; it is not business identity. Exact native verification outcome explicitly supplies execution_stamp_ns and audited_trajectory_stamp_ns.'))
             protocol_file=raw/'candidate_vbc_protocol_status.csv'
             with protocol_file.open() as f:
                 for row in csv.DictReader(f):
@@ -50,13 +60,13 @@ def run(tags,retention_replay=False):
             if not start<=t<=end:continue
             identity=commit['stamp_ns'];maps=[]
             if used is not None:
-                links=protocol.get(commit['sequence'],[])
+                links=approval_events.get(identity,[]) if event_bound else protocol.get(commit['sequence'],[])
                 candidates={r['candidate'] for r in links}
                 matches=[r for r in used.uses if r['receipt']['candidate_stamp_ns'] in candidates and int(r['receipt']['received_sim_ns'])<=t]
                 for r in matches:
                     # UNKNOWN is evaluated at the observed commit time, not a later refresh.
                     maps.append((r['snapshot_key'],reader.native_state(used.payload(r['snapshot_sha256']),int(r['receipt']['query_sim_ns']))))
-                binding='Exact committed.header.seq -> validated business request_sequence -> candidate identity; all preceding query alternatives, evaluated at their query time'
+                binding=('Exact committed execution stamp -> native safe committed verification outcome -> audited trajectory stamp -> preceding native candidate query receipts; all explicit alternatives at query time; no transport sequence or nearest-time binding' if event_bound else 'LEGACY_DIAGNOSTIC_ONLY: transport Header.seq treated as request sequence; superseded by v4 event binding')
             else:binding='Two requested legacy publication-time conventions'
             if not maps:
                 binding+='; no exact legacy query binding, report publication-time alternatives'
@@ -88,9 +98,10 @@ def run(tags,retention_replay=False):
             publication_fallback_commits=sum('publication-time alternatives' in r['map_binding'] for r in rows),
             rows=rows,scope='TB2-S diagnostic only, whole submitted reference plus all10ms stop-origin intervals. Native20mm VBC/10mm GCDF remain independent. Legacy callback/order ambiguity is explicit, not a unique DR claim.')
         save(destination,summary);print('CF_S completed',tag,n,summary['rejection_fraction_interval'],flush=True)
-    save(OUT/'CF_S'/('retention_index.json' if retention_replay else 'index.json'),dict(tags=tags,e_S_sha256=model.parameter_sha256,diagnostic_only=True))
+    save(OUT/'CF_S'/('event_retention_index.json' if retention_replay else 'event_index.json') if event_bound else OUT/'CF_S'/('retention_index.json' if retention_replay else 'index.json'),dict(tags=tags,e_S_sha256=model.parameter_sha256,diagnostic_only=True))
 
 if __name__=='__main__':
     retained='--retention-replay' in sys.argv
-    tags=[s for s in sys.argv[1:] if s!='--retention-replay']
-    with allocation('TB2 CF_S actual commit audit offline'):run(tags or (NEW if retained else WINDOWS+XG+NEW),retention_replay=retained)
+    event_bound='--event-bound' in sys.argv
+    tags=[s for s in sys.argv[1:] if s not in ('--retention-replay','--event-bound')]
+    with allocation('TB2 CF_S actual commit audit offline'):run(tags or (NEW if retained else WINDOWS+XG+NEW),retention_replay=retained,event_bound=event_bound)
