@@ -214,6 +214,9 @@ class JointVelocityRateLimiter:
         if self._shutdown_requested():
             return
         cycle_begin = command_audit.begin()
+        # Passive actual callback-boundary clock; stage13 retains total cost.
+        if cycle_begin:
+            command_audit.record(cycle_begin, rospy.Time.now().to_nsec(), 17, 0, 0, [0.] * 7)
         try:
             self._timer_tick(_event)
         except rospy.ROSException:

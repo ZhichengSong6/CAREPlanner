@@ -10,7 +10,7 @@ from tb2_forecast import Forecast
 from cf_tb1 import NEW,XG,WINDOWS
 
 class MonitorForecast(Forecast):
-    def __init__(self):super().__init__('M')
+    def __init__(self):super().__init__('M','tb2_online' if os.environ.get('CARE_CF_FINAL_M_READER')=='true' else 'tb2_forecast')
     def evaluate(self,*args):
         result=super().evaluate(*args)
         result['lookahead_contract']='Producer guards proposed constant100Hz frame before release. Frozen21ms consists of next10ms guard period plus maximum11ms measured stop chain. No later nominal frame may pass without a new guard.'
@@ -26,7 +26,8 @@ def main(tags,retention_replay=False):
         reader.RETENTION_INPUTS=OUT/'retention_staging'
         exec(compile(source,str(spec.origin),'exec'),reader.__dict__)
     else:spec.loader.exec_module(reader)
-    output_root=OUT/('CF_M_retention_replay' if retention_replay else 'CF_M')
+    final_reader=os.environ.get('CARE_CF_FINAL_M_READER')=='true'
+    output_root=OUT/(('CF_M_final_retention_replay' if retention_replay else 'CF_M_final') if final_reader else ('CF_M_retention_replay' if retention_replay else 'CF_M'))
     oldsave=reader.save
     def only_new(path,value):
         relative=Path(path).relative_to(R23/'CF')
@@ -38,12 +39,14 @@ def main(tags,retention_replay=False):
         dest=output_root/tag/'result.json'
         if dest.exists():
             cached=json.loads(dest.read_text())
-            if cached['parameter_sha256']==model.parameter_sha256 and cached['all_requested_samples_evaluated']:
+            if cached['parameter_sha256']==model.parameter_sha256 and cached['all_requested_samples_evaluated'] and (not final_reader or cached.get('native_binary_sha256')==model.binary_sha256):
                 print('TB2-M CF retained',tag,flush=True);continue
         result=reader.evaluate(tag,model,delta)
         result['model']='TB2-M';result['qualified']=False
         result['lookahead_policy_validation_pending']=True
         result['TB1_qualified']=False
+        result['native_binary_sha256']=model.binary_sha256
+        result['final_M_reader']=final_reader
         only_new(R23/'CF'/tag/'result.json',result)
     save(output_root/'index.json',dict(tags=tags,parameter_sha256=model.parameter_sha256,qualified=False,
         lookahead='Conditional on the inline per-producer-cycle guard policy; policy still must pass real-chain benches. The numerical21ms forecast itself is unchanged.',

@@ -33,8 +33,8 @@ def install(root,runtime,row,controls):
         CARE_CONSTRAINT_MULTIPLIERS='false',CARE_TASK_FAILURE_CAPTURE='false',
         CARE_STOCK_GATE_LIBRARY=str(TMP/'libstock_output_gate.so'))
     if row['stack']=='Fplus':
-        from tb1_runtime import configure
-        configure(folder,env)
+        from tb2_runtime import configure
+        configure(folder,env,mode)
     # Only old deployment/clock/identity plumbing is imported. Never install
     # or run the archived612 planning policy, model search, or its windows.
     harness=Path(__file__).resolve().parent;old=WORKTREE/'experiments/viscdf_round22/harness'

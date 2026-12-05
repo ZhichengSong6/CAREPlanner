@@ -88,7 +88,9 @@ def recover(stop,execution_stamp_ns,audited_candidate_ns,now,ready):
     cert_path=Path(str(base())+'.tb2_certificate.json')
     persist(cert_path,(json.dumps(cert,allow_nan=False)+'\n').encode())
     persist(Path(str(cert_path)+'.bin'),struct.pack('<8Q7d',0x5442324345525431,1,0,ready['decision_ns'],ready['decision_ns']+11_000_000,new[2],1,0,*([0.]*7)))
+    row['recovery_begin_mono_ns']=time.monotonic_ns()
     stop.words[2:7]=[0,int(execution_stamp_ns),0,0,0];stop.words[8:24]=[0]*16;stop.persist()
+    row['recovery_end_mono_ns']=time.monotonic_ns()
     try:
         stop.record(5,6,now)
         row['completed']=True;row['after_latch']=list(stop.words)

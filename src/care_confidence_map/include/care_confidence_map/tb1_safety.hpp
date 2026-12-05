@@ -21,10 +21,27 @@ struct Audit {
   std::string link,source_type,collision_name;int collision_index=-1,interval=-1;
   double time_s=0.,distance_m=0.,required_m=0.,origin_interval_pad_m=0.;
 };
-struct StopForecast {Audit tube,raw;Prediction prediction;double tube_lower_m=.005,raw_lower_m=.005;};
+struct StopForecast {Audit tube,raw;Prediction prediction;Joint error_velocity_upper{};double tube_lower_m=.005,raw_lower_m=.005;};
 
 inline Joint joints(const Vector& vector){Joint value{};if(vector.size()!=7)throw std::runtime_error("TB1 joint dimensions");std::copy_n(vector.data(),7,value.begin());return value;}
 inline Vector eigen(const Joint& joint){return Eigen::Map<const Vector>(joint.data(),7);}
+
+// M error lookup must cover measured motion and the commands still in flight,
+// including a proposed next release. A proposed zero is not physical rest.
+// This only raises the selected observed error bin; the canonical motion
+// predictor,21ms latency, role tables and h are unchanged.
+inline Joint monitorVelocityEnvelope(const State& state,std::int64_t decision,
+    const std::vector<Command>& history,const Parameters& parameters,const Joint* extra=nullptr){
+  Joint upper{};for(int j=0;j<7;++j){if(!std::isfinite(state.dq[j]))throw std::runtime_error("TB2 measured velocity invalid");upper[j]=std::abs(state.dq[j]);}
+  if(history.empty())throw std::runtime_error("TB2 pending command history missing");
+  std::size_t first=0;const auto cutoff=decision-parameters.latency_ns;
+  while(first+1<history.size()&&history[first+1].effective_ns<=cutoff)++first;
+  for(std::size_t i=first;i<history.size();++i){if(history[i].effective_ns>decision+parameters.limiter_period_ns)break;
+    for(int j=0;j<7;++j){if(!std::isfinite(history[i].velocity[j]))throw std::runtime_error("TB2 pending velocity invalid");upper[j]=std::max(upper[j],std::abs(history[i].velocity[j]));}}
+  if(extra)for(int j=0;j<7;++j){if(!std::isfinite((*extra)[j]))throw std::runtime_error("TB2 extra pending velocity invalid");upper[j]=std::max(upper[j],std::abs((*extra)[j]));}
+  return upper;
+}
+
 
 class Reference {
  public:
@@ -160,14 +177,15 @@ class Safety {
   // No threshold predicate/latch decision is evaluated here; the caller
   // performs that comparison in the output-chain stop-file critical section.
   double predictClearance(const State& state,std::int64_t decision,const std::vector<Command>& history,double now,double* map_stamp=nullptr,
-      std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr,sensor_msgs::PointCloud2ConstPtr* used_map=nullptr){
+      std::uint64_t* map_version=nullptr,std::uint64_t* exact_map_stamp=nullptr,sensor_msgs::PointCloud2ConstPtr* used_map=nullptr,const Joint* pending_upper=nullptr){
     if(errors_.role()=="S")throw std::runtime_error("Execution audit/monitor must use TB2-M");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);const auto grid=snapshot(now);
     if(map_stamp)*map_stamp=grid.wire->header.stamp.toSec();if(map_version)*map_version=grid.version;
     if(exact_map_stamp)*exact_map_stamp=grid.wire->header.stamp.toNSec();
     if(used_map)*used_map=grid.wire;
     const auto stop=care_tb1::predict(state,decision,history,errors_.parameters());
-    std::map<std::string,double> margin;for(const auto& link:movingLinks())margin[link]=.005+errors_.error(link,errors_.speed(link,stop.decision_command));
+    const auto error_velocity=monitorVelocityEnvelope(state,decision,history,errors_.parameters(),pending_upper);
+    std::map<std::string,double> margin;for(const auto& link:movingLinks())margin[link]=.005+errors_.error(link,errors_.speed(link,error_velocity));
     Audit result;int budget=100000;checkPrediction(grid,stop,margin,Joint{},0.,0,budget,result,true);
     return .005+std::min(0.,result.minimum_slack);
   }
@@ -180,9 +198,10 @@ class Safety {
     if(errors_.role()=="S")throw std::runtime_error("Measured-state forecast must use TB2-M, never TB2-S");
     std::lock_guard<std::mutex> serialized(geometry_mutex_);StopForecast result;
     result.prediction=care_tb1::predict(state,decision,history,errors_.parameters());
+    result.error_velocity_upper=monitorVelocityEnvelope(state,decision,history,errors_.parameters());
     std::map<std::string,double> tube,raw;
     for(const auto& link:movingLinks()){
-      raw[link]=.005;tube[link]=.005+errors_.error(link,errors_.speed(link,result.prediction.decision_command));
+      raw[link]=.005;tube[link]=.005+errors_.error(link,errors_.speed(link,result.error_velocity_upper));
     }
     int raw_budget=100000,tube_budget=100000;
     checkPrediction(grid,result.prediction,raw,Joint{},0.,0,raw_budget,result.raw,true);

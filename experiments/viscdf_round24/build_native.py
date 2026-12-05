@@ -6,6 +6,7 @@ import subprocess
 from round24_common import ROOT,WORKTREE,TMP,OUT,sha,save
 
 TARGETS={
+    'tb2_signoff_bench_node':('experiments/viscdf_round24/tb2_signoff_bench_node.cpp',False),
     'tb2_online':('experiments/viscdf_round24/tb2_online_api.cpp',True),
     'tb2_reference':('experiments/viscdf_round24/tb2_forecast_api.cpp',True),
     'tb2_monitor_node':('src/care_confidence_map/src/tb1_monitor_node.cpp',False),

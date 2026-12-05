@@ -27,7 +27,8 @@ class StockBench:
     def spawn(self,name,args,extra=None):
         log=(self.folder/(name+'.log')).open('wb');self.logs.append(log)
         child=subprocess.Popen(args,env=dict(self.env,**(extra or {})),stdout=log,stderr=log,start_new_session=True);self.children.append(child)
-        save(self.folder/'children.json',dict(pids=[p.pid for p in self.children],master_uri=self.uri));return child
+        save(self.folder/'children.json',dict(pids=[p.pid for p in self.children],master_uri=self.uri))
+        save(self.folder/(name+'_environment.json'),{k:v for k,v in dict(self.env,**(extra or {})).items() if k.startswith('CARE_') or k in ('ROS_MASTER_URI','ROS_NAMESPACE','ROS_LOG_DIR')});return child
     def __enter__(self):
         if (OUT/'TB2/contact_stop.json').exists():raise RuntimeError('A physical calibration/bench contact stop is retained')
         qualification=json.loads((OUT/'qualification/TB2_M.json').read_text())
@@ -50,7 +51,7 @@ class StockBench:
         for flag in SWITCHES:self.env[flag]='false'
         (self.folder/'command_audit').mkdir()
         self.env.update(CARE_COMMAND_AUDIT_LOG='true',CARE_COMMAND_AUDIT_DIR=str(self.folder/'command_audit'),CARE_STOP_OUTPUT_LATCH='true',
-            CARE_TB1_BENCH_ROOT=str(self.folder),CARE_TB1_BENCH_ENROLLMENT=str(self.folder/'active_enrollment.txt'),CARE_TB2_INLINE_MONITOR='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_LOCAL_RECOVERY='true')
+            CARE_TB1_BENCH_ROOT=str(self.folder),CARE_TB1_BENCH_ENROLLMENT=str(self.folder/'active_enrollment.txt'),CARE_TB2_INLINE_MONITOR='true',CARE_TB2_INPUT_AUDIT_LOG='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_LOCAL_RECOVERY='true')
         prefix=str(TMP.parent/'viscdf_round22/F0_prefix')
         self.env['LD_LIBRARY_PATH']=prefix+'/lib:/opt/ros/noetic/lib:'+self.env.get('LD_LIBRARY_PATH','')
         self.env['CMAKE_PREFIX_PATH']=prefix+':/opt/ros/noetic:'+self.env.get('CMAKE_PREFIX_PATH','')
@@ -133,7 +134,7 @@ class StockBench:
     def start_trial(self,index,q0,s2=True,s4=True):
         import rospy
         self.end_actors();self.inject(None)
-        if index:self.active=self.enroll(index)
+        if index and hasattr(self,'active_index'):self.active=self.enroll(index)
         self.samples.wait(lambda:Path(str(self.active)+'.stock_enrolled').exists(),10,'P3 fresh stock latch at rest')
         if not self.reset('care_arm','robot_description',JOINTS,[0.]*7).success:raise RuntimeError('P3 canonical reset refused')
         self.samples.wait(lambda:max(abs(np.asarray(self.samples.latest['joint'][1:8])))<.00035 and max(abs(np.asarray(self.samples.latest['joint'][8:15])))<.0005,12,'P3 canonical rest')
@@ -144,7 +145,7 @@ class StockBench:
         self.samples.tracker={}
         primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
         extra=dict(CARE_BRAKE_AWARE_MONITOR=str(s2).lower(),CARE_REALTIME_GLOBAL_STOP=str(s4).lower(),
-            CARE_TB2_INLINE_MONITOR=str(s2).lower(),CARE_TB2_MONITOR_RENEWAL=str(s2).lower(),CARE_TB2_LOCAL_RECOVERY='true',
+            CARE_TB2_INLINE_MONITOR=str(s2).lower(),CARE_TB2_INPUT_AUDIT_LOG='true',CARE_TB2_MONITOR_RENEWAL=str(s2).lower(),CARE_TB2_LOCAL_RECOVERY='true',
             CARE_TB1_FK_URDF=str(primitive),CARE_TB1_PRIMITIVE_URDF=str(primitive),
             CARE_TB1_FIXED_MASK=str(STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'),
             CARE_TB1_AUDIT_DIR=str(folder/'audit'),CARE_TB1_ARM_FILE=str(self.active)+'.authority.json',CARE_TB1_READY_FILE=str(folder/'ready.json'),
@@ -170,6 +171,7 @@ class StockBench:
         if s4:
             subscribed=folder/'subscribed.json'
             self.env['CARE_TB2_SUBSCRIBED_FILE']=str(subscribed)
+            self.env['CARE_TB2_WAIT_DIAGNOSTICS']='true'
             monitor=self.spawn('%04d_monitor'%index,[self.final['actors']['monitor']['file'],'__name:=tb2_monitor']);self.actors.append(monitor)
             self.samples.wait(lambda:subscribed.exists() or monitor.poll() is not None,20,'P3 monitor subscriptions installed')
             if monitor.poll() is not None:raise RuntimeError('P3 monitor exited during warm initialization')

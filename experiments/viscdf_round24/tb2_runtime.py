@@ -11,6 +11,9 @@ def qualified_build():
     m=OUT/'qualification/TB2_M.json';q=json.loads(m.read_text())
     if q.get('qualified') is not True:raise RuntimeError('Fresh TB2-M validation not qualified')
     final=OUT/'P3/final_build.json';build=json.loads(final.read_text())
+    reader=json.loads((OUT/'qualification/TB2_M_reader.json').read_text())
+    if reader.get('qualified') is not True or reader.get('online_library_sha256')!=build['actors']['online']['sha256']:
+        raise RuntimeError('Final measured-state M bin reader not independently qualified')
     for role in ('M','S'):
         if build['role_sha256'][role]!=sha(OUT/'TB2'/('e_'+role+'.json')):raise RuntimeError('Frozen TB2 role changed')
     for name,record in build['actors'].items():
@@ -19,6 +22,10 @@ def qualified_build():
             if sha(file)!=wanted:raise RuntimeError('Final P3 dependency changed '+file)
     receipt=OUT/'qualification/P3.json';passed=json.loads(receipt.read_text())
     if passed.get('qualified') is not True or passed['final_build_sha256']!=sha(final):raise RuntimeError('Stock-chain S2-S4 not qualified on this exact build')
+    for name in ('S2','S3','S4'):
+        evidence=json.loads((OUT/'qualification'/(name+'.json')).read_text())
+        if evidence.get('qualified') is not True or evidence.get('final_build_sha256')!=sha(final):
+            raise RuntimeError(name+' does not qualify this exact final build')
     return build
 
 def configure(folder,env,mode):
@@ -42,12 +49,12 @@ def configure(folder,env,mode):
         finally:stop.close()
     primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
     env.update(CARE_BRAKE_AWARE_SIGNOFF=str(mode=='F+').lower(),CARE_BRAKE_AWARE_MONITOR='true',CARE_STOP_OUTPUT_LATCH='true',CARE_REALTIME_GLOBAL_STOP='true',
-        CARE_TB2_INLINE_MONITOR='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_LOCAL_RECOVERY='true',CARE_STOP_LATCH_FILE=str(latch),
+        CARE_TB2_INLINE_MONITOR='true',CARE_TB2_INPUT_AUDIT_LOG='true',CARE_TB2_MONITOR_RENEWAL='true',CARE_TB2_WAIT_DIAGNOSTICS='true',CARE_TB2_LOCAL_RECOVERY='true',CARE_STOP_LATCH_FILE=str(latch),
         CARE_TB1_FK_URDF=str(primitive),CARE_TB1_PRIMITIVE_URDF=str(primitive),CARE_TB1_FIXED_MASK=str(STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'),
         CARE_TB1_AUDIT_DIR=str(audit),CARE_TB1_ARM_FILE=str(folder/'monitor_arm.json'),CARE_TB1_READY_FILE=str(folder/'tb2_ready.json'),
         CARE_PHYSICS_TRACE_FILE=str(folder/'physics.bin'),CARE_GLOBAL_STOP_FILE=str(OUT/'online_stop.json'),
         CARE_STOCK_GATE_LIBRARY=build['actors']['stock_gate']['file'],CARE_TB2_ONLINE_LIBRARY=build['actors']['online']['file'],
-        CARE_TB1_MONITOR_BINARY=build['actors']['monitor']['file'],CARE_TB2_FINAL_BUILD=str(OUT/'P3/final_build.json'))
+        CARE_TB2_SUBSCRIBED_FILE=str(folder/'tb2_subscribed.json'),CARE_TB1_MONITOR_BINARY=build['actors']['monitor']['file'],CARE_TB2_FINAL_BUILD=str(OUT/'P3/final_build.json'))
     for role in ('M','S'):
         p=OUT/'TB2'/('e_'+role+'.json');env['CARE_TB2_'+role+'_PARAMETERS']=str(p);env['CARE_TB2_'+role+'_SHA256']=sha(p)
     for name in list(env):

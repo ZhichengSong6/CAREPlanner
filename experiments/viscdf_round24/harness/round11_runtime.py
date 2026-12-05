@@ -618,7 +618,7 @@ def install_science(workspace, runtime, tree, row, native):
         from round15_host_install import install as install_host_probe
         changes.extend(install_host_probe(runtime,row))
     if row.get('round')==24 and row.get('stack')=='Fplus':
-        from tb1_runtime import install_actor_runtime
+        from tb2_runtime import install_actor_runtime
         extra=install_actor_runtime(runtime,row);changes.extend(extra)
         for relative in extra:paths[str(relative)]=digest(runtime/relative)
     environment = {**os.environ, "OPENBLAS_NUM_THREADS":"1", "OMP_NUM_THREADS":"1", "PYTHONDONTWRITEBYTECODE":"1"}

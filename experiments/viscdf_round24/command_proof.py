@@ -37,7 +37,20 @@ def prove(folder,lo,hi,receiver_negatives):
         receipt_below+=int(below)
     if receipt_below>len(negative):errors.append('receiver predicted<h lacks producer decision record')
     original=0;unknown=0
-    if len(negative):
+    recovery_evidence=None
+    controls=folder/'effective_controls.json'
+    recovery_enabled=controls.exists() and json.loads(controls.read_text()).get('CARE_TB2_LOCAL_RECOVERY')=='true'
+    if recovery_enabled:
+        from tb2_recovery_proof import completed,inspect,EvidenceError
+        try:
+            model=json.loads(controls.read_text())['CARE_TB2_M_SHA256']
+            recoveries=completed(folder,model)
+            recovery_evidence=inspect(rows,recoveries,folder,output_window=(lo,hi))
+            original=len(recovery_evidence['violations']);unknown=len(recovery_evidence['unresolved'])
+            if not recovery_evidence['passed']:errors.append('Uncertified original output or unresolved provenance across local recovery')
+        except (EvidenceError,OSError,ValueError,KeyError,TypeError) as exc:
+            errors.append('Local recovery evidence invalid: '+str(exc));unknown=1
+    elif len(negative):
         first=int(negative['begin'].min());later=active[active['end']>=first]
         original=int(np.count_nonzero((later['stage']==2)&(later['kind']==1)))
         unknown=int(np.count_nonzero(np.isin(later['stage'],[3,4,6,7])&(later['kind']==8)))
@@ -45,5 +58,6 @@ def prove(folder,lo,hi,receiver_negatives):
     result=dict(passed=not errors and original==0,negative_decisions=len(negative),receiver_predictions_below_h=receipt_below,
         original_outputs_after_negative=None if unknown else original,known_tracker_original_after_negative=original,
         unresolved_forwarded_after_negative=unknown,stages=stages,files=files,errors=errors,
+        local_recovery_evidence=recovery_evidence,
         scope='Native executed-prediction boundary and producer publication intervals. No negative implies zero subsequent-original events when every active stage has complete producer coverage. A negative with unresolved forwarded provenance never passes.')
     save(folder/'producer_proof.json',result);return result

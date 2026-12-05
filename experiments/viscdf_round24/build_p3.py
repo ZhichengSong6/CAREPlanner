@@ -51,7 +51,7 @@ def stock():
 
 def run():
     from build_native import build
-    for target in ('tb2_online','tb2_monitor_node','trajectory_vbc_selector_temporal_cluster_node'):build(target,p3=True)
+    for target in ('tb2_online','tb2_monitor_node','tb2_signoff_bench_node','trajectory_vbc_selector_temporal_cluster_node'):build(target,p3=True)
     tracker();stock()
     # CF reference audit alone uses its own new adapter. It cannot change an
     # observation cohort binary or the original CF_M adapter's SHA.

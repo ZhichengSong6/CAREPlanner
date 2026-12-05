@@ -66,7 +66,7 @@ class Signoff {
       auto gate=care_velocity_controller::SharedStopLatch::instance().guard();
       if(!gate)throw std::runtime_error("TB2 execution audit requires output guard");
       const auto now=ros::Time::now().toNSec();sensor_msgs::JointStateConstPtr state;
-      {std::lock_guard<std::mutex> lock(input_mutex_);for(const auto& p:states_)if(p->header.stamp.toNSec()<=now&&(!state||p->header.stamp>state->header.stamp))state=p;}
+      {std::lock_guard<std::mutex> lock(input_mutex_);for(const auto& p:states_)if(p->header.stamp.toNSec()<=now&&(!state||p->header.stamp>=state->header.stamp))state=p;}
       if(!state)throw std::runtime_error("TB2 execution measured state missing");
       State origin;origin.stamp_ns=state->header.stamp.toNSec();
       for(int j=0;j<7;++j){const auto it=std::find(state->name.begin(),state->name.end(),measured_.jointNames()[j]);

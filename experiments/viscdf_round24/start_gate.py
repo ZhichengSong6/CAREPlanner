@@ -15,10 +15,15 @@ def check(kind,first=False,rehearsal=False):
         'calibration':['CB','TB2_FIT'],
         'F0':['CB'], 'F0L':['CB','DA'],
         'AV-N':['CB','DA'], 'AV-A':['CB','DA','AVA_SEMANTICS'],
-        'F+M':['CB','DA','TB2_M','S2','S3','S4'],
-        'F+':['CB','DA','TB2_M','S1','S2','S3','S4']}[kind]
+        'F+M':['CB','DA','TB2_M','TB2_M_reader','S2','S3','S4'],
+        'F+':['CB','DA','TB2_M','TB2_M_reader','S1','S2','S3','S4']}[kind]
     if not rehearsal and kind!='calibration':required=required+['RH_'+kind]
     for key in required:
         path=OUT/'qualification'/(key+'.json')
         if not path.exists() or json.loads(path.read_text()).get('qualified') is not True:errors.append(key+' not qualified')
+    if kind in ('F+M','F+') and not errors:
+        try:
+            from tb2_runtime import qualified_build
+            qualified_build()
+        except (OSError,KeyError,ValueError,RuntimeError) as exc:errors.append('exact final build: '+str(exc))
     return dict(allowed=not errors,kind=kind,reasons=errors,disk=row)

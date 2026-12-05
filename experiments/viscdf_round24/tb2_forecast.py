@@ -9,8 +9,11 @@ class Forecast:
     def __init__(self,role,artifact="tb2_forecast"):
         if role not in ("M","S"):raise ValueError("Explicit TB2 role required")
         self.role=role
-        if artifact not in ('tb2_forecast','tb2_reference'):raise ValueError('Unknown frozen forecast artifact')
-        binary=TMP/('TB2_native/'+artifact+'.so');metadata=json.loads((OUT/('TB2/native_build/'+artifact+'.json')).read_text())
+        if artifact not in ('tb2_forecast','tb2_reference','tb2_online'):raise ValueError('Unknown frozen forecast artifact')
+        if artifact=='tb2_online':
+            metadata=json.loads((OUT/'P3/final_build.json').read_text())['actors']['online'];binary=__import__('pathlib').Path(metadata['file'])
+        else:
+            binary=TMP/('TB2_native/'+artifact+'.so');metadata=json.loads((OUT/('TB2/native_build/'+artifact+'.json')).read_text())
         if sha(binary)!=metadata['sha256']:raise RuntimeError('Native TB1 forecast adapter changed')
         self.library=ct.CDLL(str(binary));self.library.tb1_forecast_error.restype=ct.c_char_p
         array=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS')
@@ -23,6 +26,7 @@ class Forecast:
         parameter=OUT/'TB2'/('e_'+role+'.json');primitive=F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'
         mask=STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'
         self.parameter_sha256=sha(parameter)
+        self.binary_sha256=sha(binary)
         key=(sha(binary),role,self.parameter_sha256)
         if Forecast._active_key is not None and Forecast._active_key!=key:raise RuntimeError('TB2 role/parameters already loaded; use a separate process')
         args=[str(parameter),self.parameter_sha256,str(primitive),str(primitive),str(mask),role]

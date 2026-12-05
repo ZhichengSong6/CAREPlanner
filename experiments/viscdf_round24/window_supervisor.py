@@ -45,6 +45,10 @@ def run():
     if lib.wg_init(os.environ['CARE_GEOMETRY_URDF'].encode()):raise RuntimeError(lib.wg_error().decode())
     offset=0;physical_enrolled=False;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
     last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[]
+    recovery_enabled=os.environ.get('CARE_TB2_LOCAL_RECOVERY')=='true'
+    recovery_negatives=[];recovery_owner_cache={};recovery_signature=None;recoveries=[]
+    if recovery_enabled:
+        from tb2_recovery_proof import completed,inspect,EvidenceError
     def stop(reason,event,**extra):
         now=rospy.Time.now().to_nsec()
         row=dict(reason=reason,event_sim_ns=int(event),detected_sim_ns=now,latency_sim_s=(now-int(event))*1e-9,**extra)
@@ -97,12 +101,34 @@ def run():
             with file.open('rb') as f:f.seek(start);data=f.read()
             n=len(data)//COMMAND.itemsize;command_offsets[str(file)]=start+n*COMMAND.itemsize
             received=np.frombuffer(data[:n*COMMAND.itemsize],COMMAND)
-            commands.extend(received[received['sim']>=arm].copy())
+            selected=received if recovery_enabled else received[received['sim']>=arm]
+            commands.extend(selected.copy())
         emissions+=len(commands);recent_commands.extend(commands)
         cutoff=time.monotonic_ns()-2_000_000_000
-        recent_commands=[r for r in recent_commands if r['end']>=cutoff]
+        if recovery_enabled:
+            recovery_negatives.extend(r for r in commands if r['stage']==9 and r['kind']==4)
+            # Newly read old publications must be checked once even if their
+            # file arrived late; prune them only after the evidence check.
+            recent_commands=[r for r in recent_commands if r['stage']!=9]
+        else:recent_commands=[r for r in recent_commands if r['end']>=cutoff]
         recent_commands.sort(key=lambda r:int(r['begin']))
-        for row in recent_commands:
+        if recovery_enabled:
+            path=folder/'stop.latch.recoveries.jsonl'
+            signature=(path.stat().st_size,path.stat().st_mtime_ns) if path.exists() else None
+            try:
+                if signature!=recovery_signature:
+                    recoveries=completed(folder,os.environ['CARE_TB2_M_SHA256']);recovery_signature=signature
+                proof=inspect(recovery_negatives+recent_commands,recoveries,folder,output_window=(arm,now),owner_cache=recovery_owner_cache)
+                if proof['violations']:
+                    violation=proof['violations'][0]
+                    stop('original_output_after_predicted_h',violation['sim'],evidence=violation)
+                elif proof['unresolved']:
+                    stop('forwarded_source_unresolved_after_negative',now,diagnostic_abort=True,evidence=proof['unresolved'][0])
+                negative=proof['active_negative']
+            except (EvidenceError,OSError,ValueError,KeyError,TypeError) as exc:
+                stop('local_recovery_evidence_invalid',now,diagnostic_abort=True,error=str(exc))
+            recent_commands=[r for r in recent_commands if r['end']>=cutoff]
+        for row in ([] if recovery_enabled else recent_commands):
             if row['stage']==9 and row['kind']==4:
                 if negative is None:negative=dict(mono=int(row['begin']),sim=int(row['sim']))
             elif negative is not None and row['end']>=negative['mono']:

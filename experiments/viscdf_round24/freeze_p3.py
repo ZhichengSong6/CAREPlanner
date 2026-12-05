@@ -6,8 +6,13 @@ def run():
     roles={r:sha(OUT/'TB2'/('e_'+r+'.json')) for r in ('M','S')}
     if json.loads((OUT/'qualification/TB2_M.json').read_text()).get('qualified')is not True:raise RuntimeError('TB2-M must pass first')
     records={n:json.loads(p.read_text()) for n,p in {
+        'signoff_driver':OUT/'P3/native_build/tb2_signoff_bench_node.json',
         'online':OUT/'P3/native_build/tb2_online.json','monitor':OUT/'P3/native_build/tb2_monitor_node.json',
         'selector':OUT/'P3/native_build/trajectory_vbc_selector_temporal_cluster_node.json','tracker':OUT/'P3/build/trajectory_execution_manager_node.json','stock_gate':OUT/'P3/build/stock_gate.json'}.items()}
+    reader=OUT/'qualification/TB2_M_reader.json'
+    evidence=json.loads(reader.read_text())
+    if evidence.get('qualified') is not True or evidence.get('online_library_sha256')!=records['online']['sha256']:
+        raise RuntimeError('Requalify the actual native M reader before freezing a bench build')
     script_names=('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py')
     identity=__import__('hashlib').sha256(json.dumps(dict(actors={k:r['sha256'] for k,r in records.items()},scripts={n:sha(WORKTREE/'src/egocentric_arm_planner/scripts'/n)for n in script_names}),sort_keys=True).encode()).hexdigest()
     directory=TMP/('P3_final_'+identity[:16]);directory.mkdir(exist_ok=True);actors={}
@@ -28,7 +33,7 @@ def run():
         if not dest.exists():shutil.copy2(p,dest)
         scripts[relative]=dict(file=str(dest),sha256=sha(dest));actors.setdefault('limiter',dict(file=str(directory/'scripts/joint_velocity_rate_limiter_node.py'),sha256=sha(WORKTREE/'src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py')))
     result=dict(qualified=False,physical_receipts_required=True,role_sha256=roles,actors=actors,runtime_scripts=scripts,
-        canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=WORKTREE,text=True).strip(),source_dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=WORKTREE,text=True)),controller_fingerprint=CONTROLLER,B3_dependency_count=0)
+        canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),M_reader_qualification_sha256=sha(reader),source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=WORKTREE,text=True).strip(),source_dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=WORKTREE,text=True)),controller_fingerprint=CONTROLLER,B3_dependency_count=0)
     p=OUT/'P3/final_build.json'
     if p.exists() and json.loads(p.read_text())!=result:
         for name in ('P3','S2','S3','S4'):

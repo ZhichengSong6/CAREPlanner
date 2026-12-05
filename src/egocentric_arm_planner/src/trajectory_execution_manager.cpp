@@ -366,6 +366,11 @@ void TrajectoryExecutionManager::limiterOutputCallback(
 
 void TrajectoryExecutionManager::trajectoryCallback(
     const trajectory_msgs::JointTrajectoryConstPtr& msg) {
+  // Passive callback-entry proof lets the physical S3 bench demonstrate a
+  // successor really entered this consumer while the output mutex was held.
+  const auto receipt_begin=care_velocity_controller::CommandAudit::begin();
+  if(receipt_begin&&msg)care_velocity_controller::CommandAudit::record(receipt_begin,
+      ros::Time::now().toNSec(),16,0,msg->header.stamp.toNSec(),std::array<double,7>{});
   if (!msg || msg->points.empty()) {
     ROS_WARN_THROTTLE(
         1.0, "[TrajectoryExecutionManager] Received empty trajectory.");
