@@ -44,7 +44,7 @@ def equivalent():
                 values.append(dict(fit_index=row['index'],displacement_mm=1000*displacement,e_mm=1000*e,
                     equivalent_mm=1000*(.005+e+displacement),speed_error_bin_upper_mps=model['speed_upper_mps'][band]))
             observed=[r for r in empirical if (r['actual_origin_material_speed_mps'][linkno]<=1e-9 if target==0. else
-                previous[target]<r['actual_origin_material_speed_mps'][linkno]<=target)]
+                max(1e-9,previous[target])<r['actual_origin_material_speed_mps'][linkno]<=target)]
             match=next(r for r in old if r['link']==link and r['speed_mps']==target)
             rows.append(dict(**match,TB1_qualified=False,TB1_family_max_mm=None if not values else max(v['equivalent_mm'] for v in values),
                 family_cases=len(values),excluded=excluded,family_rows=values,
