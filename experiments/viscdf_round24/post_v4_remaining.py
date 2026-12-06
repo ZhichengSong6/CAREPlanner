@@ -34,6 +34,7 @@ def run():
         step('cf_monitor.py',env=dict(CARE_CF_FINAL_M_READER='true'))
         step('cf_report_tables.py',env=dict(CARE_CF_FINAL_M_READER='true'))
         step('equivalent_margins.py')
+        step('archive_pre16_text.py')
         modes=[]
         for p in sorted((OUT/'CF_M_final').glob('*/result.json')):
             value=json.loads(p.read_text())
