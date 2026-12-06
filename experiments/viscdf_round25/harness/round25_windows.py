@@ -13,7 +13,8 @@ sys.path[:0]=[str(HERE),str(HERE.parent),str(WORKTREE/'experiments/viscdf_round2
 from round22_common import ROOT,F0_SOURCE,OUT,OLD,STUDY,TMP,sha,save
 ARCHIVE=ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612'
 BASE=ROOT/'experiments/unknown_task_lookahead_20261117'
-REG=OUT/'windows/preregistration.json'
+COHORT=os.environ.get('CARE_ROUND25_COHORT','AVR')
+REG=OUT/'windows'/('preregistration_'+COHORT+'.json')
 sys.path.extend([str(ARCHIVE),str(BASE/'revisions/terminal_brake_followup'),str(BASE),str(WORKTREE/'src/egocentric_arm_planner/scripts')])
 
 def immutable(p,value):
@@ -23,11 +24,11 @@ def immutable(p,value):
 
 def register():
     from register_windows import register as registered
-    return registered()
+    return registered(COHORT)
 
 def registered_deployment():
     register()
-    active=OUT/'windows/active_deployment_registration.json'
+    active=OUT/'windows'/('active_deployment_'+COHORT+'.json')
     if not active.exists():return REG,json.loads(REG.read_text())['rows']
     revision=json.loads(active.read_text());path=Path(revision['file'])
     if sha(path)!=revision['sha256']:raise RuntimeError('Deployment revision changed')

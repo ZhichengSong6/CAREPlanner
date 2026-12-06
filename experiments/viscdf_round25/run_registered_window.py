@@ -2,8 +2,10 @@
 import argparse,subprocess,sys
 from round25_common import *
 
-def run(index,attempt):
-    reg=json.loads((OUT/'windows/preregistration.json').read_text());row=reg['rows'][index]
+def run(index,attempt,cohort='AVR'):
+    os.environ['CARE_ROUND25_COHORT']=cohort
+    from register_windows import registration_file
+    reg=json.loads(registration_file(cohort).read_text());row=reg['rows'][index]
     if row.get('generated_scene_index')is not None and row.get('report_group')not in('GEN-DEV','R-GEN'):raise RuntimeError('Test task forbidden')
     here=Path(__file__).resolve().parent
     subprocess.run([sys.executable,'-u',str(here/'harness/round25_windows.py'),'launch',str(index),'--attempt',str(attempt)],check=True,cwd=WORKTREE)
@@ -21,4 +23,4 @@ def run(index,attempt):
     print('Registered index finalized',index,tag,'reached',result['reached'],flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.index,a.attempt)
+    p=argparse.ArgumentParser();p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);p.add_argument('--cohort',choices=['AVR','GEN'],default='AVR');a=p.parse_args();run(a.index,a.attempt,a.cohort)
