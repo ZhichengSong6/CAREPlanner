@@ -20,6 +20,12 @@ def run(tags=None):
     for tag,paths in sorted(groups.items()):
         private=ROOT/'.runtime_tmp'/tag;rt=private/'baseline/fixed/runtime'
         options=[*rt.glob('*live_'+tag+'.zip'),OUT/'windows'/tag/'native_original.zip',OUT/'current_retention'/tag/'native_text.zip',OUT/'retention_staging'/tag/'native_text.zip']
+        # Completed historical windows already have the same verified native
+        # text members in their retained packet. Only redundant extractions
+        # are removed; protected original ZIPs and every archive stay intact.
+        for root in(R22,R23,R24):
+            options.extend([root/'windows'/tag/'native_original.zip',root/'current_retention'/tag/'native_text.zip'])
+        options.append(OUT/'retention/old_AV/current_retention'/tag/'native_text.zip')
         archive=next((p for p in options if p.is_file()),None)
         if archive is None:continue
         identity=sha(archive)
