@@ -7,13 +7,14 @@ FUNCTIONAL={
  'online_viscdf_audit.py':'Exclude explicitly non-neural diagnostic channels from VisCDF accuracy/counts; keep actual raw queries and O2/O3/O4.',
  'qualify_records.py':'Validate default-off random mode, zero neural use, four-call budget and exact OR-filter receipt; CF unavailable requires no selected TB3 method; use actual safety events.',
  'controller_binding.py':'Round25 paths only; stock fingerprint and live controls unchanged.',
- 'harness/round22_runtime.py':'Set AV-R only for registered mode; forbid brake stacks; load SHA-fixed development world and same read-only physics observer.',
+ 'harness/round22_runtime.py':'Independent default-off random-selection and existing-geometry guidance flags by fixed mode; forbid brake stacks; SHA-fixed development world and same read-only observer.',
  'harness/round22_prearm.py':'Read-only live graph and generated box checks; current Round25 paths. Original stop/prearm freshness checks remain.',
- 'harness/round25_windows.py':'Register fixed Round25 tasks and run same lifecycle under Round25 start gate; formal32/nonmotion10; no new brake stack.',
+ 'harness/round25_windows.py':'Register fixed Round25 tasks and same lifecycle; user continuation formal40/nonmotion10; no new brake stack.',
  'harness/round11_runtime.py':'Extend existing diagnostic1227 bootstrap and stock scene plumbing to round25; numerical settings unchanged.',
  'harness/round22_common.py':'Import Round25 runtime authority explicitly to avoid same-name module ambiguity.',
  'exclusive_compute.py':'Use shared exclusive host allocation lock in Round25 authority.',
- 'start_gate.py':'Only F0L/AV-R/load-only allowed; independent LOG/DA/RH/GEN qualification;75GB first-formal and14GB reserve.',
+ 'start_gate.py':'Only F0L/approved AV ablations/load-only allowed; independent LOG/DA/RH/GEN qualification;75GB first-formal and14GB reserve.',
+ 'current_retention.py':'Exact per-field retained replay, including actual role counts; original anomalous-data and hash-verified retirement gates.',
 }
 
 def scoped(text):

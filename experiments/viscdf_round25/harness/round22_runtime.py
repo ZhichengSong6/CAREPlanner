@@ -13,7 +13,9 @@ def install(root,runtime,row,controls):
     mode=row['report_stack']
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_AV_NO_VIEW_SEARCH=str(mode=='AV-N').lower(),CARE_AV_ANALYTIC_SCORE=str(mode=='AV-A').lower(),
-        CARE_AV_RANDOM_VIEW=str(mode=='AV-R').lower(),
+        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG')).lower(),
+        CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG')).lower(),
+        CARE_AV_SCOPE_VERSION='2',
         CARE_SENSOR_WRITE_AUDIT_LOG='true',CARE_SENSOR_WRITE_AUDIT_DIR=str(folder/'sensor_write_audit'),
         CARE_ROUND25_STACK=mode,CARE_BACKEND_AUDIT_FILE=str(folder/'viscdf_audit/backend.jsonl'))
     env.update(CARE_MODEL_PAYLOAD_AUDIT_LOG=str(recorded and row['model_payload_audit']).lower(),

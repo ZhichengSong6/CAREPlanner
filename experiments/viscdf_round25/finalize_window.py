@@ -22,10 +22,10 @@ def run(tag):
             observation_hits=sum(r.get('pose_hit') is True for r in d4['rows']),selected_then_seen_any=count('any_sensor'),selected_then_seen_sensor=count('selected_sensor'),
             selected_then_seen_any_censored=censored('any_sensor'),selected_then_seen_sensor_censored=censored('selected_sensor'),
             map_receipts_pass=joined['passed'],D4_all_arrivals_complete=d4['all_arrivals_have_O2_O3_O4'])
-        if mode in ('F0L','AV-R'):
+        if mode in ('F0L','AV-R','AV-G','AV-RG'):
             if any(controls.get(k)!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR','CARE_STOP_OUTPUT_LATCH','CARE_REALTIME_GLOBAL_STOP')):raise RuntimeError('Unexpected safety mode')
             result.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S')
-        else:raise RuntimeError('Only independent F0L/AV-R tasks are allowed after TB3 CV failure')
+        else:raise RuntimeError('Only independent F0L/AV ablations are allowed after TB3 CV failure')
         result.pop('brake_categories',None);result.pop('brake_category_scope',None)
         result['new_safety_layer_events']=[]
         result['new_safety_layer_scope']='S1/S2/S3/S4 all disabled; original native safety events retained separately.'
@@ -33,6 +33,9 @@ def run(tag):
         lo=result['clock']['arm_clock_ns'];hi=result['clock']['cutoff_ros_ns']
         result['filter_calls']=sum(r.get('contract')is None and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi for r in filters)
         result['filter_call_scope']='Original full _candidate_geometry calls inside the window; derived AV-R any-target receipts excluded. Cheap frustum prechecks are separate in random_search logs.'
+        if controls.get('CARE_AV_SCOPE_VERSION')=='2':
+            from query_role_counts import counts as query_counts
+            result.update(query_counts(folder,lo,hi))
         result.update(CF_M_brake_fraction_interval=None,CF_M_unsupported_fraction=None,CF_M_unavailable_reason='No_TB3_method_selected',
             CF_M_scope='No method passed registered20fold CV; no selected TB3 error envelope exists. Not encoded as zero.')
         if row.get('generated_scene_index')is not None:
@@ -47,7 +50,7 @@ def run(tag):
         if row.get('rehearsal'):
             classification=json.loads((folder/'launch_classification.json').read_text());cost=cycles(tag);disk=coverage(tag)
             qualified=classification['arm_count']==1 and result['valid'] and result['safety_pass'] and record['qualified'] and disk['passed']
-            save(OUT/'qualification'/('RH_'+mode+'.json'),dict(qualified=qualified,tag=tag,kind=row['rehearsal'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False))
+            save(OUT/'qualification'/('RH_'+mode+'.json'),dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False))
             if not qualified:raise RuntimeError('Rehearsal did not meet all evidence requirements')
         print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)
     return result

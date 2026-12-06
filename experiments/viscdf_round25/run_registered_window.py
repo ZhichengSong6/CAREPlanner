@@ -23,4 +23,4 @@ def run(index,attempt,cohort='AVR'):
     print('Registered index finalized',index,tag,'reached',result['reached'],flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);p.add_argument('--cohort',choices=['AVR','GEN'],default='AVR');a=p.parse_args();run(a.index,a.attempt,a.cohort)
+    p=argparse.ArgumentParser();p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);p.add_argument('--cohort',choices=['AVR_A','AVG','AVRG','GEN'],default='AVR_A');a=p.parse_args();run(a.index,a.attempt,a.cohort)

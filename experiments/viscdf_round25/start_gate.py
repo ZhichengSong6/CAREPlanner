@@ -11,10 +11,12 @@ def check(kind,first=False,rehearsal=False):
         if first and kind!='calibration' and used>75_000_000_000:errors.append('first formal window exceeds75GB')
         if used>92_000_000_000:errors.append('above92GB pause threshold')
     if (OUT/'online_stop.json').exists():errors.append('round25 global stop retained')
-    if kind not in('F0L','AV-R','GEN_load_only'):
+    if kind not in('F0L','AV-R','AV-G','AV-RG','GEN_load_only'):
         errors.append('No qualified TB3 method; brake-stack starts forbidden')
         return dict(allowed=False,kind=kind,reasons=errors,disk=row)
-    required={'F0L':['CB','DA','DA_RUNTIME'],'AV-R':['CB','DA','DA_RUNTIME','AVR_SEMANTICS'],'GEN_load_only':['GEN_C']}[kind]
+    required={'F0L':['CB','DA','DA_RUNTIME'],'AV-R':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],
+        'AV-G':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],'AV-RG':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],
+        'GEN_load_only':['GEN_C']}[kind]
     if not rehearsal and kind!='GEN_load_only':required=required+['RH_'+kind]
     for key in required:
         path=OUT/'qualification'/(key+'.json')

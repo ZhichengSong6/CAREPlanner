@@ -115,6 +115,24 @@ def qualify(tag):
     if not enrolled:errors.append('observation emission logger not enrolled')
     if any(not any(e.get('selection_event')==r.get('selection_event') for e in emissions) for r in selected):errors.append('selection has no completed native target publication')
     controls=json.loads((folder/'effective_controls.json').read_text())
+    roles=None
+    if controls.get('CARE_AV_SCOPE_VERSION')=='2':
+        from query_role_counts import counts as query_counts
+        roles=query_counts(folder,lo,hi)
+        if roles['unclassified_VisCDF_queries']:errors.append('Unclassified V1 consumer')
+        for key,value in roles.items():
+            columns[key]=type(result.get(key))is int and result[key]==value
+            if not columns[key]:errors.append('V1 role counter mismatch '+key)
+        if mode in('AV-R','AV-RG')and roles['selection_VisCDF_queries']!=0:errors.append('Random selection queried V1')
+        if mode in('AV-G','AV-RG')and roles['guidance_VisCDF_queries']!=0:errors.append('Geometry guidance queried V1')
+        if controls.get('CARE_AV_RANDOM_VIEW')!=str(mode in('AV-R','AV-RG')).lower():errors.append('Random selection flag differs from registered mode')
+        if controls.get('CARE_AV_GEOMETRIC_GUIDANCE')!=str(mode in('AV-G','AV-RG')).lower():errors.append('Geometry guidance flag differs from registered mode')
+        if registry['rows'][prepared['index']].get('rehearsal'):
+            if mode=='AV-R'and roles['guidance_VisCDF_queries']==0:errors.append('AV-R rehearsal did not exercise original V1 guidance')
+            if mode=='AV-G'and roles['selection_VisCDF_queries']==0:errors.append('AV-G rehearsal did not exercise original V1 selection')
+            if mode in('AV-G','AV-RG'):
+                forced=[r for p in(folder/'viscdf_audit').glob('guidance_scope_*.jsonl')for r in read(p)if r.get('kind')=='legacy_frontier'and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi]
+                if not forced:errors.append('Geometry rehearsal did not exercise original legacy frontier path')
     if mode=='AV-N':
         if emissions:errors.append('AV-N emitted an observation target')
         if controls.get('CARE_AV_NO_VIEW_SEARCH')!='true':errors.append('AV-N switch was not active')
@@ -124,11 +142,12 @@ def qualify(tag):
         if controls.get('CARE_AV_ANALYTIC_SCORE')!='true':errors.append('AV-A switch was not active')
         if any(r.get('kind')=='AVA_score' and r.get('source')!='analytic_fov_los' for r in backend):errors.append('AV-A score source not analytical')
         if registry['rows'][prepared['index']].get('rehearsal') and not any(r.get('kind')=='AVA_score' for r in backend):errors.append('AV-A rehearsal produced no actual analytical scoring evidence')
-    if mode=='AV-R':
-        backend=read(folder/'viscdf_audit/backend.jsonl')
-        if not backend or any(r.get('neural_loads',0)or r.get('neural_forwards',0)for r in backend):errors.append('AV-R loaded/queried a neural visibility model')
+    if mode in('AV-R','AV-RG'):
+        if controls.get('CARE_AV_SCOPE_VERSION')!='2':
+            backend=read(folder/'viscdf_audit/backend.jsonl')
+            if not backend or any(r.get('neural_loads',0)or r.get('neural_forwards',0)for r in backend):errors.append('Legacy AV-R loaded/queried a neural visibility model')
+            if any(r.get('source')=='viscdf'for r in query_rows.values()):errors.append('Legacy AV-R has a VisCDF query')
         if controls.get('CARE_AV_RANDOM_VIEW')!='true':errors.append('AV-R switch not active')
-        if any(r.get('source')=='viscdf'for r in query_rows.values()):errors.append('AV-R has a VisCDF query')
         random=[r for p in(folder/'viscdf_audit').glob('random_search_*.jsonl')for r in read(p)]
         if not random:errors.append('AV-R has no actual random-search evidence')
         if any(r['choice']['candidate_poses']>4 or r['choice']['filter_calls']>4 or r['VisCDF_queries']!=0 for r in random):errors.append('AV-R budget/query contract violated')
@@ -162,7 +181,7 @@ def qualify(tag):
     result=dict(tag=tag,qualified=not errors,mode=mode,columns=columns,errors=errors,query_files=query_files,
         user_accepted_unavailable_columns=[]if brake_waiver is None else[brake_waiver],
         D3_actual_query_records=sum(r.get('source')=='viscdf'and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi for r in query_rows.values()),
-        D3_all_recorded_model_queries=query_count,D3_planner_pairs=planner_pairs if mode!='AV-R'else 0,query_sources=query_sources,
+        D3_all_recorded_model_queries=query_count,D3_planner_pairs=planner_pairs,query_sources=query_sources,VisCDF_roles=roles,
         native_filter_candidates=filter_count,nonempty_filter_fields=filter_count,
         D4_selections=len(selected),target_publications=len(emissions),direct_DR_unbound=direct['ambiguous_or_unbound'],
         interpretation='Zero selected rows/targets in AV-N is an explicitly observed empty dataset, not missing data. Unarrived D4 optical outcomes are typed not_arrived, never guessed true/false.')

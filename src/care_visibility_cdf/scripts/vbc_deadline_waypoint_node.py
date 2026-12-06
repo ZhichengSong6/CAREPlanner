@@ -174,9 +174,6 @@ class VbcDeadlineWaypointNode:
         self.visibility_model_metadata = dict(
             backend="r1_shared_union_sensors", checkpoint=str(self.checkpoint_path),
             checkpoint_sha256=R1_SHA256, union_output=0, sensor_outputs=list(range(1, 9)))
-        if os.environ.get('CARE_AV_RANDOM_VIEW')=='true':
-            self.visibility_model_metadata=dict(backend='AVR_uniform_native_filter',checkpoint=None,checkpoint_sha256=None,
-                value_kind='native_analytic_compatibility_and_telemetry_only',VisCDF_loaded=False,VisCDF_queries=0)
         if os.environ.get('CARE_VISIBILITY_BACKEND','r1')=='geometry':
             self.visibility_model_metadata=dict(backend='analytic_geometry',checkpoint=None,checkpoint_sha256=None,
                 value_kind='local_linearized_joint_margin_rad',union_output=0,sensor_outputs=list(range(1,9)))

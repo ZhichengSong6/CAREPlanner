@@ -634,6 +634,10 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
         return self._trajectory, self._trajectory_received, "bootstrap"
 
     def _per_point_values(self, x: torch.Tensor, q: torch.Tensor):
+        from random_view_search import enabled as random_view_enabled
+        if random_view_enabled():
+            from visibility_ablation_scope import native_values
+            return native_values(self._per_sensor_runtime,x.detach().cpu().numpy(),q.detach().cpu().numpy())
         with torch.no_grad():
             q_batch = q.expand(x.shape[0], -1)
             inputs = torch.cat([x, q_batch], dim=-1)

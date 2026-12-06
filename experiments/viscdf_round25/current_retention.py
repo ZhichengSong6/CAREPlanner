@@ -70,6 +70,9 @@ def replay(tag):
     lo=got['clock']['arm_clock_ns'];hi=got['clock']['cutoff_ros_ns']
     got['filter_calls']=sum(r.get('contract')is None and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi for r in filters)
     got['filter_call_scope']='Original full _candidate_geometry calls inside the window; derived AV-R any-target receipts excluded. Cheap frustum prechecks are separate in random_search logs.'
+    if control.get('CARE_AV_SCOPE_VERSION')=='2':
+        from query_role_counts import counts as query_counts
+        got.update(query_counts(source,lo,hi))
     reg=json.loads(Path(json.loads((source/'prepared.json').read_text())['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text())
     plan=reg['rows'][json.loads((source/'prepared.json').read_text())['index']]
     if plan.get('generated_scene_index')is not None:got.update(generated_scene_index=plan['generated_scene_index'],generated_category=plan['generated_category'],generated_version=plan['generated_version'])

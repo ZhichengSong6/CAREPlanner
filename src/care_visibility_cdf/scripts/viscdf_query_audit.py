@@ -4,6 +4,28 @@ import os
 from pathlib import Path
 import threading
 import time
+import sys
+
+def query_context():
+    """Nearest named consumer, without inspect.stack or tensor mutation."""
+    frame=sys._getframe(1)
+    selection={'_generate','_generate_waypoint','_generate_active_set_waypoint','_apply_per_sensor_hybrid_impl',
+        '_cross_visibility_f_min','_match_candidate_compatible','_region_learned_slack','_activation_union_min',
+        '_refine_root_bisection','generate','select_replacement','reprice_candidates'}
+    try:
+        while frame is not None:
+            name=frame.f_code.co_name;file=Path(frame.f_code.co_filename).name
+            if name in ('_run_model_warmup','warmup'):
+                return 'warmup',dict(file=file,function=name,line=frame.f_lineno)
+            if(file=='rolling_visibility_guidance.py'and name=='rolling_visibility_target')or name=='_compute_visibility_frontier'or(file=='measured_task_route.py'and name=='_search'):
+                return 'guidance',dict(file=file,function=name,line=frame.f_lineno)
+            if name in selection or file=='viscdf_only_search.py':
+                return 'selection',dict(file=file,function=name,line=frame.f_lineno)
+            if file=='ncdf_horizon_observer_node.py':
+                return 'safety',dict(file=file,function=name,line=frame.f_lineno)
+            frame=frame.f_back
+        return 'unclassified',None
+    finally:del frame
 
 
 def enabled():return os.environ.get('CARE_VISCDF_AUDIT_LOG','false')=='true'
@@ -26,12 +48,14 @@ class QueryAudit:
     def record(self,inputs,outputs,heads,began):
         # Detach copies only. Return tensor/autograd remain untouched.
         end=time.perf_counter_ns();x=inputs.detach().cpu().tolist();y=outputs.detach().cpu().tolist()
+        consumer,callsite=query_context()
+        role=getattr(self.local,'role',consumer)
         with self.lock:
             self.sequence+=1
             self.local.last_record_sequence=self.sequence
             row=dict(pid=os.getpid(),source=self.source,sequence=self.sequence,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),
                 head_ids=heads,inputs_p_then_q=x,outputs=y,model_ns=end-began,
-                role=getattr(self.local,'role','planner_query'))
+                role=role,consumer=consumer,callsite=callsite)
             self.stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
     def selected(self,full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
         import torch
@@ -40,10 +64,13 @@ class QueryAudit:
         device=anchor.device
         p=torch.as_tensor(points,dtype=torch.float32,device=device).reshape(-1,3)
         qq=torch.as_tensor(q,dtype=torch.float32,device=device).reshape(1,7).expand(len(p),7)
+        old_role=getattr(self.local,'role',None)
         self.local.role='selected_pose_measurement'
         try:
             with torch.no_grad():values=full_model(torch.cat((p,qq),dim=-1)).detach().cpu().tolist()
-        finally:self.local.role='planner_query'
+        finally:
+            if old_role is None:del self.local.role
+            else:self.local.role=old_role
         def plain(value):
             import math
             if value is None or isinstance(value,(str,bool,int)):return value

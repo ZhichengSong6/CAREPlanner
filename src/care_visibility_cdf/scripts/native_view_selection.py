@@ -127,6 +127,15 @@ def select_native(runtime,points,hybrid,context,client):
     selected=hybrid;tic=time.monotonic();mode=getattr(client,'mode','legacy')
     deadline=tic+getattr(client,'timeout_s',.45)
     diagnostic=dict(selected_by='original_fallback',motion_authorized=False,mode=mode)
+    from visibility_ablation_scope import geometric_guidance
+    if geometric_guidance() and mode!='legacy':
+        # Same original-hybrid return as an unavailable aligned preview. The
+        # original live legacy_target is used; no replacement planner is added.
+        selected['native_prefix_selection']=dict(diagnostic,status='forced_original_fallback',
+            reason='CARE_AV_GEOMETRIC_GUIDANCE',elapsed_s=time.monotonic()-tic)
+        from visibility_ablation_scope import record_fallback
+        record_fallback('original_hybrid_without_aligned_preview',mode=mode)
+        return selected
     try:
         candidates=candidates_from_hybrid(runtime,hybrid)
         if len(candidates)<2:

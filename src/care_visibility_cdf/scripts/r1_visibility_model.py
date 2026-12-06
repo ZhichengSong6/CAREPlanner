@@ -179,10 +179,6 @@ def load_r1_checkpoint(
     deliberately does not accept arbitrary downloaded checkpoints.
     """
     from observation_ablation import analytic_score
-    from random_view_search import enabled as random_view_enabled
-    if random_view_enabled():
-        from random_view_model import load
-        return load(device)
     if analytic_score():
         from analytic_view_score import load
         return load(device)

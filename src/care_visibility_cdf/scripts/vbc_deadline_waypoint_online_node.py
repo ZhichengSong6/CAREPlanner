@@ -56,15 +56,6 @@ def _env_float(name, default):
 
 class _OnlineRuntimeMixin:
     def _run_model_warmup(self):
-        from random_view_search import enabled as random_view_enabled
-        if random_view_enabled():
-            from contextlib import nullcontext
-            from std_msgs.msg import Float64MultiArray
-            with getattr(self,'_schedule_publish_lock',nullcontext()):
-                with self._lock:no_target=self._q_vis is None
-                if no_target:self.waypoint_pub.publish(Float64MultiArray())
-            rospy.logwarn('[vbc_waypoint_online] ONLINE WARMUP READY: AV-R uses native geometry; VisCDF calls=0')
-            return
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         tic = time.perf_counter()

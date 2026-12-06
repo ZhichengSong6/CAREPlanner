@@ -1765,9 +1765,14 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 # Reusing the scalar union score here would incorrectly reject
                 # a true per-sensor candidate merely because the scalar model
                 # underestimates that mode.
-                f_min = float(
-                    self._per_sensor_runtime.branch_score_numpy(
-                        points, q_vis, sensor_id))
+                from random_view_search import enabled as random_view_enabled
+                if random_view_enabled():
+                    from visibility_ablation_scope import native_values
+                    f_min=float(np.min(native_values(self._per_sensor_runtime,points,q_vis,sensor_id)))
+                else:
+                    f_min = float(
+                        self._per_sensor_runtime.branch_score_numpy(
+                            points, q_vis, sensor_id))
                 geometry = self._per_sensor_runtime._candidate_geometry(points, q_vis, sensor_id)
                 compatible = bool(geometry['accepted'])
                 if compatible:
@@ -2113,7 +2118,13 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 "vbc_rejection_failures": rejection_failures,
                 "escalation_active": escalation_active,
             }
-            if getattr(self, 'rolling_guidance_mode', 'off') != 'off':
+            from visibility_ablation_scope import geometric_guidance
+            if geometric_guidance():
+                result['ablation_guidance']='F0_existing_legacy_target'
+                from visibility_ablation_scope import record_fallback
+                record_fallback('legacy_frontier',target=target.tolist(),q_vis=q_vis.tolist(),
+                    measured=measured.tolist(),mask=joint_mask.tolist(),mode=result['mode'])
+            if getattr(self, 'rolling_guidance_mode', 'off') != 'off' and not geometric_guidance():
                 result['legacy_target'] = target.copy()
                 stamp = measured_snapshot[1]
                 snapshot = published if published is not None and published.get(

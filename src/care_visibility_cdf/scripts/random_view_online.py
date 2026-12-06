@@ -14,7 +14,12 @@ def runtime_generate(runtime,points,q_zero,branch_seed=None):
     runtime._random_view_calls+=1
     checker=getattr(runtime,'external_occlusion_check',None);owner=getattr(checker,'__self__',None)
     occupied,stamp=(owner.snapshot()if owner is not None and hasattr(owner,'snapshot')else(None,0.))
-    choice=choose(runtime,points,runtime._random_view_rng,occupied)
+    from visibility_ablation_scope import scope
+    with scope(runtime.model,'selection')as stream:
+        before=None if stream is None else getattr(stream.local,'last_record_sequence',0)
+        choice=choose(runtime,points,runtime._random_view_rng,occupied)
+        after=None if stream is None else getattr(stream.local,'last_record_sequence',0)
+        if before!=after:raise RuntimeError('Random candidate choice queried VisCDF')
     if choice['candidate_poses']>4 or choice['filter_calls']>4:raise RuntimeError('AV-R search budget exceeded')
     geometry=None;sid=int(choice.get('selected_sensor',-1))
     if choice['found']:
@@ -29,7 +34,7 @@ def runtime_generate(runtime,points,q_zero,branch_seed=None):
         folder=Path(os.environ['CARE_VISCDF_AUDIT_DIR']);folder.mkdir(exist_ok=True)
         record=dict(schema=1,pid=os.getpid(),sequence=runtime._random_view_calls,ros_ns=QueryAudit.stamp(),monotonic_ns=time.monotonic_ns(),
              seed=runtime._random_view_seed,branch_seed=None if branch_seed is None else np.asarray(branch_seed).tolist(),points=np.asarray(points).tolist(),
-             known_map_stamp_s=stamp,choice=choice,VisCDF_queries=0,full_filter_cap=4,candidate_pose_cap=4)
+             known_map_stamp_s=stamp,choice=choice,VisCDF_queries=0,same_thread_query_before=before,same_thread_query_after=after,full_filter_cap=4,candidate_pose_cap=4)
         with(folder/('random_search_%d.jsonl'%os.getpid())).open('a')as f:f.write(json.dumps(record,separators=(',',':'),allow_nan=False)+'\n')
     found=bool(choice['found']);q=choice.get('q');mask=[1.]*7 if found else None
     return dict(enabled=True,accepted=found,selected_sensor_id=sid,selected_sensor_frame=DEFAULT_SENSOR_FRAMES[sid]if found else'none',

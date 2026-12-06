@@ -170,7 +170,11 @@ class TaskRouteComparison(PairedView):
         views = [q for _, q in available]
         guided = []
         joints = torch.as_tensor(stopped[None, :], device=runtime.device, dtype=torch.float32)
-        for points, _ in targets:
+        from visibility_ablation_scope import geometric_guidance
+        if geometric_guidance():
+            from visibility_ablation_scope import record_fallback
+            record_fallback('existing_geometric_route_candidates',candidate_count=len(views))
+        for points, _ in ([]if geometric_guidance()else targets):
             xyz = torch.as_tensor(points, device=runtime.device, dtype=torch.float32)
             _, order = runtime.rank_sensors(xyz, joints)
             sensor = next((int(s) for s in order if int(s) not in excluded), None)

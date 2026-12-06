@@ -92,7 +92,7 @@ def gate(record):
     from launch_evidence import counts
     c=counts()
     if c['pending']:raise RuntimeError('Prior launch classification still unresolved')
-    if c['formal']>=32 or c['non_motion']>=10:raise RuntimeError('Formal/non-motion start allowance exhausted')
+    if c['formal']>=40 or c['non_motion']>=10:raise RuntimeError('Formal/non-motion start allowance exhausted')
     row=json.loads(Path(record['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text())['rows'][record['index']]
     rehearsal=bool(row.get('rehearsal'))
     if rehearsal and c['non_motion']>=10:raise RuntimeError('Nonformal allowance exhausted')
@@ -107,6 +107,9 @@ def gate(record):
             raise RuntimeError('Conditional AV-A formal comparison not justified')
     manifest=OUT/'c'/row['native_record']
     if sha(manifest)!=record['native_manifest_sha256']:raise RuntimeError('Manifest changed after preparation')
+    if not rehearsal:
+        rh=json.loads((OUT/'qualification'/('RH_'+row['report_stack']+'.json')).read_text())
+        if rh.get('native_manifest_sha256')!=sha(manifest):raise RuntimeError('Rehearsal not bound to this final production build')
     native=json.loads(manifest.read_text())
     for p,wanted in record['observer_sources'].items():
         if sha(p)!=wanted:raise RuntimeError('Observer changed after preparation '+p)
