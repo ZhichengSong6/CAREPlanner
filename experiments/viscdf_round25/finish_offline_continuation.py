@@ -32,7 +32,7 @@ def run(batch):
         state['independent_dependencies']=dict(TB_D2=tb_ok,GEN_native50=gen_ok,returncodes=codes)
         save(folder/'state.json',state)
         base=WORKTREE/'experiments/viscdf_round25'
-        commands=[]
+        commands=[('clear_stopped_restores',['clear_restored_trial_duplicates.py'])]
         if gen_ok:commands += [('verify_geometry',['verify_gen.py']),('GEN_load_only',['check_scene_loading.py']),('verify_loaded_bindings',['verify_gen.py'])]
         if tb_ok:commands += [('CF_M_A',['swept_cf.py','M-A']),('CF_M_C',['swept_cf.py','M-C'])]
         commands.append(('report_evidence',['continuation_report_data.py']))
