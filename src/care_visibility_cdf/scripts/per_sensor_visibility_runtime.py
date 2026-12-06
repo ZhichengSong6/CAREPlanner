@@ -248,6 +248,16 @@ def _parse_skips(raw) -> Tuple[int, ...]:
 
 
 def build_per_sensor_model(checkpoint_path: str, device: torch.device, r1_bundle=None):
+    from random_view_search import enabled as random_view_enabled
+    if random_view_enabled():
+        from random_view_model import RandomNativePredicates
+        model,ckpt=load_r1_checkpoint(checkpoint_path,device)if r1_bundle is None else r1_bundle
+        if not isinstance(model,HierarchicalSensorView)or not isinstance(model.full_model,RandomNativePredicates):
+            raise TypeError('AV-R shared runtime must contain native predicates, never a learned CDF')
+        if next(model.buffers()).device!=torch.empty(0,device=device).device:
+            raise ValueError('AV-R shared native-predicate device differs')
+        _record_runtime_model_metadata(ckpt,'none','AVR_native_predicate_sensor_view')
+        return model,ckpt
     from observation_ablation import analytic_score
     if analytic_score():
         return load_r1_checkpoint(checkpoint_path,device) if r1_bundle is None else r1_bundle

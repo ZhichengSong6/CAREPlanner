@@ -18,6 +18,11 @@ def run():
     oracle=Oracle();runtime=PerSensorVisibilityRuntime(str(ROOT/'src/care_visibility_cdf/checkpoints/hierarchical9_r1_scratch50k/final.pt'),
          str(F0_SOURCE/'src/arm_description/urdf/Arm.urdf'),str(F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'),
          torch.device('cpu'),oracle.limits[:,0],oracle.limits[:,1],allow_nominal_proposals=True)
+    bundle=(runtime.model,runtime.checkpoint)
+    runtime=PerSensorVisibilityRuntime(str(ROOT/'src/care_visibility_cdf/checkpoints/hierarchical9_r1_scratch50k/final.pt'),
+         str(F0_SOURCE/'src/arm_description/urdf/Arm.urdf'),str(F0_SOURCE/'src/arm_description/urdf/Arm_with_self_filter_collision.urdf'),
+         torch.device('cpu'),oracle.limits[:,0],oracle.limits[:,1],allow_nominal_proposals=True,r1_bundle=bundle)
+    if runtime.model.full_model is not bundle[0].full_model:raise RuntimeError('Shared constructor did not preserve original full-model identity')
     state=next(r for r in json.loads((OUT/'VQ/states.json').read_text())['rows']if r['restorable']);frozen=FrozenMap(state)
     class OriginalMapOwner:
         def snapshot(self):return frozen.occupied,frozen.ns/1e9
@@ -46,7 +51,8 @@ def run():
     good=good and bool(event)and len(chosen)==1 and chosen[0]['filter_binding']['valid']and chosen[0]['source']=='random_native_filter_diagnostics'
     save(OUT/'checks'/os.environ.get('CARE_AVR_CHECK_RECEIPT','AVR_adapter.json'),dict(passed=good,checkpoint_load_trap=True,VisCDF_loads=0,VisCDF_queries=0,rows=rows,
         diagnostic_heads_source=runtime.model.full_model._audit_value_source,diagnostic_heads_shape=list(values.shape),
-        real_waypoint_return_contract=True,direct_selected_filter_binding=chosen[0]['filter_binding'],offline_logs=str(log),
+        real_waypoint_return_contract=True,unbundled_constructor_tested=True,production_shared_bundle_constructor_tested=True,
+        direct_selected_filter_binding=chosen[0]['filter_binding'],offline_logs=str(log),
         source_sha256={n:sha(WORKTREE/'src/care_visibility_cdf/scripts'/n)for n in('random_view_search.py','random_view_online.py','random_view_model.py','r1_visibility_model.py','per_sensor_visibility_runtime.py')},
         scope='Unconstructed ROS-free runtime smoke; not a task or rehearsal result. Original measured-map callback and full native filter used.'))
     print('AV-R offline adapter',good,rows,flush=True)
