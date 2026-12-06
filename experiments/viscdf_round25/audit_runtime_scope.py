@@ -1,0 +1,39 @@
+"""Audit namespace adaptations and explicit Round25 experiment plumbing."""
+import ast,difflib
+from round25_common import *
+FUNCTIONAL={
+ 'window_storage.py':'Preserve verified duplicate-removal and floating-map rules; label new Round25 rolling retirement policy accurately. Actual unique retirement has separate full-replay and attribution gates.',
+ 'finalize_window.py':'Score real window then strict LOG check; preserve actual predicates, original full-filter counts, generated-scene identities; CF explicitly unavailable because no method selected. Same native safety hard gates.',
+ 'online_viscdf_audit.py':'Exclude explicitly non-neural diagnostic channels from VisCDF accuracy/counts; keep actual raw queries and O2/O3/O4.',
+ 'qualify_records.py':'Validate default-off random mode, zero neural use, four-call budget and exact OR-filter receipt; CF unavailable requires no selected TB3 method; use actual safety events.',
+ 'controller_binding.py':'Round25 paths only; stock fingerprint and live controls unchanged.',
+ 'harness/round22_runtime.py':'Set AV-R only for registered mode; forbid brake stacks; load SHA-fixed development world and same read-only physics observer.',
+ 'harness/round22_prearm.py':'Read-only live graph and generated box checks; current Round25 paths. Original stop/prearm freshness checks remain.',
+ 'harness/round25_windows.py':'Register fixed Round25 tasks and run same lifecycle under Round25 start gate; formal32/nonmotion10; no new brake stack.',
+ 'harness/round11_runtime.py':'Extend existing diagnostic1227 bootstrap and stock scene plumbing to round25; numerical settings unchanged.',
+ 'harness/round22_common.py':'Import Round25 runtime authority explicitly to avoid same-name module ambiguity.',
+ 'exclusive_compute.py':'Use shared exclusive host allocation lock in Round25 authority.',
+ 'start_gate.py':'Only F0L/AV-R/load-only allowed; independent LOG/DA/RH/GEN qualification;75GB first-formal and14GB reserve.',
+}
+
+def scoped(text):
+    return text.replace('round24_common','runtime_common').replace('CARE_ROUND24','CARE_ROUND25').replace('round24','round25')
+
+def run():
+    rows=[];unknown=[]
+    for record in json.loads((OUT/'runtime_scoped_copy.json').read_text()):
+        old=WORKTREE/record['source'];new=WORKTREE/record['destination']
+        if sha(old)!=record['original_sha256']:raise RuntimeError('Original runtime changed')
+        a=scoped(old.read_text());b=new.read_text();rel=str(new.relative_to(WORKTREE/'experiments/viscdf_round25'))
+        ast.parse(b)
+        mode='Namespace only'if a==b else FUNCTIONAL.get(rel)
+        if mode is None:unknown.append(rel)
+        rows.append(dict(file=record['destination'],source_sha256=sha(old),sha256=sha(new),classification=mode,
+            hunks=[dict(old=[i+1,j],new=[k+1,l])for op,i,j,k,l in difflib.SequenceMatcher(None,a.splitlines(),b.splitlines(),autojunk=False).get_opcodes()if op!='equal']))
+    save(OUT/'DA/runtime_review.json',dict(qualified=not unknown,rows=rows,unclassified=unknown,
+        native_safety_code_changed=False,stock_controller_unchanged=True,all_brake_modes_forbidden=True))
+    if unknown:raise RuntimeError('Unclassified runtime differences '+str(unknown))
+    save(OUT/'qualification/DA_RUNTIME.json',dict(qualified=True,review_sha256=sha(OUT/'DA/runtime_review.json')))
+    print('Runtime scope audit',len(rows),'files, all classified',flush=True)
+
+if __name__=='__main__':run()

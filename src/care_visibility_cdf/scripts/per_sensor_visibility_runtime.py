@@ -522,7 +522,8 @@ class PerSensorVisibilityRuntime:
         )
 
         from observation_ablation import analytic_score
-        if analytic_score():
+        from random_view_search import enabled as random_view_enabled
+        if analytic_score() or random_view_enabled():
             self.model.full_model.configure(self)
 
     def warmup(self) -> float:
@@ -1173,6 +1174,10 @@ class PerSensorVisibilityRuntime:
         Sensor ranking is performed at branch_seed_row. Every branch solve starts
         independently from branch_seed_row; if omitted, q_zero is used.
         """
+        from random_view_search import enabled as random_view_enabled
+        if random_view_enabled():
+            from random_view_online import runtime_generate
+            return runtime_generate(self,points_xyz,q_zero_row,branch_seed_row)
         from viscdf_only_search import enabled,generate
         if enabled():return generate(self,points_xyz,q_zero_row,branch_seed_row)
         if self.device.type == "cuda":

@@ -665,6 +665,10 @@ class RollingVbcDeadlineWaypointNode(VbcDeadlineWaypointNode):
 
     def _generate_active_set_waypoint(
             self, points_xyz, trajectory, sweep_time_s, trajectory_received):
+        from random_view_search import enabled as random_view_enabled
+        if random_view_enabled():
+            from random_view_online import make_waypoint
+            return make_waypoint(self,points_xyz,trajectory,sweep_time_s,trajectory_received)
         points_np = np.asarray(points_xyz, dtype=np.float64).reshape(-1, 3)
         if points_np.shape[0] < 1 or not _finite(points_np):
             raise ValueError("active set must contain finite xyz points")

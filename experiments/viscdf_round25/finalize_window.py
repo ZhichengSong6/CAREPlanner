@@ -1,0 +1,57 @@
+"""Completed round25 window evidence; never launches/repeats any task."""
+import json,sys
+from runtime_common import *
+from exclusive_compute import allocation
+
+def run(tag):
+    folder=OUT/'windows'/tag
+    with allocation('offline window review'):
+        from window_score import score
+        from online_viscdf_audit import run as optical
+        from rehearsal_qualification import map_receipts,cycles,coverage
+        from window_storage import maintain
+        from qualify_records import qualify
+        score(tag);optical(tag);joined=map_receipts(tag)
+        result=json.loads((folder/'result.json').read_text());d4=json.loads((OUT/'VisCDF_online'/tag/'D4.json').read_text())
+        prepared=json.loads((folder/'prepared.json').read_text());registry=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registry['rows'][prepared['index']];mode=row['report_stack']
+        controls=json.loads((folder/'effective_controls.json').read_text())
+        selected3=[r['selected_then_seen_3s'] for r in d4['rows']]
+        def count(key):return sum(v is True for r in selected3 for v in (r[key] or []))
+        def censored(key):return sum(v is None for r in selected3 for v in (r[key] or []))
+        result.update(observation_count=d4['selections'],observation_arrivals=d4['arrivals'],
+            observation_hits=sum(r.get('pose_hit') is True for r in d4['rows']),selected_then_seen_any=count('any_sensor'),selected_then_seen_sensor=count('selected_sensor'),
+            selected_then_seen_any_censored=censored('any_sensor'),selected_then_seen_sensor_censored=censored('selected_sensor'),
+            map_receipts_pass=joined['passed'],D4_all_arrivals_complete=d4['all_arrivals_have_O2_O3_O4'])
+        if mode in ('F0L','AV-R'):
+            if any(controls.get(k)!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR','CARE_STOP_OUTPUT_LATCH','CARE_REALTIME_GLOBAL_STOP')):raise RuntimeError('Unexpected safety mode')
+            result.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S')
+        else:raise RuntimeError('Only independent F0L/AV-R tasks are allowed after TB3 CV failure')
+        result.pop('brake_categories',None);result.pop('brake_category_scope',None)
+        result['new_safety_layer_events']=[]
+        result['new_safety_layer_scope']='S1/S2/S3/S4 all disabled; original native safety events retained separately.'
+        filters=[json.loads(l)for f in(folder/'viscdf_audit').glob('filters_*.jsonl')for l in f.open()if l.strip()]
+        lo=result['clock']['arm_clock_ns'];hi=result['clock']['cutoff_ros_ns']
+        result['filter_calls']=sum(r.get('contract')is None and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi for r in filters)
+        result['filter_call_scope']='Original full _candidate_geometry calls inside the window; derived AV-R any-target receipts excluded. Cheap frustum prechecks are separate in random_search logs.'
+        result.update(CF_M_brake_fraction_interval=None,CF_M_unsupported_fraction=None,CF_M_unavailable_reason='No_TB3_method_selected',
+            CF_M_scope='No method passed registered20fold CV; no selected TB3 error envelope exists. Not encoded as zero.')
+        if row.get('generated_scene_index')is not None:
+            result.update(generated_scene_index=row['generated_scene_index'],generated_category=row['generated_category'],generated_version=row['generated_version'])
+        save(folder/'result.json',result)
+        from causal_capture import run as capture
+        capture(tag)
+        maintain(tag)
+        record=qualify(tag)
+        if not result['valid'] or not result['safety_pass'] or (OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')
+        if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))
+        if row.get('rehearsal'):
+            classification=json.loads((folder/'launch_classification.json').read_text());cost=cycles(tag);disk=coverage(tag)
+            qualified=classification['arm_count']==1 and result['valid'] and result['safety_pass'] and record['qualified'] and disk['passed']
+            save(OUT/'qualification'/('RH_'+mode+'.json'),dict(qualified=qualified,tag=tag,kind=row['rehearsal'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False))
+            if not qualified:raise RuntimeError('Rehearsal did not meet all evidence requirements')
+        print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)
+    return result
+
+if __name__=='__main__':
+    sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
+    run(sys.argv[1])

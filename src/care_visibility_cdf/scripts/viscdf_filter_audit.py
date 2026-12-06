@@ -13,7 +13,7 @@ _stream = None
 def enabled():
     return os.environ.get('CARE_VISCDF_AUDIT_LOG', 'false') == 'true'
 
-def record_filter(result, points, q, sensor, fov_pass, los_pass):
+def record_filter(result, points, q, sensor, fov_pass, los_pass, contract=None):
     if not enabled():
         return
     from viscdf_query_audit import QueryAudit
@@ -30,6 +30,7 @@ def record_filter(result, points, q, sensor, fov_pass, los_pass):
             final_pass=bool(result['accepted']),
             conservative_pass=bool(result['conservative_passes']),
             reason=result['reject_reason'])
+        if contract is not None:receipt['contract']=contract
         # Keep the exact decision receipt; no later nearest-time inference.
         _stream.write(json.dumps(receipt, separators=(',', ':'), allow_nan=False)+'\n')
         result['audit_filter_receipt'] = receipt

@@ -1,0 +1,39 @@
+"""Fixed Round25 AV-R and generated development task identities."""
+import copy
+from runtime_common import *
+REG=OUT/'windows/preregistration.json'
+
+def register():
+    manifest=OUT/'GEN/final_manifest.json';data=json.loads(manifest.read_text())
+    if len(data['scenes'])!=40 or not all(r['feasible']and r.get('voxel_feasible')and not r['prior_checks']['0.05']['overlap_cells']for r in data['scenes']):raise RuntimeError('Final40 geometry not fixed and qualified')
+    template=json.loads((R22/'windows/preregistration.json').read_text())['rows'][9]
+    av=[('002','baseline'),('015','nonblocking_box'),('025','baseline'),('022','baseline'),('019','baseline'),('005','detour_box'),('005','nonblocking_box'),('007','nonblocking_box'),('015','detour_box')]
+    plans=[]
+    for case,scene in av:plans.append(dict(group='avr',report_group='AV-R',report_stack='AV-R',case=case,scene=scene,rehearsal=False))
+    dev=[r for r in data['scenes']if r['split']=='development']
+    if len(dev)!=10 or [r['index']for r in dev]!=sorted(r['index']for r in dev):raise RuntimeError('Development assignment/order changed')
+    def generated(scene,rehearsal=False):
+        if scene['split']!='development':raise RuntimeError('No test task may start')
+        world=Path(scene['world_file'])
+        if sha(world)!=scene['scene_sha256']:raise RuntimeError('Final scene changed')
+        return dict(group='rg'if rehearsal else'g%02d'%scene['index'],report_group='R-GEN'if rehearsal else'GEN-DEV',report_stack='F0L',
+             case=scene['case'],scene='baseline',rehearsal='R-GEN'if rehearsal else False,
+             generated_scene_index=scene['index'],generated_world=str(world),generated_world_sha256=sha(world),generated_obstacles=scene['obstacles'],
+             generated_category=scene['category'],generated_version=data['version'],GEN_C_passed=True,generated_manifest_sha256=sha(manifest))
+    plans.extend(generated(s)for s in dev)
+    plans.append(dict(group='rr',report_group='R-AVR',report_stack='AV-R',case='010',scene='baseline',rehearsal='R-AVR'))
+    plans.append(generated(next(s for s in dev if s['index']==4),True))
+    rows=[]
+    for index,plan in enumerate(plans):
+        row=copy.deepcopy(template);row.update(plan)
+        row.update(index=index,round=25,series='windows',stage='windows',kind='main',repeat=1,stack='F0L',model_payload_audit=False,
+             window_sim_s=60,seed=2026112620,runtime_build_dir=str(TMP/(row['report_stack']+'_deploy')),native_record='native_'+row['report_stack']+'_round25.json')
+        rows.append(row)
+    value=dict(round=25,formal_start_limit=32,non_motion_start_limit=10,rows=rows,GEN_manifest_sha256=sha(manifest),
+               brake_branch='No method eligible in20 CV splits; V5 and P3 not registered',test_windows_forbidden=True)
+    if REG.exists():
+        if json.loads(REG.read_text())!=value:raise RuntimeError('Never change frozen Round25 task identities')
+    else:save(REG,value)
+    return rows
+
+if __name__=='__main__':register()
