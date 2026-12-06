@@ -5,6 +5,7 @@ REG=OUT/'windows/preregistration.json'
 
 def register():
     manifest=OUT/'GEN/final_manifest.json';data=json.loads(manifest.read_text())
+    if not data.get('loading_complete')or not all(r.get('loaded')for r in data['scenes']):raise RuntimeError('Finish fixed40 load-only checks before task registration')
     if len(data['scenes'])!=40 or not all(r['feasible']and r.get('voxel_feasible')and not r['prior_checks']['0.05']['overlap_cells']for r in data['scenes']):raise RuntimeError('Final40 geometry not fixed and qualified')
     template=json.loads((R22/'windows/preregistration.json').read_text())['rows'][9]
     av=[('002','baseline'),('015','nonblocking_box'),('025','baseline'),('022','baseline'),('019','baseline'),('005','detour_box'),('005','nonblocking_box'),('007','nonblocking_box'),('015','detour_box')]
