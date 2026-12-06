@@ -17,7 +17,7 @@ FUNCTIONAL={
  'current_retention.py':'Exact per-field retained replay, including actual role counts; original anomalous-data and hash-verified retirement gates.',
  'pack_completed_maps.py':'Read-only encoding route extended to ended Round23 maps; every full floating payload is SHA-verified after decoding before duplicate encoding removal. No numerical frame discarded.',
  'compress_contacts.py':'Same byte-exact gzip encoder extended to inactive Round24 streams; decoded size and full SHA checked before removal of the redundant uncompressed form.',
- 'remove_duplicate_csv.py':'Inactive extracted CSV copies only; keep six direct score/qualification CSVs. Every removed byte must match one member of a retained original ZIP or verified Round22/23/24/25 native-text packet. Protected original ZIPs and all numerical payloads remain.',
+ 'remove_duplicate_csv.py':'Inactive extracted CSV/log/JSONL copies in private native run directories only; keep six direct score/qualification CSVs and outer arm-producer stdout. Every removed byte must match one member of a retained original ZIP or verified Round22/23/24/25 native-text packet. Protected original ZIPs and all numerical payloads remain.',
 }
 
 def scoped(text):
@@ -38,7 +38,7 @@ def run():
         'native_filter_cover.py':'Offline unique irredundant exact subset cover containing the carried original producer receipt. Same pose/head, causal monotonic time, exact recorded float32 coordinates; ambiguity/missing/future receipts fail. Derived any-target aliases are excluded from original all-target coverage.',
         'native_filter_subset.py':'Bind the exact carried native candidate input subset using all seven pose coordinates, sensor and causal time. Additional retained targets must have no actual native recheck; represent them as not_rechecked without any Boolean claim. No producer or raw rewrite.',
         'run_registered_window.py':'One registered task only, no automatic retry. Explicit archived-protocol import paths and actual postprocessing/retention gates.',
-        'remove_duplicate_csv.py':'Inactive extracted CSV copies only; same six direct score/qualification CSVs stay. Every removed byte must match one member of a retained original ZIP or already-verified native-text packet from Round22/23/24/25. No archive, original payload or production code removed.',
+        'remove_duplicate_csv.py':'Inactive extracted native-text copies only; six direct score/qualification CSVs and outer arm-producer stdout stay. Every removed byte must match a unique retained ZIP member. No archive, original payload or production code removed.',
         'compress_sensor_journals.py':'Ended-window text journals only; byte-exact gzip roundtrip with full raw SHA and receipt before redundant encoding removal.',
         'archive_inactive_roslogs.py':'Private ended ROS logs only; verified archive member SHA and explicit restoration receipts. No live ROS log or unique log payload removed.',
         'run_ablation_batch.py':'Serial fixed task indices, no retry; each actual valid task is scored and qualified before the existing verified rolling-retention tools. Any failure stops the batch.'}
