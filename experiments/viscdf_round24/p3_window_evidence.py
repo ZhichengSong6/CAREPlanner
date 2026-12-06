@@ -2,7 +2,7 @@
 
 Counts local stop episodes, not repeated callbacks while an episode is latched.
 Unrecovered episodes are explicitly right-censored. No seven-category labels
-are invented: a nonempty episode set requires a separately authorized mapping.
+are invented: the user has accepted recording the lost definitions as an issue.
 """
 import csv,json
 import numpy as np
@@ -38,7 +38,8 @@ def apply(folder,result,controls):
             if lo<=int(r['checked_at_ns'])<=hi:
                 entries.append(r);accepted+=truth(r['safe'])
                 checks.append(dict(audit_key=[pid,int(r['audit_sequence'])],stage=stage,sequence=int(r['audit_sequence']),trajectory_sha256=r['trajectory_sha256'],grid_sha256=r.get('grid_sha256'),map_version=r.get('map_version'),parameter_role=role,accepted=truth(r['safe'])))
-    blocks=[np.fromfile(str(p),WIRE)for p in sorted((folder/'command_audit').glob('commands_*.bin'))]
+    producer_files=sorted((folder/'command_audit').glob('commands_*.bin'))
+    blocks=[np.fromfile(str(p),WIRE)for p in producer_files]
     if not blocks:raise RuntimeError('Missing actual TB2 emitter evidence')
     a=np.concatenate(blocks);a=a[np.argsort(a['begin'],kind='stable')]
     recoveries=completed(folder,model['M']);boundaries=[int(r['mono'])for r in recoveries]
@@ -47,7 +48,9 @@ def apply(folder,result,controls):
         # Pre-arm recovery remains in the provenance proof but not task counts.
         if not lo<=int(r['sim'])<=hi:continue
         generation=int(np.searchsorted(boundaries,int(r['begin']),side='right'))
-        episodes.setdefault(generation,dict(predicate_sim_ns=int(r['sim']),predicate_begin_mono_ns=int(r['begin']),callbacks=0))['callbacks']+=1
+        event=episodes.setdefault(generation,dict(predicate_sim_ns=int(r['sim']),predicate_begin_mono_ns=int(r['begin']),callbacks=0,predicate_records=[]))
+        event['callbacks']+=1
+        event['predicate_records'].append({k:int(r[k])for k in('pid','seq','begin','end','sim','owner','stage','kind')})
     results=[]
     for generation,event in sorted(episodes.items()):
         next_recovery=next((r for r in recoveries if r['mono']>=event['predicate_begin_mono_ns']),None)
@@ -67,7 +70,22 @@ def apply(folder,result,controls):
         TB2_signed_snapshot_rows=len(entries),TB2_signed_snapshot_accepted=accepted,TB2_stop_episodes=results)
     if results:
         result['brake_categories']={str(k):None for k in range(1,8)}
-        result['brake_category_scope']='Awaiting the requested definitions of categories1–7; event causes retained without inventing labels.'
+        result['brake_category_scope']='Definitions1–7 are lost, as acknowledged by the user. Counts are unavailable; actual predicate records and raw negative receipts are preserved without inventing a mapping.'
     else:result.update(brake_categories={str(k):0 for k in range(1,8)},brake_category_scope='No TB2 stop episode during task interval; all seven category counts are zero.')
+    causes=[];cause_sources=[]
+    for name in('inline_monitor.jsonl','monitor.jsonl'):
+        p=folder/'brake_audit'/name
+        if not p.exists():continue
+        cause_sources.append(dict(file=str(p.relative_to(folder)),sha256=sha(p)))
+        for number,line in enumerate(p.read_text().splitlines(),1):
+            row=json.loads(line);stamp=int(row.get('decision_ns',0))
+            if lo<=stamp<=hi and not truth(row.get('safe')):causes.append(dict(source_file=str(p.relative_to(folder)),source_line=number,raw=row))
+    for row in entries:
+        if row['stage']=='execution_audit'and not truth(row['safe']):causes.append(dict(source='native_execution_audit',raw=row))
+    raw_path=folder/'TB2_brake_raw_causes.json'
+    save(raw_path,dict(episode_count=len(results),episodes=results,negative_receipts=causes,receipt_sources=cause_sources,
+        producer_sources=[dict(file=str(p.relative_to(folder)),sha256=sha(p))for p in producer_files],
+        scope='Every actual predicate callback is retained with original producer identity, clock and owner, alongside unmodified negative monitor/review receipts. No seven-class mapping or unique cause join is invented; a numeric unsafe prediction is retained even when the producer has no textual reason field.'))
+    result['TB2_brake_raw_causes_sha256']=sha(raw_path)
     save(folder/'TB2_window_evidence.json',dict(mode=mode,snapshot_checks=checks,episodes=results,role_sha256=model,originals_proof=result['producer_proof'],native_signoff_timing=timings))
     return result

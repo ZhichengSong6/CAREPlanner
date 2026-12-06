@@ -10,6 +10,23 @@ def numeric_array(value,shape):
     a=np.asarray(value)
     return bool(a.shape==shape and np.issubdtype(a.dtype,np.number) and np.isfinite(a).all())
 
+def brake_column(result,folder):
+    values=result.get('brake_categories',{})
+    if set(values)!={str(i)for i in range(1,8)}:return False,None
+    if all(type(v)is int for v in values.values()):return True,None
+    decision=OUT/'authorization_updates/20261206_user_decisions.json';raw=Path(folder)/'TB2_brake_raw_causes.json'
+    if result.get('stack')not in('F+M','F+')or not all(v is None for v in values.values())or not decision.exists()or not raw.exists():return False,None
+    authorization=json.loads(decision.read_text()).get('brake_categories',{})
+    if authorization.get('action')!='record_missing_definitions_preserve_raw_triggers_without_inventing_categories':return False,None
+    if result.get('TB2_brake_raw_causes_sha256')!=sha(raw):return False,None
+    evidence=json.loads(raw.read_text());events=evidence.get('episodes',[])
+    required={'pid','seq','begin','end','sim','owner','stage','kind'}
+    if evidence.get('episode_count')!=result.get('monitor_brakes')or len(events)!=result.get('monitor_brakes')or not events:return False,None
+    for event in events:
+        records=event.get('predicate_records',[])
+        if not records or event.get('callbacks')!=len(records)or any(set(r)!=required or any(type(v)is not int for v in r.values())for r in records):return False,None
+    return 'user_accepted_unavailable',dict(column='brake_categories',reason='Definitions1–7 lost; user requested recording the issue and preserving raw triggers.',authorization_sha256=sha(decision),raw_predicate_evidence_sha256=sha(raw))
+
 def qualify(tag):
     folder=OUT/'windows'/tag;result=json.loads((folder/'result.json').read_text());prepared=json.loads((folder/'prepared.json').read_text())
     registry=json.loads(Path(prepared['environment']['CARE_ROUND24_REGISTRATION_FILE']).read_text());mode=registry['rows'][prepared['index']]['report_stack']
@@ -32,7 +49,7 @@ def qualify(tag):
         columns['arrival_sim_s']=type(result.get('arrival_sim_s')) in (int,float) and math.isfinite(result['arrival_sim_s'])
         if not columns['arrival_sim_s']:errors.append('missing reached arrival time')
     else:columns['arrival_sim_s']='explicit not_reached'
-    brake=result.get('brake_categories',{});columns['brake_categories']=set(brake)=={str(i) for i in range(1,8)} and all(type(x)is int for x in brake.values())
+    columns['brake_categories'],brake_waiver=brake_column(result,folder)
     if not columns['brake_categories']:errors.append('missing seven brake categories')
     columns['CF_M_brake_fraction_interval']=numeric_array(result.get('CF_M_brake_fraction_interval'),(2,))
     if not columns['CF_M_brake_fraction_interval']:errors.append('Missing CF_M fraction')
@@ -118,6 +135,7 @@ def qualify(tag):
     if not joined['passed'] or not direct['passed']:errors+=['DR: '+e for e in direct['errors']];errors+=[] if joined['passed'] else ['server/client snapshot receipt binding failed']
     if not summaries:errors.append('no completed verifier summaries recorded')
     result=dict(tag=tag,qualified=not errors,mode=mode,columns=columns,errors=errors,query_files=query_files,
+        user_accepted_unavailable_columns=[]if brake_waiver is None else[brake_waiver],
         D3_actual_query_records=query_count,D3_planner_pairs=planner_pairs,query_sources=query_sources,
         native_filter_candidates=filter_count,nonempty_filter_fields=filter_count,
         D4_selections=len(selected),target_publications=len(emissions),direct_DR_unbound=direct['ambiguous_or_unbound'],

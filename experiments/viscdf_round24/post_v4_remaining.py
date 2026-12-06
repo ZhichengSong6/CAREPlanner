@@ -55,8 +55,9 @@ def run():
                 step('run_s3_batches.py','--limit',1000,'--batch',20,'--hot','--smoothing')
                 step('s3_event_supplement.py');step('s1_production.py');step('s4_bad_build.py');step('qualify_p3.py')
         else:state['P3_skipped_for_failed_M']=True
-        step('generate_scenes.py');step('check_scene_loading.py')
-        state.update(qualified=True,phase='Independent work complete; F+ task configuration decisions still required',P3_physically_qualified=m_passed)
+        if not m_passed:
+            step('generate_scenes.py');step('check_scene_loading.py')
+        state.update(qualified=True,phase='P3 physical gates complete; run authorized rehearsals/windows before P4 GEN'if m_passed else'Failed-model branch offline work complete',P3_physically_qualified=m_passed,GEN_deferred_until_after_P3_tasks=bool(m_passed))
     except BaseException as exc:
         state.update(qualified=False,error=repr(exc));raise
     finally:

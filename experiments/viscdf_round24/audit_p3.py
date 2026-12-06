@@ -31,7 +31,7 @@ RULES={
  'p3_window_evidence.py':('F+M / F+ read-only postprocessing','Numerical snapshot SHA/role checks and actual local-stop episodes; unrecovered episodes are censored, undefined brake category labels never invented.'),
  'finalize_window.py':('Registered F+M / F+ read-only postprocessing','Adds deterministic TB2 evidence only for explicit safety-layer modes; task launch gates remain unchanged.'),
  'current_retention.py':('Explicit verified retention action / read-only replay','Uses the same TB2 postprocessor for independent retention replay; byte-exact numeric equality required before normal-window retirement.'),
- 'qualify_records.py':('Read-only LOG qualification','Allows a typed explicitly right-censored recovery mean only when all stop episodes remain unrecovered; missing category definitions still fail qualification.'),
+ 'qualify_records.py':('Read-only LOG qualification','Allows explicitly right-censored recovery means. User-acknowledged lost category labels remain unavailable only with a hash-bound authorization and actual predicate evidence; no labels or zero counts are invented.'),
  'cf_history.py':('Read-only final-reader CF','Retains every causally supplied issued command so the native M reader chooses its own pending21ms window; state projection unchanged and no future command invented.'),
  'cf_current_window.py':('Registered F+M / F+ offline CF','Final safety modes use the immutable final M reader and full causal history. Original AV/F0L diagnostic results retain their previous adapter identity.'),
  'cf_monitor.py':('CARE_CF_FINAL_M_READER / offline only','Explicit final-reader diagnostic output tree, full causal history and exact tube-worst map alternative retained; no live process callers.'),

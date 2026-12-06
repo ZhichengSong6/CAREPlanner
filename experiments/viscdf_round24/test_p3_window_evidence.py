@@ -1,5 +1,5 @@
 """Episode and censoring semantics, not a physical safety qualification."""
-import json,tempfile,unittest
+import copy,json,shutil,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
@@ -27,5 +27,9 @@ class Episodes(unittest.TestCase):
             self.assertEqual(result['monitor_recovered_episodes'],1);self.assertEqual(result['monitor_unrecovered_episodes'],1)
             self.assertAlmostEqual(result['monitor_mean_recovery_s'],.12)
             self.assertTrue(all(v is None for v in result['brake_categories'].values()))
+            replay=root/'retained_replay';shutil.copytree(folder,replay)
+            reconstructed=copy.deepcopy(result);reconstructed['raw_run_directory']=str(replay)
+            with patch.object(evidence,'OUT',root),patch.object(evidence,'completed',return_value=recoveries):evidence.apply(replay,reconstructed,controls)
+            self.assertEqual(result['TB2_brake_raw_causes_sha256'],reconstructed['TB2_brake_raw_causes_sha256'])
 
 if __name__=='__main__':unittest.main()
