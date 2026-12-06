@@ -5,7 +5,7 @@ FUNCTIONAL={
  'window_storage.py':'Preserve verified duplicate-removal and floating-map rules; label new Round25 rolling retirement policy accurately. Actual unique retirement has separate full-replay and attribution gates.',
  'finalize_window.py':'Score real window then strict LOG check; preserve actual predicates, original full-filter counts, generated-scene identities; CF explicitly unavailable because no method selected. Same native safety hard gates.',
  'online_viscdf_audit.py':'Exclude explicitly non-neural diagnostic channels from VisCDF accuracy/counts; keep actual raw queries and O2/O3/O4.',
- 'qualify_records.py':'Validate default-off random mode, zero neural use, four-call budget and exact OR-filter receipt; CF unavailable requires no selected TB3 method; use actual safety events.',
+ 'qualify_records.py':'Validate independent actual selection/guidance role counts, four-call random budget and direct/uniquely composed native receipts; preserve raw failures. Native safety and DR checks unchanged.',
  'controller_binding.py':'Round25 paths only; stock fingerprint and live controls unchanged.',
  'harness/round22_runtime.py':'Independent default-off random-selection and existing-geometry guidance flags by fixed mode; forbid brake stacks; SHA-fixed development world and same read-only observer.',
  'harness/round22_prearm.py':'Read-only live graph and generated box checks; current Round25 paths. Original stop/prearm freshness checks remain.',
@@ -31,7 +31,11 @@ def run():
         if mode is None:unknown.append(rel)
         rows.append(dict(file=record['destination'],source_sha256=sha(old),sha256=sha(new),classification=mode,
             hunks=[dict(old=[i+1,j],new=[k+1,l])for op,i,j,k,l in difflib.SequenceMatcher(None,a.splitlines(),b.splitlines(),autojunk=False).get_opcodes()if op!='equal']))
-    save(OUT/'DA/runtime_review.json',dict(qualified=not unknown,rows=rows,unclassified=unknown,
+    helpers={'query_role_counts.py':'Read-only grouping of actual V1 query rows; passive D4 and warmup counted separately.',
+        'native_filter_cover.py':'Offline unique irredundant exact subset cover containing the carried producer receipt. Same pose/head, causal monotonic time, exact recorded float32 coordinates; ambiguity/missing/future receipts fail.',
+        'run_registered_window.py':'One registered task only, no automatic retry. Explicit archived-protocol import paths and actual postprocessing/retention gates.'}
+    extra=[dict(file='experiments/viscdf_round25/'+name,sha256=sha(WORKTREE/'experiments/viscdf_round25'/name),classification=rule)for name,rule in helpers.items()]
+    save(OUT/'DA/runtime_review.json',dict(qualified=not unknown,rows=rows,additional_helpers=extra,unclassified=unknown,
         native_safety_code_changed=False,stock_controller_unchanged=True,all_brake_modes_forbidden=True))
     if unknown:raise RuntimeError('Unclassified runtime differences '+str(unknown))
     save(OUT/'qualification/DA_RUNTIME.json',dict(qualified=True,review_sha256=sha(OUT/'DA/runtime_review.json')))

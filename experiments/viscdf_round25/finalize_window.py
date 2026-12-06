@@ -3,6 +3,29 @@ import json,sys
 from runtime_common import *
 from exclusive_compute import allocation
 
+def finish_qualification(tag,verify_retained_inputs=False):
+    """Resume derived LOG/RH review without executing or rescoring a task."""
+    folder=OUT/'windows'/tag
+    result=json.loads((folder/'result.json').read_text());prepared=json.loads((folder/'prepared.json').read_text())
+    registry=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registry['rows'][prepared['index']];mode=row['report_stack']
+    if verify_retained_inputs:
+        manifest=OUT/'c'/row['native_record']
+        if sha(manifest)!=prepared['native_manifest_sha256']:raise RuntimeError('Original build identity changed')
+        for r in json.loads((folder/'minimum_raw_manifest.json').read_text())['files']:
+            if sha(r['file'])!=r['sha256']:raise RuntimeError('Retained input changed '+r['file'])
+    from qualify_records import qualify
+    from rehearsal_qualification import cycles,coverage
+    record=qualify(tag)
+    if not result['valid']or not result['safety_pass']or(OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')
+    if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))
+    if row.get('rehearsal'):
+        classification=json.loads((folder/'launch_classification.json').read_text());cycles(tag);disk=coverage(tag)
+        qualified=classification['arm_count']==1 and result['valid']and result['safety_pass']and record['qualified']and disk['passed']
+        save(OUT/'qualification'/('RH_'+mode+'.json'),dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False))
+        if not qualified:raise RuntimeError('Rehearsal did not meet all evidence requirements')
+    print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)
+    return result
+
 def run(tag):
     folder=OUT/'windows'/tag
     with allocation('offline window review'):
@@ -44,17 +67,11 @@ def run(tag):
         from causal_capture import run as capture
         capture(tag)
         maintain(tag)
-        record=qualify(tag)
-        if not result['valid'] or not result['safety_pass'] or (OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')
-        if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))
-        if row.get('rehearsal'):
-            classification=json.loads((folder/'launch_classification.json').read_text());cost=cycles(tag);disk=coverage(tag)
-            qualified=classification['arm_count']==1 and result['valid'] and result['safety_pass'] and record['qualified'] and disk['passed']
-            save(OUT/'qualification'/('RH_'+mode+'.json'),dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False))
-            if not qualified:raise RuntimeError('Rehearsal did not meet all evidence requirements')
-        print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)
+        finish_qualification(tag)
     return result
 
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
-    run(sys.argv[1])
+    if '--resume-qualification'in sys.argv:
+        with allocation('offline resumed immutable-input qualification'):finish_qualification(sys.argv[1],True)
+    else:run(sys.argv[1])
