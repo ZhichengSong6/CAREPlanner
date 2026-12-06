@@ -32,7 +32,13 @@ class Model(cf_methods.Model):
 def run(method):
     cf_methods.run(method,model_factory=Model,revision_root=OUT/'TB_D2/CF')
     models=Model.instances;values=np.asarray([v for m in models for v in m.wall]);supported=np.asarray([v for m in models for v in m.supported_wall])
-    save(OUT/'TB_D2/CF'/method/'timing.json',dict(method=method,calls=len(values),
+    timing=OUT/'TB_D2/CF'/method/'timing.json'
+    if not len(values)and timing.exists():
+        save(timing.parent/('no_new_timing_'+str(time.time_ns())+'.json'),dict(method=method,new_calls=0,
+            existing_timing_sha256=sha(timing),existing_timing_preserved=True,
+            scope='All matching numerical results were cached; do not replace real earlier measurements with null percentiles.'))
+        return
+    save(timing,dict(method=method,calls=len(values),parameter_sha256=models[-1].parameter_sha256,native_binary_sha256=models[-1].binary_sha256,
         p50_ms=None if not len(values)else float(np.percentile(values,50)),p99_ms=None if not len(values)else float(np.percentile(values,99)),
         maximum_ms=None if not len(values)else float(values.max()),delays_ns=models[-1].delays.tolist(),
         supported_full_sweep_calls=len(supported),supported_p50_ms=None if not len(supported)else float(np.percentile(supported,50)),

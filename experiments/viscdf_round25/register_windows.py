@@ -15,6 +15,11 @@ def register(cohort=None):
         data=json.loads(manifest.read_text())
         if not data.get('loading_complete')or not all(r.get('loaded')for r in data['scenes']):raise RuntimeError('Finish fixed40 load-only checks before GEN task registration')
         if len(data['scenes'])!=40 or data.get('native_voxel_width_m')!=.05 or not all(r['feasible']and r.get('native50_feasible')and not r['prior_checks']['0.05']['overlap_cells']for r in data['scenes']):raise RuntimeError('Final40 native50 geometry not fixed and qualified')
+        from verify_gen import loading_matches
+        loading=OUT/'GEN/loading.json';checks=OUT/'GEN/final_checks.json';qualification=OUT/'qualification/GEN_C.json'
+        if not all(p.exists()for p in(loading,checks,qualification)):raise RuntimeError('Missing current GEN verification/loading bindings')
+        q=json.loads(qualification.read_text())
+        if not loading_matches(data,json.loads(loading.read_text()))or not q.get('qualified')or q.get('load_only_check_still_required')or q.get('artifact_check_sha256')!=sha(checks)or q.get('loading_sha256')!=sha(loading)or json.loads(checks.read_text())['manifest_sha256']!=sha(manifest):raise RuntimeError('GEN qualification does not bind the current40 loaded scenes')
     else:
         if not(OUT/'GEN/pre_AVR_freeze.json').exists():raise RuntimeError('Freeze independent GEN design/rules before AV-R; no use of AV-R results for layout construction')
     template=json.loads((R22/'windows/preregistration.json').read_text())['rows'][9]

@@ -85,12 +85,16 @@ def run():
     gen=OUT/'GEN_versions/v1_native50';recerts=[load(p)for p in (gen/'recertification').glob('*.json')]
     accepted=[load(p)for p in (gen/'accepted/GEN').glob('*/result.json')]
     final=OUT/'GEN/final_manifest.json'
+    loading=OUT/'GEN/loading.json';loaded=False
+    if final.exists()and loading.exists():
+        from verify_gen import loading_matches
+        loaded=loading_matches(load(final),load(loading))
     data=dict(generated_wall_ns=time.time_ns(),branch=subprocess.check_output(['git','branch','--show-current'],cwd=WORKTREE,text=True).strip(),
         source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=WORKTREE,text=True).strip(),
         counts={k:v for k,v in ledger.items()if k!='rows'},starts=ledger['rows'],formal=formal,rehearsals=rehearsals,
         baselines=baselines,comparisons=comparisons,VQ2=dict(rows=vq_rows,counts=vq['classification_counts'],source_sha256=sha(OUT/'VQ2/results.json')),
         GEN=dict(native50_recertification=len(recerts),native50_recertified=sum(r['feasible']for r in recerts),
-                 accepted=len(accepted),manifest_fixed=final.exists(),loaded=(OUT/'GEN/loading.json').exists()),
+                 accepted=len(accepted),manifest_fixed=final.exists(),loaded=loaded),
         TB_D2=dict(completed_trial_summaries=len(list((OUT/'TB_D2/filled/trials').glob('*.json'))),
                    required=2424,all_error_tables_complete=(OUT/'TB_D2/filled/error_tables.json').exists(),
                    original_TB3_qualified=False,new_physical_trials=0),

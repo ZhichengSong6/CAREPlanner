@@ -5,7 +5,19 @@ import numpy as np
 from round25_common import *
 from gen_prior_check import overlap,prior_ids
 
+def loading_matches(data,receipt):
+    if not receipt.get('qualified')or not receipt.get('no_robot_or_motion_controller_created'):return False
+    rows=receipt.get('rows',[]);scenes=data['scenes']
+    if len(rows)!=40 or len(scenes)!=40 or len({r['index']for r in rows})!=40:return False
+    by={r['index']:r for r in rows}
+    for scene in scenes:
+        r=by.get(scene['index'])
+        if r is None or any(r.get(k)!=scene[k]for k in('seed','scene_sha256')):return False
+        if not r.get('loaded')or not r.get('paused')or r.get('benchmark_arm_messages')!=0 or r.get('planner_motion_commands')!=0:return False
+    return True
+
 def run():
+    save(OUT/'qualification/GEN_C.json',dict(qualified=False,reason='Current40-scene artifact/loading verification in progress'))
     path=OUT/'GEN/final_manifest.json';data=json.loads(path.read_text());old=json.loads((R24/'GEN/design.json').read_text())['rows'];rows=[]
     if len(data['scenes'])!=40:raise RuntimeError('Need all40 before any task')
     if data.get('native_voxel_width_m')!=.05:raise RuntimeError('Continuation requires native50mm feasibility')
@@ -32,8 +44,14 @@ def run():
     save(OUT/'GEN/final_checks.json',dict(qualified=True,manifest_sha256=sha(path),rows=rows,
         continuous_path_certificate='Registered raw-mesh1mm / exact50mm occupied-cube-union0mm continuous edge proofs;25mm witness retained as reference. This artifact check verifies bindings; does not substitute a sampled endpoint test for its continuous edge proof.',
         mapper_native_resolution_m=.05,diagnostic_voxel_width_m=.025,test_runtime_results_used=False))
+    loading=OUT/'GEN/loading.json';loaded=False
+    if loading.exists():
+        loaded=loading_matches(data,json.loads(loading.read_text()))
+        if not loaded:raise RuntimeError('Load-only receipts do not bind all40 current scene identities')
     save(OUT/'qualification/GEN_C.json',dict(qualified=True,artifact_check_sha256=sha(OUT/'GEN/final_checks.json'),
         original_design_sha256=sha(R24/'GEN/design.json'),scene_count=40,prior_overlap_count=0,voxel_feasible=40,native50_feasible=40,load_only_check_still_required=True))
+    if loaded:
+        q=json.loads((OUT/'qualification/GEN_C.json').read_text());q.update(load_only_check_still_required=False,loading_sha256=sha(loading));save(OUT/'qualification/GEN_C.json',q)
     print('Final GEN40 artifact and prior bindings verified',flush=True)
 
 if __name__=='__main__':run()
