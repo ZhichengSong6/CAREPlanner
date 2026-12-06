@@ -41,7 +41,7 @@ def run():
         'remove_duplicate_csv.py':'Inactive extracted native-text copies only; six direct score/qualification CSVs and outer arm-producer stdout stay. Every removed byte must match a unique retained ZIP member. No archive, original payload or production code removed.',
         'compress_sensor_journals.py':'Ended-window text journals only; byte-exact gzip roundtrip with full raw SHA and receipt before redundant encoding removal.',
         'archive_inactive_roslogs.py':'Private ended ROS logs only; verified archive member SHA and explicit restoration receipts. No live ROS log or unique log payload removed.',
-        'run_ablation_batch.py':'Serial fixed task indices, no retry; each actual valid task is scored and qualified before the existing verified rolling-retention tools. Any failure stops the batch.'}
+        'run_ablation_batch.py':'Serial fixed task indices; budget/qualification/cap preflight stops before invoking the launcher. A nondefault attempt is limited to one fixed task with only documented prior non-motion failures; no formal-result retry. Every actual task is scored/qualified before verified retention. Any failure stops the batch.'}
     tracked={r['file']for r in rows}
     extra=[dict(file='experiments/viscdf_round25/'+name,sha256=sha(WORKTREE/'experiments/viscdf_round25'/name),classification=rule)for name,rule in helpers.items()if 'experiments/viscdf_round25/'+name not in tracked]
     save(OUT/'DA/runtime_review.json',dict(qualified=not unknown,rows=rows,additional_helpers=extra,unclassified=unknown,
