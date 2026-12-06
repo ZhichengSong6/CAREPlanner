@@ -11,10 +11,13 @@ def run():
     proof=json.loads((OUT/'TB_D2/filled/frame_equivalence.json').read_text())
     if not proof['passed']or proof['source_sha256']!=sha(WORKTREE/'experiments/viscdf_round25/filled_swept_frame.py'):
         raise RuntimeError('Current rigid-frame/filled-primitive equivalence checks required')
+    maximum=json.loads((OUT/'TB_D2/filled/maximum_pruning_checks.json').read_text())
+    if not maximum['passed']or maximum['source_sha256']!=sha(WORKTREE/'experiments/viscdf_round25/filled_swept_pruned.py'):
+        raise RuntimeError('Current exact maximum-only equivalence checks required')
     if len(os.sched_getaffinity(0))<8:raise RuntimeError('Use separate offline runs on hosts with fewer than8 available CPUs')
     folder=OUT/'offline_batches'/str(time.time_ns());folder.mkdir(parents=True)
     jobs=[('GEN_native50','import generate_native50 as g;g.run()',WORKTREE/'experiments/viscdf_round25/generate_native50.py'),
-          ('TB_D2','import filled_swept_parallel as b;b.run()',WORKTREE/'experiments/viscdf_round25/filled_swept_parallel.py')]
+          ('TB_D2','import filled_swept_pruned as b;b.run()',WORKTREE/'experiments/viscdf_round25/filled_swept_pruned.py')]
     children=[];handles=[];receipts=[]
     def interrupted(sig,frame):raise KeyboardInterrupt('Offline parent interrupted '+str(sig))
     for sig in(signal.SIGINT,signal.SIGTERM):signal.signal(sig,interrupted)
