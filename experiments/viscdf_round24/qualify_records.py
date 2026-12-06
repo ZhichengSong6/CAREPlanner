@@ -22,9 +22,14 @@ def brake_column(result,folder):
     evidence=json.loads(raw.read_text());events=evidence.get('episodes',[])
     required={'pid','seq','begin','end','sim','owner','stage','kind'}
     if evidence.get('episode_count')!=result.get('monitor_brakes')or len(events)!=result.get('monitor_brakes')or not events:return False,None
+    seen=set()
     for event in events:
         records=event.get('predicate_records',[])
         if not records or event.get('callbacks')!=len(records)or any(set(r)!=required or any(type(v)is not int for v in r.values())for r in records):return False,None
+        for record in records:
+            key=(record['pid'],record['seq'])
+            if key in seen or min(key)<=0 or record['stage']!=9 or record['kind']!=4:return False,None
+            seen.add(key)
     return 'user_accepted_unavailable',dict(column='brake_categories',reason='Definitions1–7 lost; user requested recording the issue and preserving raw triggers.',authorization_sha256=sha(decision),raw_predicate_evidence_sha256=sha(raw))
 
 def qualify(tag):
