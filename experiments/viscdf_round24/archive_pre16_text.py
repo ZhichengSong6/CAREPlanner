@@ -10,7 +10,7 @@ def run():
     for row in json.loads(inventory.read_text()):
         p=ROOT/row['file'];relative=p.relative_to(STUDY);match=re.fullmatch('612_round([0-9]+)',relative.parts[0])
         if not match or int(match[1])>=16 or p.suffix not in('.csv','.json','.jsonl')or'stop'in p.name.lower():continue
-        if not p.exists()or p.is_symlink()or p.stat().st_nlink!=1 or p.stat().st_size<1_000_000:continue
+        if not p.exists()or p.is_symlink()or p.resolve()!=p or p.stat().st_nlink!=1 or p.stat().st_size<1_000_000:continue
         files.append(p)
     groups={}
     for p in files:groups[str(p.parent)]=groups.get(str(p.parent),0)+p.stat().st_size
