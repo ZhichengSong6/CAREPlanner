@@ -32,7 +32,7 @@ def run():
                 entry=code,log=str(logfile),active=True,offline_only=True,new_physical_trials=0,started_wall_ns=time.time_ns())
             receipts.append(row);save(folder/(name+'.json'),row)
         save(folder/'lease.json',dict(parent_pid=os.getpid(),active=True,jobs=[r['name']for r in receipts],
-            source_sha256=sha(__file__),CPU_workers_per_job=dict(GEN_native50=4,TB_D2=8),logical_CPUs_available=len(os.sched_getaffinity(0)),
+            source_sha256=sha(__file__),CPU_workers_per_job=dict(GEN_native50=4,TB_D2=4),logical_CPUs_available=len(os.sched_getaffinity(0)),
             Gazebo_concurrent=False,formal_starts=0,nonformal_starts=0,scope='Parent owns the shared project host allocation lock for both complete offline calculations.'))
         while any(p.poll()is None for p in children):
             for p,row in zip(children,receipts):
