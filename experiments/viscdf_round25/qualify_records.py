@@ -88,7 +88,7 @@ def qualify(tag):
             if r.get('sequence')!=previous+1 or key in filters:errors.append('non-unique native filter '+str(key))
             previous=r['sequence'];filters[key]=r;filter_count+=1
             if not all(type(r.get(k))is bool for k in ('fov_pass','los_pass','final_pass')):errors.append('native FOV/LOS/final filter fields missing')
-    selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[]
+    selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[];actual_subset_scopes=[]
     for path in sorted((folder/'viscdf_audit').glob('selected_*.jsonl')):
         for r in read(path):
             if r.get('ros_ns')is None or not lo<=r['ros_ns']<=hi:continue
@@ -105,8 +105,12 @@ def qualify(tag):
                 from native_filter_cover import recover
                 recovered=recover(r,filters)
                 if recovered is None:
-                    errors.append('D4 lacks exact native filter receipt '+str(sid));continue
-                recovered_covers.append(dict(selection_event=sid,original_binding=binding,recovered=recovered))
+                    from native_filter_subset import describe
+                    actual_scope=describe(r,filters)
+                    if actual_scope is None:
+                        errors.append('D4 lacks exact native filter receipt '+str(sid));continue
+                    actual_subset_scopes.append(dict(selection_event=sid,original_binding=binding,actual_query_scope=actual_scope))
+                else:recovered_covers.append(dict(selection_event=sid,original_binding=binding,recovered=recovered))
             key=(receipt.get('pid'),receipt.get('sequence'))
             if filters.get(key)!=receipt:errors.append('D4 carried filter differs from native producer receipt')
     emissions=[];enrolled=False
@@ -189,6 +193,8 @@ def qualify(tag):
         native_filter_candidates=filter_count,nonempty_filter_fields=filter_count,
         D4_selections=len(selected),target_publications=len(emissions),direct_DR_unbound=direct['ambiguous_or_unbound'],
         recovered_native_filter_covers=recovered_covers,
+        actual_candidate_subset_filter_scopes=actual_subset_scopes,
+        filter_scope_rule='The three Boolean fields describe original actual candidate-query inputs. Additional retained targets never rechecked at that pose are explicitly not_rechecked, never declared accepted. Raw rows and first task results remain unchanged.',
         interpretation='Zero selected rows/targets in AV-N is an explicitly observed empty dataset, not missing data. Unarrived D4 optical outcomes are typed not_arrived, never guessed true/false.')
     save(folder/'record_qualification.json',result);print('LOG',tag,result['qualified'],'D4',len(selected),'DR errors',result['direct_DR_unbound'],flush=True)
     return result

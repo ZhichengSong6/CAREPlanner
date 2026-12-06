@@ -1,7 +1,8 @@
 """Describe an actual queried subset without inventing unqueried predicates.
 
-Not a qualification waiver. A caller may use this representation only after
-the user resolves the pending D4 scope question. Original raw rows stay intact.
+Not a qualification waiver. The plan requires Boolean predicates for each
+actual candidate query. Additional retained targets have an explicit typed
+not-rechecked status, never a fabricated Boolean. Original raw rows stay intact.
 """
 import numpy as np
 
