@@ -16,6 +16,22 @@ BASELINES=('c633lsan002e1retry3','c633lsan015n1','c633lho025e1','c633lho022e1',
 
 def load(path):return json.loads(Path(path).read_text())
 
+def retained_size(tag,result):
+    roots=[OUT/'windows'/tag,OUT/'current_retention'/tag,OUT/'VisCDF_online'/tag,
+           OUT/'CF'/tag,OUT/'contacts'/tag,OUT/'windows/timing'/tag,Path(result['raw_run_directory'])]
+    summary=Path(result['native_summary_path']);roots.append(summary)
+    runtime=Path(result['raw_run_directory']).parents[3]
+    roots.extend((runtime/'outputs/cdf_model_ab').glob('*'+tag+'*'))
+    seen=set();logical=allocated=files=0
+    for root in roots:
+        for p in ([root]if root.is_file()else root.rglob('*')):
+            if p.is_symlink()or not p.is_file():continue
+            s=p.stat();key=(s.st_dev,s.st_ino)
+            if key in seen:continue
+            seen.add(key);logical+=s.st_size;allocated+=s.st_blocks*512;files+=1
+    return dict(logical_bytes=logical,allocated_bytes=allocated,unique_files=files,
+        scope='Distinct current files/inodes in window,retention packet,D3/D4,causal CF,contacts,timing,native run text,case summary and matching cdf_model_ab outputs. Shared production binaries/weights excluded. Original pre-compression manifest bytes are not substituted for current retained sizes.')
+
 def run():
     ledger=counts();formal=[];rehearsals=[]
     for start in ledger['rows']:
@@ -26,6 +42,7 @@ def run():
         row=dict(tag=start['tag'],case=plan['case'],scene=plan['scene'],stack=plan['report_stack'],
                  generated_scene_index=result.get('generated_scene_index'),
                  result_sha256=sha(file),**{k:result.get(k)for k in FIELDS})
+        row['retained_size']=retained_size(start['tag'],result)
         qualification=folder/'record_qualification.json'
         row['LOG']=None if not qualification.exists()else load(qualification)['qualified']
         row['LOG_errors']=[]if not qualification.exists()else load(qualification)['errors']
