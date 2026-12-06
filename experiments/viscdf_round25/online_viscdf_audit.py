@@ -116,7 +116,7 @@ def D4(folder,oracle,world,destination,eligible):
             rows.append(record)
     save(destination/'D4.json',dict(formal_dataset_eligible=eligible,selections=len(selected),arrivals=sum(r['arrived'] for r in rows),
         all_arrivals_have_O2_O3_O4=all(not r['arrived'] or (all(k in r for k in ('O2','O3','O4')) and r['O4_observation_complete']) for r in rows),rows=rows,
-        qualification='No successful F+ task windows means an empty D4 is unmeasured, not acceptance passed.'))
+        qualification='Actual selected events only. An observed empty selection set is reported as zero; it is not evidence of successful observation poses. Unarrived and right-censored optical outcomes remain explicitly unavailable.'))
     return len(selected)
 
 
