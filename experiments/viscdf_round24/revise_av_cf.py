@@ -12,6 +12,12 @@ def run():
     from tb2_forecast import Forecast
     from cf_history import install
     revision=OUT/'CF_AV_corrected_M';rows=[]
+    # The reused reader resolves clock alignment from OUT/windows/timing,
+    # while every writable CF result must remain in this versioned tree.
+    # Alias just the immutable timing input, never an output directory.
+    timing=revision/'windows/timing';timing.parent.mkdir(parents=True,exist_ok=True)
+    if not timing.exists():timing.symlink_to(OUT/'windows/timing',target_is_directory=True)
+    if timing.resolve()!=(OUT/'windows/timing').resolve():raise RuntimeError('CF timing input alias differs')
     class Candidate(Forecast):
         def __init__(self):
             super().__init__('M','tb2_online');self.unsupported_times=set()

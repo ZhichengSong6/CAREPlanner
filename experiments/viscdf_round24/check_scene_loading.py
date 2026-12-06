@@ -45,10 +45,12 @@ def run():
         world=F0_SOURCE/'src/arm_description/worlds/maixsense_empty.world'
         spawn('gazebo',['gzserver','--pause','-s','/opt/ros/noetic/lib/libgazebo_ros_api_plugin.so',str(world)])
         import rospy
-        from gazebo_msgs.srv import SpawnModel,DeleteModel,GetModelState,GetWorldProperties
+        from gazebo_msgs.srv import SpawnModel,DeleteModel,GetModelState,GetWorldProperties,SetModelState
+        from gazebo_msgs.msg import ModelState
         from geometry_msgs.msg import Pose
         rospy.init_node('round24_gen_loading',disable_signals=True);rospy.wait_for_service('/gazebo/spawn_sdf_model',60)
         add=rospy.ServiceProxy('/gazebo/spawn_sdf_model',SpawnModel);delete=rospy.ServiceProxy('/gazebo/delete_model',DeleteModel);state=rospy.ServiceProxy('/gazebo/get_model_state',GetModelState);properties=rospy.ServiceProxy('/gazebo/get_world_properties',GetWorldProperties)
+        set_state=rospy.ServiceProxy('/gazebo/set_model_state',SetModelState)
         baseline_models=set(properties().model_names);receipts=[]
         baseline_world=ET.tostring(ET.parse(world).getroot())
         for row in data['scenes']:
@@ -75,8 +77,23 @@ def run():
                 names.append(name);actual=state(name,'world')
                 if not actual.success:raise RuntimeError('Spawned geometry not readable')
                 got=[getattr(actual.pose.position,k) for k in ('x','y','z')]
-                if max(abs(a-b) for a,b in zip(wanted,got))>1e-8:raise RuntimeError('Gazebo pose differs from scene')
-                observed.append(dict(model=name,position=got,loaded=True))
+                initial_got=got[:];initial_error=max(abs(a-b) for a,b in zip(wanted,got));pose_corrected=False
+                # Retain the exact frozen layout. Some spawn implementations
+                # round the supplied pose while converting it to SDF text.
+                # SetModelState transports doubles directly; keep the original
+                # strict tolerance instead of accepting a shifted scene.
+                if initial_error>1e-8:
+                    exact=ModelState();exact.model_name=name;exact.reference_frame='world';exact.pose=initial_pose
+                    reply=set_state(exact)
+                    if not reply.success:raise RuntimeError('Exact static scene pose rejected: '+reply.status_message)
+                    actual=state(name,'world')
+                    if not actual.success:raise RuntimeError('Exact static scene pose not readable')
+                    got=[getattr(actual.pose.position,k) for k in ('x','y','z')];pose_corrected=True
+                proof=dict(model=name,wanted_position=wanted,spawn_position=initial_got,spawn_max_error_m=initial_error,
+                           direct_double_pose_set=pose_corrected,position=got,final_max_error_m=max(abs(a-b)for a,b in zip(wanted,got)),loaded=True)
+                save(folder/('%02d_%s_pose.json'%(row['index'],model.get('name'))),proof)
+                if proof['final_max_error_m']>1e-8:raise RuntimeError('Gazebo pose differs from scene: '+str(proof))
+                observed.append(proof)
             if len(names)!=row['obstacle_count']:raise RuntimeError('Scene lost an obstacle')
             current=set(properties().model_names)
             if current!=baseline_models|set(names):raise RuntimeError('Unexpected overlapping scene models')
@@ -87,7 +104,7 @@ def run():
                 if not delete(name).success:raise RuntimeError('Could not unload '+name)
             if set(properties().model_names)!=baseline_models:raise RuntimeError('Previous layout remained loaded')
             print('GEN Gazebo load',row['index'],'PASS',len(names),'boxes; no arm',flush=True)
-        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Gazebo checks every complete world file with gz sdf -k. Its common world XML equals the actual loaded frozen baseline after stripping only generated boxes. Paused Gazebo loads those exact static SDF models, verifies names/poses and unloads between layouts; no arm.'))
+        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Gazebo checks every complete world file with gz sdf -k. Its common world XML equals the actual loaded frozen baseline after stripping only generated boxes. Paused Gazebo loads those exact static SDF models, corrects spawn serialization pose loss through the double-valued SetModelState service, verifies exact names/poses and unloads between layouts; no arm.'))
         for row in data['scenes']:row['loaded']=True
         data['loading_complete']=True;save(manifest,data)
     finally:
