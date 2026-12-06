@@ -4,7 +4,7 @@
 Native actual collision STLs are checked by FCL; fixed adjacent parts are exempt
 from self contact in the same way as the retained nonadjacent mesh checker.
 """
-import ctypes as ct,json,math,shlex,subprocess,sys,time
+import ctypes as ct,fcntl,json,math,shlex,subprocess,sys,time
 from xml.etree import ElementTree as ET
 import numpy as np
 from round24_common import *
@@ -165,6 +165,12 @@ def plan(g,q0,qgoal,boxes,rng,budget=2500):
     return None,'budget_exhausted'
 
 def reference_path(g,case,q0,qgoal):
+    folder=OUT/'GEN/reference_paths';folder.mkdir(exist_ok=True)
+    with(folder/(case+'.lock')).open('a')as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        return reference_path_locked(g,case,q0,qgoal)
+
+def reference_path_locked(g,case,q0,qgoal):
     folder=OUT/'GEN/reference_paths';folder.mkdir(exist_ok=True);p=folder/(case+'.npz');meta=folder/(case+'.json')
     if p.exists():
         record=json.loads(meta.read_text())
@@ -223,8 +229,9 @@ def rng_record(rng):
 def restore_rng(rng,value):
     rng.set_state((value[0],np.asarray(value[1],np.uint32),int(value[2]),int(value[3]),float(value[4])))
 
-def run():
+def run(only_index=None):
     rows=design();g=Geometry();tasks=ROOT/'experiments/phase_e_static_baseline_20261030/template/fixed/runtime_inputs/phase_e_goal_sampling/phase_e_obstacle_goal_pool_30.json';cases=json.loads(tasks.read_text())['cases'];results=[]
+    if only_index is not None:rows=[r for r in rows if r['index']==only_index]
     for row in rows:
         dest=OUT/'GEN'/('%02d'%row['index']);dest.mkdir(exist_ok=True);receipt=dest/'result.json'
         if receipt.exists():results.append(json.loads(receipt.read_text()));continue
@@ -237,7 +244,8 @@ def run():
         center=.5*(g.oracle.transforms(q0[None])['EE_link'][0,:3,3]+g.oracle.transforms(qgoal[None])['EE_link'][0,:3,3])
         checkpoint=dest/'generation_progress.json';identity=dict(script_sha256=sha(__file__),geometry_sha256=sha(g.binary),tasks_sha256=sha(tasks),design_sha256=sha(OUT/'GEN/design.json'))
         version=OUT/'GEN/source_versions'/(identity['script_sha256']+'.py');version.parent.mkdir(exist_ok=True)
-        if not version.exists():version.write_bytes(Path(__file__).read_bytes())
+        if not version.exists():
+            temporary=version.with_name(version.name+'.new.'+str(os.getpid()));temporary.write_bytes(Path(__file__).read_bytes());os.replace(temporary,version)
         if sha(version)!=identity['script_sha256']:raise RuntimeError('Generator source archive differs')
         first=0
         if checkpoint.exists():
@@ -286,12 +294,42 @@ def run():
             save(receipt,result);progress.update(stage='complete',result_sha256=sha(receipt),completed_wall_ns=time.time_ns());save(checkpoint,progress)
             results.append(result);found=True;print('GEN',row['index'],category,row['split'],'feasible',method,flush=True);break
         if not found:raise RuntimeError('Fixed scene seed exhausted feasibility generation '+str(row))
+    if only_index is not None:return
     original=json.loads((OUT/'GEN/source_assignment.json').read_text())
     versions={str(r['index']):r.get('generator_script_sha256',original['source_sha256']if r['index']in original['completed_scene_indices']else None)for r in results}
     if any(v is None for v in versions.values()):raise RuntimeError('Missing per-scene generator source identity')
     save(OUT/'GEN/manifest.json',dict(design_sha256=sha(OUT/'GEN/design.json'),tasks_sha256=sha(tasks),scenes=results,development=10,test=30,loading_complete=False,all_meshes_actual_collision=True,maximum_joint_material_reach_bound_m=g.reach,generator_source_by_scene=versions,proposal_search_version_sha256=sha(__file__),
         parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,RRT_proposal_L1_step_rad=.05,proposal_is_not_a_path_certificate=True,edge_continuous_padding='Per-constraint material levers. Common ancestor rigid motions cancel for self pairs; endpoint lower bounds minus half-interval motion certify all intermediate poses. Actual STL FCL near constraints; outward AABB lower bounds for distant pairs. Detour requires positive FCL collision on the fixed empty-scene reference.',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))
 
+def parallel(workers):
+    from concurrent.futures import ThreadPoolExecutor
+    rows=design();pending=[r['index']for r in rows if not(OUT/'GEN'/('%02d'%r['index'])/'result.json').exists()]
+    identity=sha(__file__);enrollment=OUT/'GEN/parallel_current.json';save(enrollment,dict(parent_pid=os.getpid(),source_sha256=identity,active=True,workers=workers,pending=pending,one_exclusive_host_lease=True))
+    def child(index):
+        log=OUT/'GEN/worker_logs'/('%02d_%d.log'%(index,time.time_ns()));log.parent.mkdir(exist_ok=True);receipt=OUT/'GEN/parallel_workers'/('%02d.json'%index)
+        with log.open('wb')as stream:
+            env=dict(os.environ,CARE_GEN_PARENT_PID=str(os.getpid()),CARE_GEN_SOURCE_SHA256=identity)
+            p=subprocess.Popen([sys.executable,'-u',str(Path(__file__).resolve()),'--worker-index',str(index)],env=env,stdout=stream,stderr=subprocess.STDOUT)
+            row=dict(index=index,pid=p.pid,parent_pid=os.getpid(),source_sha256=identity,log=str(log),active=True,started_wall_ns=time.time_ns());save(receipt,row)
+            code=p.wait();row.update(active=False,returncode=code,ended_wall_ns=time.time_ns());save(receipt,row);print('GEN worker',index,'exit',code,flush=True);return index,code
+    try:
+        with ThreadPoolExecutor(max_workers=workers)as pool:finished=list(pool.map(child,pending))
+        failed=[i for i,c in finished if c]
+        if failed:raise RuntimeError('Fixed scene workers failed; preserve their evidence: '+str(failed))
+        run() # Read every completed receipt, then publish one ordered manifest.
+    finally:
+        save(enrollment,dict(parent_pid=os.getpid(),source_sha256=identity,active=False,workers=workers,pending=pending,one_exclusive_host_lease=True))
+
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
-    with allocation('offline scene generation full knowledge'):run()
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--workers',type=int,default=1);parser.add_argument('--worker-index',type=int);args=parser.parse_args()
+    if args.worker_index is not None:
+        parent=int(os.environ['CARE_GEN_PARENT_PID']);enrollment=json.loads((OUT/'GEN/parallel_current.json').read_text())
+        if os.getppid()!=parent or not enrollment['active']or enrollment['parent_pid']!=parent or enrollment['source_sha256']!=sha(__file__)or os.environ['CARE_GEN_SOURCE_SHA256']!=sha(__file__)or args.worker_index not in enrollment['pending']:raise RuntimeError('Worker requires its active exclusive host parent')
+        run(args.worker_index)
+    else:
+        if not 1<=args.workers<=4:raise RuntimeError('Offline scene workers must be1..4')
+        with allocation('offline scene generation full knowledge'):
+            if args.workers==1:run()
+            else:parallel(args.workers)
