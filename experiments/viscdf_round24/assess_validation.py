@@ -51,6 +51,7 @@ def run(cohort):
                 measured_displacement_m=f['measured_displacement'].tolist(),predicted_displacement_m=f['predicted_displacement'].tolist(),
                 predicted_origin_material_speed_mps=f['origin_speed'].tolist(),normal_samples=f['normal_samples'],brake_samples=f['brake_samples'],
                 controller_fingerprint=row['controller_fingerprint'],actuation_build_sha256=row['actuation_build_sha256'],tracker_sha256=row['tracker_sha256'],original_after_latch=row['original_after_latch'],future_command_rows_used=0)
+            s['position_limit_envelope']=row.get('position_limit_envelope')
             save(receipt,s)
         summaries.append(s)
         if (n+1)%10==0:print('TB2 fresh assessment',cohort,n+1,'M failed',sum(not x['checks']['M']['passed'] for x in summaries),flush=True)
@@ -61,6 +62,7 @@ def run(cohort):
     coverage={k:dict(n=len(v),**{r:dict(passed=sum(s['checks'][r]['passed'] for s in v),failed=sum(not s['checks'][r]['passed'] for s in v),unsupported_trials=sum(s['checks'][r].get('unsupported_checks',0)>0 for s in v),max_excess_mm=max([s['checks'][r]['maximum_excess_mm'] for s in v if s['checks'][r]['maximum_excess_mm']is not None] or [0.])) for r in ('M','S')}) for k,v in types.items()}
     ages=[a for s in summaries for a in s['evaluated_state_ages_ns']];age_bins=sorted(set(int(a//1_000_000) for a in ages))
     checks=dict(complete_count=len(rows)>=420,all_M_covered=all(s['checks']['M']['passed'] for s in summaries),strata=all(len(types[k])>=REQUIRED[k] for k in REQUIRED),
+        production_position_envelope_setting=cohort!='V4'or all(s.get('position_limit_envelope')is False for s in summaries),
         state_age_0_to_50ms=all(i in age_bins for i in range(51)),controller=all(s['controller_fingerprint']==CONTROLLER for s in summaries),
         actuation_build=all(s['actuation_build_sha256']==freeze['actuation_sha256'] for s in summaries),
         tracker=all(s['tracker_sha256']=='aaa340bd26f64dfd612ec6a732bb88d337e74a526208aa6741b35be016b0750f' for s in summaries),

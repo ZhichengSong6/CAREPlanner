@@ -135,7 +135,7 @@ def run(cohort,limit=None):
     env=dict(os.environ,ROS_MASTER_URI=uri,ROS_IP='127.0.0.1',GAZEBO_MASTER_URI='http://127.0.0.1:'+str(port()),
         ROS_HOME=str(folder/'ros'),ROS_LOG_DIR=str(folder/'roslog'),GAZEBO_MODEL_DATABASE_URI='',
         ROS_PACKAGE_PATH=str(F0_SOURCE/'src')+':'+str(ROOT/'src')+':/opt/ros/noetic/share',
-        CARE_POSITION_LIMIT_ENVELOPE='true',TMPDIR=str(TMP),TMP=str(TMP),TEMP=str(TMP))
+        CARE_POSITION_LIMIT_ENVELOPE='false'if cohort=='V4'else'true',TMPDIR=str(TMP),TMP=str(TMP),TEMP=str(TMP))
     env.pop('ROS_HOSTNAME',None);env.pop('DISPLAY',None);env.pop('LD_PRELOAD',None)
     for flag in SWITCHES:env[flag]='false'
     audit=folder/'command_audit';audit.mkdir()
@@ -209,6 +209,9 @@ def run(cohort,limit=None):
                 identity_env=dict(env,CARE_COMMAND_AUDIT_LOG='false')
                 subprocess.run(['/usr/bin/python3',str(Path(__file__).with_name('controller_binding.py')),'--live-output',str(identity)],env=identity_env,check=True,timeout=30)
                 binding=json.loads(identity.read_text());maps=Path('/proc/%d/maps'%binding['gazebo_pid']).read_text()
+                limiter_environment=(Path('/proc')/str(limiter.pid)/'environ').read_bytes()
+                expected_position_flag=b'CARE_POSITION_LIMIT_ENVELOPE='+env['CARE_POSITION_LIMIT_ENVELOPE'].encode()
+                if expected_position_flag not in limiter_environment.split(b'\0'):raise RuntimeError('Actual limiter position-envelope setting differs')
                 state_graph=ServerProxy(uri).getSystemState('/tb1_chain_attestation')
                 if state_graph[0]!=1:raise RuntimeError('Cannot attest active command chain')
                 actual_nodes=sorted({node for group in state_graph[2] for topic,nodes in group for node in nodes})
@@ -252,6 +255,7 @@ def run(cohort,limit=None):
                     begin_ros_ns=begin,execution_stamp_ns=token,decision_ns=decision_ns,decision_words=words,final_words=final_words,
                     state_at_decision=state,raw=str(raw),raw_sha256=sha(raw),latch=str(active),latch_sha256=sha(active),
                     latch_events_sha256=sha(str(active)+'.events.bin'),controller_identity=str(identity),controller_fingerprint=binding['actual_fingerprint'],
+                    position_limit_envelope=env['CARE_POSITION_LIMIT_ENVELOPE']=='true',limiter_process_environment_sha256=__import__('hashlib').sha256(limiter_environment).hexdigest(),
                     actuation_build_sha256=sha(OUT/'TB2/actuation_candidate_build.json'),tracker_sha256=sha(tracker_binary),
                     reference_knots=row['knots'],design_kind=row['kind'],original_after_latch=final_words[24],
                     reference_samples=len(values.get('reference',[])),physical_coverage_not_yet_scored=True))

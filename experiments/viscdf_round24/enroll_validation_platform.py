@@ -34,7 +34,7 @@ def run(cohort):
     if cohort=='V4':
         value=json.loads(correction.read_text())
         if value.get('used')!=1 or value['corrected_M_sha256']!=freeze['role_sha256']['M']or value['S_unchanged_sha256']!=freeze['role_sha256']['S']:raise RuntimeError('Fresh V4 must bind the single M-only correction')
-        freeze.update(M_correction_sha256=sha(correction),development_trials_by_role=dict(M=1260+480+204,S=1260))
+        freeze.update(M_correction_sha256=sha(correction),development_trials_by_role=dict(M=1260+480+204,S=1260),position_limit_envelope=False,position_limit_scope='Same default-off optional envelope as frozen F0 and actual P3 actors; no original native timer or monitor disabled.')
     p=OUT/'TB2'/('freeze_'+cohort+'.json')
     if p.exists():
         if json.loads(p.read_text())!=freeze:raise RuntimeError('Validation freeze is immutable')
