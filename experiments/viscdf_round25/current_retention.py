@@ -73,7 +73,7 @@ def replay(tag):
     reg=json.loads(Path(json.loads((source/'prepared.json').read_text())['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text())
     plan=reg['rows'][json.loads((source/'prepared.json').read_text())['index']]
     if plan.get('generated_scene_index')is not None:got.update(generated_scene_index=plan['generated_scene_index'],generated_category=plan['generated_category'],generated_version=plan['generated_version'])
-    cols={k:canonical(v)==canonical(original.get(k))for k,v in got.items()}
+    cols={k:bool(canonical(v)==canonical(original.get(k)))for k,v in got.items()}
     missing=sorted(set(original)-set(got))
     proof=dict(tag=tag,passed=all(cols.values())and not missing and canonical(d3)==canonical(old3)and canonical(d4)==canonical(old4),columns=cols,missing_columns=missing,
         D3_identical=canonical(d3)==canonical(old3),D4_identical=canonical(d4)==canonical(old4),
@@ -85,6 +85,7 @@ def replay(tag):
 
 def retire(tag):
     folder=OUT/'windows'/tag;packet=OUT/'current_retention'/tag
+    if(folder/'implementation_scope_anomaly.json').exists():raise RuntimeError('Implementation-scope anomaly keeps full minimum raw set until report')
     proof=json.loads((packet/'replay.json').read_text());identity=json.loads((packet/'prepared.json').read_text())
     result=json.loads((folder/'result.json').read_text());log=json.loads((folder/'record_qualification.json').read_text())
     if not proof['passed']or not result['valid']or not result['safety_pass']or not log['qualified']or(folder/'diagnostic_abort.json').exists():raise RuntimeError('Keep anomalous raw set')
