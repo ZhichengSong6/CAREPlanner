@@ -9,7 +9,8 @@ def run(index,attempt,cohort='AVR'):
     if row.get('generated_scene_index')is not None and row.get('report_group')not in('GEN-DEV','R-GEN'):raise RuntimeError('Test task forbidden')
     here=Path(__file__).resolve().parent
     subprocess.run([sys.executable,'-u',str(here/'harness/round25_windows.py'),'launch',str(index),'--attempt',str(attempt)],check=True,cwd=WORKTREE)
-    sys.path.insert(0,str(here/'harness'));sys.path.append(str(WORKTREE/'experiments/viscdf_round22/harness'))
+    sys.path.insert(0,str(here/'harness'));sys.path.extend([str(WORKTREE/'experiments/viscdf_round22/harness'),
+        str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612'),str(ROOT/'.worktrees/online-planner-612/scripts')])
     from run_round11_b import tag_for
     tag=tag_for(row,attempt)
     subprocess.run([sys.executable,'-u',str(here/'finalize_window.py'),tag],check=True,cwd=WORKTREE)

@@ -14,7 +14,7 @@ def register(cohort=None):
     if cohort=='GEN':
         data=json.loads(manifest.read_text())
         if not data.get('loading_complete')or not all(r.get('loaded')for r in data['scenes']):raise RuntimeError('Finish fixed40 load-only checks before GEN task registration')
-        if len(data['scenes'])!=40 or not all(r['feasible']and r.get('voxel_feasible')and not r['prior_checks']['0.05']['overlap_cells']for r in data['scenes']):raise RuntimeError('Final40 geometry not fixed and qualified')
+        if len(data['scenes'])!=40 or data.get('native_voxel_width_m')!=.05 or not all(r['feasible']and r.get('native50_feasible')and not r['prior_checks']['0.05']['overlap_cells']for r in data['scenes']):raise RuntimeError('Final40 native50 geometry not fixed and qualified')
     else:
         if not(OUT/'GEN/pre_AVR_freeze.json').exists():raise RuntimeError('Freeze independent GEN design/rules before AV-R; no use of AV-R results for layout construction')
     template=json.loads((R22/'windows/preregistration.json').read_text())['rows'][9]

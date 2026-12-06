@@ -88,6 +88,7 @@ def replay(tag):
 
 def retire(tag):
     folder=OUT/'windows'/tag;packet=OUT/'current_retention'/tag
+    if(folder/'postprocessing_failure.json').exists():raise RuntimeError('Facility anomaly keeps full minimum raw set until report')
     if(folder/'implementation_scope_anomaly.json').exists():raise RuntimeError('Implementation-scope anomaly keeps full minimum raw set until report')
     proof=json.loads((packet/'replay.json').read_text());identity=json.loads((packet/'prepared.json').read_text())
     result=json.loads((folder/'result.json').read_text());log=json.loads((folder/'record_qualification.json').read_text())
