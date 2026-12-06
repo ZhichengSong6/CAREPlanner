@@ -51,7 +51,7 @@ def run(cohort='V3'):
     passed=len(rows)==480 and all(r['passed']for r in rows)
     result=dict(qualified=passed,cohort=cohort,trials=len(rows),passed=sum(r['passed']for r in rows),probe_count=sum(len(r['probes'])for r in rows),
         final_build_sha256=sha(OUT/'P3/final_build.json'),whole_material_envelope_receipt_sha256=sha(OUT/'qualification/TB2_M_pending21.json'),
-        universal_argument='Every actual material lies within the certified predicted material plus e_M at each1ms physical pose. Thus distance(predicted swept material, UNKNOWN)-e_M is no greater than actual material distance for any UNKNOWN center. The same continuous primitive proof provides a lower bound; independent actual lattice probes numerically check the final native implementation on every V3 trial.',
+        universal_argument='Conditional on the independently checked whole-material containment at each1ms physical pose, distance(predicted swept material, UNKNOWN)-e_M is no greater than actual material distance for any UNKNOWN center, by the triangle inequality. The continuous primitive proof supplies the predicted lower bound. This argument applies to the tested cohort; it does not prove an empirical error table covers all untested motion.',
         scope=cohort+':480 untouched physical trials, re-evaluated with final native reader. The additional lattice-probe evaluations are offline and are not new physical trials or substitutes for actual dangerous/boundary injection cohorts.')
     save(folder/'result.json',result);print('S2 native V3 distance',result,flush=True)
     if not passed:raise RuntimeError('Final native distance exceeds actual independent material distance')
