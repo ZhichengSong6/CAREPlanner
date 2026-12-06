@@ -39,10 +39,10 @@ class StockBench:
         for role in('M','S'):
             if self.final['role_sha256'][role]!=sha(OUT/'TB2'/('e_'+role+'.json')):raise RuntimeError('Never pool physical trials across TB2 parameter tables')
         reader=json.loads((OUT/'qualification/TB2_M_reader.json').read_text())
-        if reader.get('qualified')is not True or reader.get('online_library_sha256')!=self.final['actors']['online']['sha256']:
+        if reader.get('qualified')is not True or reader.get('online_library_sha256')!=self.final['actors']['online']['sha256']or reader.get('e_M_sha256')!=sha(OUT/'TB2/e_M.json'):
             raise RuntimeError('Physical bench must use the independently qualified final M reader')
         pending=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
-        if pending.get('qualified')is not True or pending.get('online_library_sha256')!=self.final['actors']['online']['sha256']or pending.get('full_pending21_history')is not True:
+        if pending.get('qualified')is not True or pending.get('online_library_sha256')!=self.final['actors']['online']['sha256']or pending.get('full_pending21_history')is not True or pending.get('e_M_sha256')!=sha(OUT/'TB2/e_M.json'):
             raise RuntimeError('Actual full pending21ms M reader window not qualified')
         for name,record in self.final['actors'].items():
             if sha(record['file'])!=record['sha256']:raise RuntimeError('Frozen bench actor changed '+name)

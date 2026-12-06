@@ -30,11 +30,16 @@ def run(cohort):
         controller_fingerprint=CONTROLLER,canonical_predictor_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),
         latency_ns=21_000_000,command_chain='SCP message type -> tracker ->100Hz limiter -> original stock -> writeSim',MPC=False,
         development_trials=1260,fresh_trials_reused=False,freeze_before_first_new_trial=True)
+    correction=OUT/'TB2/M_correction_once.json'
+    if cohort=='V4':
+        value=json.loads(correction.read_text())
+        if value.get('used')!=1 or value['corrected_M_sha256']!=freeze['role_sha256']['M']or value['S_unchanged_sha256']!=freeze['role_sha256']['S']:raise RuntimeError('Fresh V4 must bind the single M-only correction')
+        freeze.update(M_correction_sha256=sha(correction),development_trials_by_role=dict(M=1260+480+204,S=1260))
     p=OUT/'TB2'/('freeze_'+cohort+'.json')
     if p.exists():
         if json.loads(p.read_text())!=freeze:raise RuntimeError('Validation freeze is immutable')
     else:save(p,freeze)
-    save(OUT/'qualification/TB2_FIT.json',dict(qualified=True,scope='Both role parameter files fitted/frozen from1260 old development trials only. This DOES NOT qualify TB2-M or a task stack.',role_sha256=freeze['role_sha256']))
+    save(OUT/'qualification/TB2_FIT.json',dict(qualified=True,scope='Role parameter files fitted/frozen; V4 uses the single M-only correction and unchanged S. No physical or task qualification.'if cohort=='V4'else'Both role parameter files fitted/frozen from1260 old development trials only. This DOES NOT qualify TB2-M or a task stack.',role_sha256=freeze['role_sha256']))
     print('Frozen fresh validation',cohort,'trials',len(data['rows']),'seed',data['seed'],flush=True)
 
 if __name__=='__main__':run(sys.argv[1])

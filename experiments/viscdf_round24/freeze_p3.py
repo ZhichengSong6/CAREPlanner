@@ -11,10 +11,10 @@ def run():
         'selector':OUT/'P3/native_build/trajectory_vbc_selector_temporal_cluster_node.json','tracker':OUT/'P3/build/trajectory_execution_manager_node.json','stock_gate':OUT/'P3/build/stock_gate.json'}.items()}
     reader=OUT/'qualification/TB2_M_reader.json'
     evidence=json.loads(reader.read_text())
-    if evidence.get('qualified') is not True or evidence.get('online_library_sha256')!=records['online']['sha256']:
+    if evidence.get('qualified') is not True or evidence.get('online_library_sha256')!=records['online']['sha256']or evidence.get('e_M_sha256')!=roles['M']:
         raise RuntimeError('Requalify the actual native M reader before freezing a bench build')
     pending=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
-    if pending.get('qualified')is not True or pending.get('online_library_sha256')!=records['online']['sha256']or pending.get('full_pending21_history')is not True:
+    if pending.get('qualified')is not True or pending.get('online_library_sha256')!=records['online']['sha256']or pending.get('full_pending21_history')is not True or pending.get('e_M_sha256')!=roles['M']:
         raise RuntimeError('Qualify the complete pending-command window before freezing a new bench build')
     script_names=('joint_velocity_rate_limiter_node.py','shared_stop_latch.py','command_audit.py','tb1_brake_channel.py','tb2_epoch.py','tb2_inline_monitor.py','optimized_trajectory_continuity_node.py')
     identity=__import__('hashlib').sha256(json.dumps(dict(actors={k:r['sha256'] for k,r in records.items()},scripts={n:sha(WORKTREE/'src/egocentric_arm_planner/scripts'/n)for n in script_names}),sort_keys=True).encode()).hexdigest()

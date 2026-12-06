@@ -10,16 +10,18 @@ import numpy as np
 from round24_common import *
 sys.path.append(str(WORKTREE/'experiments/viscdf_round23'))
 
-def run():
+def run(cohort='V3'):
     from tb2_fit import ReadOnlySession
     from s2_geometry import Geometry
     from s2_fixture_io import Predictor
     model=Predictor();geometry=Geometry();rows=[];session=None;session_name=None
-    folder=OUT/'P3/S2/V3_distance';folder.mkdir(parents=True,exist_ok=True)
+    folder=OUT/'P3/S2'/(cohort+'_distance');folder.mkdir(parents=True,exist_ok=True)
     full=json.loads((OUT/'qualification/TB2_M_pending21.json').read_text())
     final=json.loads((OUT/'P3/final_build.json').read_text())
     if not full['qualified']or full['online_library_sha256']!=final['actors']['online']['sha256']:raise RuntimeError('Final whole-material pending-window proof required')
-    for p in sorted((OUT/'TB2/V3/trials').glob('*.json')):
+    assessment=json.loads((OUT/'TB2'/cohort/'assessment.json').read_text())
+    if not assessment['qualified']or assessment['role_sha256']['M']!=sha(OUT/'TB2/e_M.json')or full.get('cohort', 'V3')!=cohort:raise RuntimeError('Distance checks require the active independent validation cohort')
+    for p in sorted((OUT/'TB2'/cohort/'trials').glob('*.json')):
         trial=json.loads(p.read_text());saved=folder/'trials'/p.name
         if saved.exists():
             r=json.loads(saved.read_text())
@@ -47,12 +49,14 @@ def run():
         save(saved,r);rows.append(r)
         if len(rows)%40==0:print('S2 final native V3 distance',len(rows),'/',480,'passed',sum(r['passed']for r in rows),flush=True)
     passed=len(rows)==480 and all(r['passed']for r in rows)
-    result=dict(qualified=passed,trials=len(rows),passed=sum(r['passed']for r in rows),probe_count=sum(len(r['probes'])for r in rows),
+    result=dict(qualified=passed,cohort=cohort,trials=len(rows),passed=sum(r['passed']for r in rows),probe_count=sum(len(r['probes'])for r in rows),
         final_build_sha256=sha(OUT/'P3/final_build.json'),whole_material_envelope_receipt_sha256=sha(OUT/'qualification/TB2_M_pending21.json'),
         universal_argument='Every actual material lies within the certified predicted material plus e_M at each1ms physical pose. Thus distance(predicted swept material, UNKNOWN)-e_M is no greater than actual material distance for any UNKNOWN center. The same continuous primitive proof provides a lower bound; independent actual lattice probes numerically check the final native implementation on every V3 trial.',
-        scope='480 untouched physical trials, re-evaluated with final native reader. The additional lattice-probe evaluations are offline and are not new physical trials or substitutes for actual dangerous/boundary injection cohorts.')
+        scope=cohort+':480 untouched physical trials, re-evaluated with final native reader. The additional lattice-probe evaluations are offline and are not new physical trials or substitutes for actual dangerous/boundary injection cohorts.')
     save(folder/'result.json',result);print('S2 native V3 distance',result,flush=True)
     if not passed:raise RuntimeError('Final native distance exceeds actual independent material distance')
 
 if __name__=='__main__':
-    with allocation('Offline S2 final native lower-bound check on independent V3 physics'):run()
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--cohort',choices=['V3','V4'],default='V3');args=parser.parse_args()
+    with allocation('Offline S2 final native lower-bound check on independent physics'):run(args.cohort)

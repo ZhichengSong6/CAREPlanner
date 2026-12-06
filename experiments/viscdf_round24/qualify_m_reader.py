@@ -22,14 +22,16 @@ def native():
     lib.tb2_monitor_velocity_bound.argtypes=[a,i,a,ct.c_int,ct.c_int64,a,a]
     return lib,m
 
-def run(pending21=False):
+def run(pending21=False,cohort='V3'):
     from tb2_fit import ReadOnlySession
     from tb1_materials import LINKS
     lib,metadata=native();table=json.loads((OUT/'TB2/e_M.json').read_text());sessions={};rows=[]
-    assessment=OUT/'TB2/V3/assessment.json'
+    assessment=OUT/'TB2'/cohort/'assessment.json'
+    if json.loads(assessment.read_text())['role_sha256']['M']!=sha(OUT/'TB2/e_M.json'):raise RuntimeError('Reader proof must use independent observations of the active M table')
+    if table.get('correction_number') and cohort!='V4':raise RuntimeError('Corrected M requires unexposed fresh V4, never fitted V3')
     if not json.loads(assessment.read_text())['qualified']:raise RuntimeError('Original untouched V3 must have qualified first')
-    for p in sorted((OUT/'TB2/V3/trials').glob('*.json')):
-        trial=json.loads(p.read_text());featurefile=OUT/'TB2/V3/features'/p.name;f=json.loads(featurefile.read_text())
+    for p in sorted((OUT/'TB2'/cohort/'trials').glob('*.json')):
+        trial=json.loads(p.read_text());featurefile=OUT/'TB2'/cohort/'features'/p.name;f=json.loads(featurefile.read_text())
         if f['source_trial_sha256']!=sha(p)or not f['checks']['M']['passed']:raise RuntimeError('Independent physical source receipt differs')
         if trial['session']not in sessions:sessions[trial['session']]=ReadOnlySession(trial['session'])
         session=sessions[trial['session']]
@@ -53,11 +55,13 @@ def run(pending21=False):
         save(OUT/'TB2'/('M_reader_pending21'if pending21 else'M_reader')/'trials'/p.name,r);rows.append(r)
         if len(rows)%40==0:print('Final M reader independent V3',len(rows),'passed',sum(x['passed']for x in rows),flush=True)
     qualified=len(rows)>=420 and all(r['passed']for r in rows)
-    result=dict(qualified=qualified,trials=len(rows),passed=sum(r['passed']for r in rows),unsupported_trials=sum(bool(r['unsupported'])for r in rows),online_library_sha256=metadata['sha256'],e_M_sha256=sha(OUT/'TB2/e_M.json'),canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),reader_source_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_safety.hpp'),
+    result=dict(qualified=qualified,cohort=cohort,trials=len(rows),passed=sum(r['passed']for r in rows),unsupported_trials=sum(bool(r['unsupported'])for r in rows),online_library_sha256=metadata['sha256'],e_M_sha256=sha(OUT/'TB2/e_M.json'),canonical_motion_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_motion.hpp'),reader_source_sha256=sha(WORKTREE/'src/care_confidence_map/include/care_confidence_map/tb1_safety.hpp'),
         coefficients_refitted=False,independent_validation_used_for_fit=False,original_assessment_sha256=sha(assessment),full_pending21_history=pending21,method='Native final reader for every recorded measured-state age. Every final supported limit must cover the untouched independent per-material1ms maximum error; unsupported is failure.',policy='Componentwise max of measured dq, pending issued commands over21ms, and guarded proposed release. The original measured-state trajectory predictor and L21ms are unchanged.')
     save(OUT/'TB2'/('M_reader_pending21'if pending21 else'M_reader')/'result.json',result);save(OUT/'qualification'/('TB2_M_pending21.json'if pending21 else'TB2_M_reader.json'),result)
     print('Final measured reader',qualified,result['passed'],'/',len(rows),flush=True)
     if not qualified:raise RuntimeError('Final M reader not qualified; no F+ task window')
 
 if __name__=='__main__':
-    with allocation('independent V3 full-material coverage of final native M reader'):run('--pending21'in sys.argv)
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--pending21',action='store_true');parser.add_argument('--cohort',choices=['V3','V4'],default='V3');args=parser.parse_args()
+    with allocation('Independent fresh cohort whole-material coverage of final native M reader'):run(args.pending21,args.cohort)
