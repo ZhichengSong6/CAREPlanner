@@ -119,27 +119,49 @@ def plan(g,q0,qgoal,boxes,rng,budget=2500):
     edge=g.edge(q0,qgoal,boxes)
     if edge is not None:return edge,'direct_joint_path'
     trees=[([q0.copy()],[-1]),([qgoal.copy()],[-1])]
+    certificates={(q0.tobytes(),qgoal.tobytes()):None}
+    def key(a,b):return (a.tobytes(),b.tobytes())
+    def certificate(a,b):
+        k=key(a,b)
+        if k not in certificates:certificates[k]=g.edge(a,b,boxes)
+        return certificates[k]
+    def proposed(a,b):
+        k=key(a,b)
+        if k in certificates:return certificates[k]is not None
+        # This only proposes RRT edges. It cannot certify or publish a path.
+        steps=max(1,int(np.ceil(abs(b-a).sum()/.05)))
+        return all(np.min(g.clearance(q,boxes))>.001 for q in np.linspace(a,b,steps+1))
+    def usable(tree,index):
+        nodes,parents=tree
+        while parents[index]>=0:
+            parent=parents[index];k=key(nodes[parent],nodes[index])
+            if k in certificates and certificates[k]is None:return False
+            index=parent
+        return True
     def trace(t,i):
         nodes,parents=t;p=[]
         while i>=0:p.append(nodes[i]);i=parents[i]
         return p[::-1]
     for k in range(budget):
         side=k%2;nodes,parents=trees[side];other,oparents=trees[1-side]
-        target=other[-1] if rng.rand()<.25 else rng.uniform(g.oracle.limits[:,0],g.oracle.limits[:,1]);nearest=int(np.argmin(np.linalg.norm(np.asarray(nodes)-target,axis=1)))
+        valid=[i for i in range(len(nodes))if usable(trees[side],i)];opposite=[i for i in range(len(other))if usable(trees[1-side],i)]
+        target=other[opposite[-1]] if rng.rand()<.25 else rng.uniform(g.oracle.limits[:,0],g.oracle.limits[:,1]);nearest=valid[int(np.argmin(np.linalg.norm(np.asarray(nodes)[valid]-target,axis=1)))]
         delta=target-nodes[nearest];new=nodes[nearest]+delta*min(1.,.30/max(1e-12,np.linalg.norm(delta)))
-        if g.edge(nodes[nearest],new,boxes)is None:continue
+        if not proposed(nodes[nearest],new):continue
         parents.append(nearest);nodes.append(new);ni=len(nodes)-1
-        oi=int(np.argmin(np.linalg.norm(np.asarray(other)-new,axis=1)))
-        if np.linalg.norm(other[oi]-new)>.65 or g.edge(new,other[oi],boxes)is None:continue
+        oi=opposite[int(np.argmin(np.linalg.norm(np.asarray(other)[opposite]-new,axis=1)))]
+        if np.linalg.norm(other[oi]-new)>.65 or not proposed(new,other[oi]):continue
         p=trace(trees[side],ni);q=trace(trees[1-side],oi)
         waypoints=p+q[::-1]
         if side:waypoints=waypoints[::-1]
-        full=[]
+        full=[];certified=True
         for a,b in zip(waypoints[:-1],waypoints[1:]):
-            e=g.edge(a,b,boxes)
-            if e is None:raise RuntimeError('Inconsistent feasibility edge')
+            e=certificate(a,b)
+            if e is None:
+                certificates[key(b,a)]=None;certified=False;break
             full.extend(e[:-1])
-        full.append(waypoints[-1]);return np.asarray(full),'bidirectional_RRT'
+        if not certified:continue
+        full.append(waypoints[-1]);return np.asarray(full),'bidirectional_RRT_proposals_final_continuous_certificate'
     return None,'budget_exhausted'
 
 def reference_path(g,case,q0,qgoal):
@@ -264,8 +286,11 @@ def run():
             save(receipt,result);progress.update(stage='complete',result_sha256=sha(receipt),completed_wall_ns=time.time_ns());save(checkpoint,progress)
             results.append(result);found=True;print('GEN',row['index'],category,row['split'],'feasible',method,flush=True);break
         if not found:raise RuntimeError('Fixed scene seed exhausted feasibility generation '+str(row))
-    save(OUT/'GEN/manifest.json',dict(design_sha256=sha(OUT/'GEN/design.json'),tasks_sha256=sha(tasks),scenes=results,development=10,test=30,loading_complete=False,all_meshes_actual_collision=True,maximum_joint_material_reach_bound_m=g.reach,
-        parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,edge_continuous_padding='Per-constraint material levers. Common ancestor rigid motions cancel for self pairs; endpoint lower bounds minus half-interval motion certify all intermediate poses. Actual STL FCL near constraints; outward AABB lower bounds for distant pairs. Detour requires positive FCL collision on the fixed empty-scene reference.',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))
+    original=json.loads((OUT/'GEN/source_assignment.json').read_text())
+    versions={str(r['index']):r.get('generator_script_sha256',original['source_sha256']if r['index']in original['completed_scene_indices']else None)for r in results}
+    if any(v is None for v in versions.values()):raise RuntimeError('Missing per-scene generator source identity')
+    save(OUT/'GEN/manifest.json',dict(design_sha256=sha(OUT/'GEN/design.json'),tasks_sha256=sha(tasks),scenes=results,development=10,test=30,loading_complete=False,all_meshes_actual_collision=True,maximum_joint_material_reach_bound_m=g.reach,generator_source_by_scene=versions,proposal_search_version_sha256=sha(__file__),
+        parameters=dict(box_count=[1,4],box_size_m=[.08,.32],normal_centers_xyz_m=[[-.75,.75],[-.75,.75],[.15,1.1]],narrow_gap_m=[.22,.36],outside_reach_addition_m=[.5,.8],endpoint_clearance_m=.05,edge_max_L1_step_rad=.025,RRT_proposal_L1_step_rad=.05,proposal_is_not_a_path_certificate=True,edge_continuous_padding='Per-constraint material levers. Common ancestor rigid motions cancel for self pairs; endpoint lower bounds minus half-interval motion certify all intermediate poses. Actual STL FCL near constraints; outward AABB lower bounds for distant pairs. Detour requires positive FCL collision on the fixed empty-scene reference.',seed_attempt_budget=300,RRT_budget=2500),test_used_for_online_tuning=False))
 
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])

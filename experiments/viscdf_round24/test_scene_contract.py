@@ -1,9 +1,18 @@
 """Analytic independent fixtures for continuous proof/classification helpers."""
 import unittest
 import numpy as np
-from generate_scenes import Geometry,narrow_crossing
+from generate_scenes import Geometry,narrow_crossing,plan
 
 class SceneContract(unittest.TestCase):
+    def test_provisional_search_edges_never_replace_final_continuous_proof(self):
+        class Uncertifiable:
+            oracle=type('Oracle',(),dict(limits=np.tile([-2.,2.],(7,1))))()
+            def clearance(self,q,boxes):return np.ones(3)
+            def edge(self,a,b,boxes):return None
+        a=np.zeros(7);b=a.copy();b[0]=.2
+        path,reason=plan(Uncertifiable(),a,b,[],np.random.RandomState(7),budget=25)
+        self.assertIsNone(path);self.assertEqual(reason,'budget_exhausted')
+
     def test_pair_specific_common_motion_and_noncommon_collision(self):
         g=object.__new__(Geometry);g.body_levers=np.ones((1,7));g.internal_levers=np.array([[0.,1.,0.,0.,0.,0.,0.]])
         g.constraint_values=lambda q,b:np.array([.004])
