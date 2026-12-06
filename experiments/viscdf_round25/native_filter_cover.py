@@ -11,7 +11,7 @@ def recover(selected,filters):
     if not isinstance(carried,dict):return None
     key=(carried.get('pid'),carried.get('sequence'))
     if filters.get(key)!=carried:return None
-    q=np.asarray(selected['q']);mask=np.asarray(selected.get('q_vis_joint_mask',[1.]*7))>.5
+    q=np.asarray(selected['q'])
     def points(value):return {tuple(p)for p in np.asarray(value,np.float32).reshape(-1,3)}
     targets=points(selected['points']);candidates=[]
     for identity,r in sorted(filters.items()):
@@ -22,7 +22,9 @@ def recover(selected,filters):
         if r.get('contract')is not None:continue
         if r.get('pid')!=selected['pid']or r.get('sensor_id')!=selected['selected_sensor']:continue
         if r.get('monotonic_ns',2**64)>selected['monotonic_ns']:continue
-        if not np.array_equal(np.asarray(r['q'])[mask],q[mask]):continue
+        # Distal joints can change self-occlusion even when the selected
+        # sensor transform is unchanged. Require all seven coordinates.
+        if not np.array_equal(np.asarray(r['q']),q):continue
         if not all(type(r.get(k))is bool and r[k]for k in('fov_pass','los_pass','final_pass')):continue
         subset=points(r['points'])
         if subset and subset<=targets:candidates.append((identity,subset))

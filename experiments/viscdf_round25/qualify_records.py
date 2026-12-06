@@ -113,6 +113,8 @@ def qualify(tag):
                 else:recovered_covers.append(dict(selection_event=sid,original_binding=binding,recovered=recovered))
             key=(receipt.get('pid'),receipt.get('sequence'))
             if filters.get(key)!=receipt:errors.append('D4 carried filter differs from native producer receipt')
+            if not np.array_equal(receipt.get('q'),r.get('q'))or receipt.get('sensor_id')!=r.get('selected_sensor')or receipt.get('monotonic_ns',2**64)>r.get('monotonic_ns',0):
+                errors.append('D4 native candidate pose/head/causality mismatch '+str(sid))
     emissions=[];enrolled=False
     for path in (folder/'viscdf_audit').glob('target_emissions_*.jsonl'):
         for r in read(path):
