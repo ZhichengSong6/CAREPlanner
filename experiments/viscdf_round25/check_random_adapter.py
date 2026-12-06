@@ -44,10 +44,10 @@ def run():
     hybrid=waypoint['per_sensor_hybrid'];event=selected(runtime.model.full_model,'offline_test','offline_region',waypoint['q_vis'],state['points'],hybrid['selected_sensor_id'],[1.]*7,hybrid['selected_filter_receipt'])
     chosen=[json.loads(l)for p in log.glob('selected_*.jsonl')for l in p.open()]
     good=good and bool(event)and len(chosen)==1 and chosen[0]['filter_binding']['valid']and chosen[0]['source']=='random_native_filter_diagnostics'
-    save(OUT/'checks/AVR_adapter.json',dict(passed=good,checkpoint_load_trap=True,VisCDF_loads=0,VisCDF_queries=0,rows=rows,
+    save(OUT/'checks'/os.environ.get('CARE_AVR_CHECK_RECEIPT','AVR_adapter.json'),dict(passed=good,checkpoint_load_trap=True,VisCDF_loads=0,VisCDF_queries=0,rows=rows,
         diagnostic_heads_source=runtime.model.full_model._audit_value_source,diagnostic_heads_shape=list(values.shape),
         real_waypoint_return_contract=True,direct_selected_filter_binding=chosen[0]['filter_binding'],offline_logs=str(log),
-        source_sha256={n:sha(WORKTREE/'src/care_visibility_cdf/scripts'/n)for n in('random_view_search.py','random_view_online.py','r1_visibility_model.py','analytic_view_score.py','per_sensor_visibility_runtime.py')},
+        source_sha256={n:sha(WORKTREE/'src/care_visibility_cdf/scripts'/n)for n in('random_view_search.py','random_view_online.py','random_view_model.py','r1_visibility_model.py','per_sensor_visibility_runtime.py')},
         scope='Unconstructed ROS-free runtime smoke; not a task or rehearsal result. Original measured-map callback and full native filter used.'))
     print('AV-R offline adapter',good,rows,flush=True)
     if not good:raise RuntimeError('Random adapter smoke failed')
