@@ -5,7 +5,7 @@ from runtime_common import *
 def run(cohort="round23"):
     report=OUT/'disk'/('contact_compression.json' if cohort=='round23' else 'contact_compression_'+cohort+'.json')
     rows=json.loads(report.read_text())['rows'] if report.exists() else []
-    root={'round23':R23,'round22':R22,'round25':OUT}[cohort]
+    root={'round23':R23,'round22':R22,'round24':R24,'round25':OUT}[cohort]
     sources=sorted((root/'contacts').rglob('*.pbstream'))
     if cohort=='round22':sources=[p for p in sources if any(tag in p.parts for tag in WINDOWS)]
     for source in sources:
@@ -33,4 +33,4 @@ def run(cohort="round23"):
 if __name__=='__main__':
     (OUT/'disk').mkdir(parents=True,exist_ok=True)
     import sys
-    with allocation('Lossless inactive old contact-stream compression'):run('round25' if '--round25' in sys.argv else 'round22' if '--round22' in sys.argv else 'round23')
+    with allocation('Lossless inactive old contact-stream compression'):run('round25' if '--round25' in sys.argv else 'round24' if '--round24' in sys.argv else 'round22' if '--round22' in sys.argv else 'round23')

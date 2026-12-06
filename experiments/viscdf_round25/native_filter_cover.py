@@ -15,6 +15,11 @@ def recover(selected,filters):
     def points(value):return {tuple(p)for p in np.asarray(value,np.float32).reshape(-1,3)}
     targets=points(selected['points']);candidates=[]
     for identity,r in sorted(filters.items()):
+        # AV-R also logs a derived any-target receipt carrying an explicit
+        # original filter identity. It is not a second independent original
+        # query, nor proof that ALL its targets passed. Only genuine original
+        # all-target receipts may cover a persistent-pose merge here.
+        if r.get('contract')is not None:continue
         if r.get('pid')!=selected['pid']or r.get('sensor_id')!=selected['selected_sensor']:continue
         if r.get('monotonic_ns',2**64)>selected['monotonic_ns']:continue
         if not np.array_equal(np.asarray(r['q'])[mask],q[mask]):continue

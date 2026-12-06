@@ -18,7 +18,19 @@ def prepare_native50():
     import generate_v1_pairing as pairing
     import generate_v1_proof_skip as fast
     fast.prepare();module=pairing.MODULE;original=module.Geometry
+    fixed_prior=prior_ids()['1227']
     class Native50(original):
+        def clearance(self,q,boxes):
+            # The inherited wrapper computes FCL/self/ground first and then
+            # overwrites environment clearance with -1 for a prior-overlap
+            # layout. Every caller rejects that layout using this first
+            # component. Skip only those unused expensive values; successful
+            # layouts retain their original exact clearance vector.
+            key=np.asarray(boxes).tobytes()
+            if getattr(self,'_native50_prior_key',None)!=key:
+                self._native50_prior_key=key;self._native50_prior_bad=bool(len(boxes)and overlap(boxes,fixed_prior,.05)['overlap_cells'])
+            if self._native50_prior_bad:return np.asarray([-1.,np.inf,np.inf])
+            return super().clearance(q,boxes)
         def edge(self,a,b,boxes):
             edge=super().edge(a,b,boxes)
             if edge is None or not len(boxes):return edge
@@ -81,12 +93,13 @@ def reconstruct():
     for source in OLD_BASE.rglob('design.json'):
         target=BASE/source.relative_to(OLD_BASE)
         if not target.exists():target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
-    shared=BASE/'pairing_reference_paths';shared.mkdir(exist_ok=True)
-    for source in(OLD_BASE/'pairing_reference_paths').glob('*'):
-        if source.suffix not in('.npz','.json'):continue
-        target=shared/source.name
-        if not target.exists():shutil.copyfile(source,target)
-        if sha(source)!=sha(target):raise RuntimeError('Reference geometry proof changed')
+    for relative in('pairing_reference_paths','GEN/reference_paths'):
+        shared=BASE/relative;shared.mkdir(parents=True,exist_ok=True)
+        for source in(OLD_BASE/relative).glob('*'):
+            if source.suffix not in('.npz','.json'):continue
+            target=shared/source.name
+            if not target.exists():shutil.copyfile(source,target)
+            if sha(source)!=sha(target):raise RuntimeError('Reference geometry proof changed')
     # Do not use the old run wrapper, which owns the old25mm registration and
     # host lease. Only its unchanged pairing/RNG/continuous-proof routines.
     prepare_native50();rows=pairing.DESIGN['rows']
@@ -102,6 +115,7 @@ def run():
         preserve=['scene seeds','category counts','development10/test30 assignment','registered task-pair order','RRT2500 and layout300 budgets'],
         continuation='Reuse accepted layouts only after exact50mm certificate. Reconstruct failures/pending scenes from frozen pre-attempt RNG checkpoints; do not use any AV outcome.',
         supported_proposal_optimization_sha256=sha(WORKTREE/'experiments/viscdf_round25/generate_v1_proof_skip.py'),
+        prior_overlap_shortcut='An intersecting layout already has inherited environment clearance -1, so all endpoint/proposal predicates reject it regardless of unused self/ground values. No exact distance cache, RNG draw, accepted-layout value or search budget changes.',
         before_any_GEN_task=True)
     if registration.exists():
         if json.loads(registration.read_text())!=value:raise RuntimeError('Native50 registration changed')

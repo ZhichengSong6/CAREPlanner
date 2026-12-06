@@ -89,7 +89,19 @@ def replay(tag):
 def retire(tag):
     folder=OUT/'windows'/tag;packet=OUT/'current_retention'/tag
     if(folder/'postprocessing_failure.json').exists():raise RuntimeError('Facility anomaly keeps full minimum raw set until report')
-    if(folder/'implementation_scope_anomaly.json').exists():raise RuntimeError('Implementation-scope anomaly keeps full minimum raw set until report')
+    c2_authority=None
+    if(folder/'implementation_scope_anomaly.json').exists():
+        # The continuation explicitly permits the already-reported C2 raw
+        # container to follow verified retention. No other anomaly is waived.
+        authority=OUT/'authorization_updates/round25_continuation.json'
+        stage=OUT/'stage_snapshot.json';inputs=OUT/'VQ2/input_packet.json'
+        if tag!='c635rr010e1retry2' or not all(p.is_file() for p in(authority,stage,inputs)):
+            raise RuntimeError('Implementation-scope anomaly keeps full minimum raw set until report')
+        if json.loads(authority.read_text()).get('AVR')!='Uniform random pose selection only; preserve original V1 guidance':
+            raise RuntimeError('Missing continuation authority')
+        c2_authority=dict(scope='Only C2, explicitly released after the prior stage report in continuation section7',
+            authority_sha256=sha(authority),reported_stage_sha256=sha(stage),VQ2_input_packet_sha256=sha(inputs),
+            anomaly_retained_sha256=sha(folder/'implementation_scope_anomaly.json'))
     proof=json.loads((packet/'replay.json').read_text());identity=json.loads((packet/'prepared.json').read_text())
     result=json.loads((folder/'result.json').read_text());log=json.loads((folder/'record_qualification.json').read_text())
     if not proof['passed']or not result['valid']or not result['safety_pass']or not log['qualified']or(folder/'diagnostic_abort.json').exists():raise RuntimeError('Keep anomalous raw set')
@@ -113,6 +125,7 @@ def retire(tag):
         retained=files,replay_sha256=sha(packet/'replay.json'),irreversible=True,
         user_authorization='Round25 rolling retention: normal safe windows; safe facility-free unreached windows after checked attribution.',
         omission='Unrequested ROS bag topics and original container retired irreversibly; numerical causal states/commands, native UNKNOWN timeline, full floating private maps, physical1ms states, D3/D4/emitter records and native text remain.')
+    if c2_authority:row['reported_C2_authorization']=c2_authority
     save(packet/'retirement_before.json',row)
     for p in aliases:p.unlink()
     row['completed_wall_ns']=time.time_ns();save(packet/'retired.json',row)

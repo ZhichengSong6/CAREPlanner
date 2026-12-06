@@ -27,10 +27,10 @@ def run():
         if not scene.get('native50_feasible')or sha(native)!=scene['native50_path_sha256']:raise RuntimeError('Native50 witness missing or changed')
         with np.load(native)as z:
             if not np.isfinite(z['q']).all():raise RuntimeError('Invalid native50 path')
-        rows.append(dict(index=scene['index'],case=scene['case'],category=scene['category'],split=scene['split'],scene_sha256=sha(world),path_sha256=sha(trajectory),prior=checks,voxel_feasible=True,raw_mesh_feasible=True,endpoint_clearance_m=scene['whole_arm_endpoint_clearance_lower_bound_m']))
+        rows.append(dict(index=scene['index'],case=scene['case'],category=scene['category'],split=scene['split'],scene_sha256=sha(world),path_sha256=sha(trajectory),native50_path_sha256=sha(native),prior=checks,voxel_feasible=True,native50_feasible=True,raw_mesh_feasible=True,endpoint_clearance_m=scene['whole_arm_endpoint_clearance_lower_bound_m']))
     if Counter(r['category']for r in rows)!=Counter(r['category']for r in old)or Counter(r['split']for r in rows)!={'development':10,'test':30}:raise RuntimeError('Counts changed')
     save(OUT/'GEN/final_checks.json',dict(qualified=True,manifest_sha256=sha(path),rows=rows,
-        continuous_path_certificate='Registered dual raw-mesh1mm / exact25mm occupied-cube-union0mm generator. This artifact check verifies bindings; does not substitute a sampled endpoint test for its continuous edge proof.',
+        continuous_path_certificate='Registered raw-mesh1mm / exact50mm occupied-cube-union0mm continuous edge proofs;25mm witness retained as reference. This artifact check verifies bindings; does not substitute a sampled endpoint test for its continuous edge proof.',
         mapper_native_resolution_m=.05,diagnostic_voxel_width_m=.025,test_runtime_results_used=False))
     save(OUT/'qualification/GEN_C.json',dict(qualified=True,artifact_check_sha256=sha(OUT/'GEN/final_checks.json'),
         original_design_sha256=sha(R24/'GEN/design.json'),scene_count=40,prior_overlap_count=0,voxel_feasible=40,native50_feasible=40,load_only_check_still_required=True))

@@ -1,6 +1,6 @@
 """Round25 launch qualification. Reading a gate never clears any stop file."""
 import json,time
-from runtime_common import OUT,DISK,sha
+from runtime_common import OUT,DISK,WORKTREE,sha
 from disk_accounting import reasons
 
 def check(kind,first=False,rehearsal=False):
@@ -11,6 +11,10 @@ def check(kind,first=False,rehearsal=False):
         if first and kind!='calibration' and used>75_000_000_000:errors.append('first formal window exceeds75GB')
         if used>92_000_000_000:errors.append('above92GB pause threshold')
     if (OUT/'online_stop.json').exists():errors.append('round25 global stop retained')
+    scope=OUT/'pending_D4_filter_scope.json'
+    if kind!='GEN_load_only'and scope.exists():
+        decision=json.loads(scope.read_text())
+        if decision.get('pending')or decision.get('online_paused_by_user'):errors.append('D4 filter-scope decision or user online pause is pending')
     if kind not in('F0L','AV-R','AV-G','AV-RG','GEN_load_only'):
         errors.append('No qualified TB3 method; brake-stack starts forbidden')
         return dict(allowed=False,kind=kind,reasons=errors,disk=row)
@@ -21,4 +25,11 @@ def check(kind,first=False,rehearsal=False):
     for key in required:
         path=OUT/'qualification'/(key+'.json')
         if not path.exists() or json.loads(path.read_text()).get('qualified') is not True:errors.append(key+' not qualified')
+        elif key=='DA_RUNTIME':
+            receipt=json.loads(path.read_text());review=OUT/'DA/runtime_review.json'
+            value=json.loads(review.read_text())if review.exists()else{}
+            if not value.get('qualified')or sha(review)!=receipt.get('review_sha256'):
+                errors.append('runtime audit receipt is stale or failed')
+            elif any(sha(WORKTREE/r['file'])!=r['sha256']for r in value['rows']+value['additional_helpers']):
+                errors.append('runtime helper changed after its audit')
     return dict(allowed=not errors,kind=kind,reasons=errors,disk=row)

@@ -24,16 +24,16 @@ class Model:
         if not np.allclose(result[8:15],velocity[7:],rtol=0,atol=1e-12):raise RuntimeError('Native source velocity differs')
         return dict(raw_lower_m=float(result[0]),tube_lower_m=float(result[1]),blocker_link_index=int(result[2]),blocker_point=result[3:6].tolist(),raw_budget_remaining=int(result[6]),tube_budget_remaining=int(result[7]),geometric_source_speed_upper_mps=result[8:15].tolist(),tube_blocker_link_index=int(result[15]),tube_blocker_point=result[16:19].tolist(),tube_blocker_distance_m=float(result[19]),tube_blocker_required_m=float(result[20]),tube_origin_interval_pad_m=float(result[21]),tube_trajectory_time_s=float(result[22]))
 
-def run(method):
+def run(method,model_factory=Model,revision_root=None):
     spec=importlib.util.spec_from_file_location('_round25_cf_reader',WORKTREE/'experiments/viscdf_round23/cf_tb1.py');reader=importlib.util.module_from_spec(spec)
     text=Path(spec.origin).read_text().replace('worst=worst,input_alternatives=',"worst=worst,monitor_worst=min(values,key=lambda row:row['tube_lower_m']),input_alternatives=")
     exec(compile(text,str(spec.origin),'exec'),reader.__dict__)
-    tags=reader.WINDOWS+reader.XG+reader.NEW;contexts={tag:reader.context(tag)for tag in tags};revision=OUT/'TB3/CF'/method;revision.mkdir(parents=True,exist_ok=True)
+    tags=reader.WINDOWS+reader.XG+reader.NEW;contexts={tag:reader.context(tag)for tag in tags};revision=(Path(revision_root)if revision_root else OUT/'TB3/CF')/method;revision.mkdir(parents=True,exist_ok=True)
     timing=revision/'windows/timing';timing.parent.mkdir(parents=True,exist_ok=True)
     if not timing.exists():timing.symlink_to(R23/'windows/timing',target_is_directory=True)
     from cf_history import install
     install(reader);reader.OUT=revision;reader.save=save;reader.context=lambda tag:contexts[tag]
-    model=Model(method);delta=json.loads((R24/'CF_M_final/delay_bound.json').read_text())['delta_ns'];results=[]
+    model=model_factory(method);delta=json.loads((R24/'CF_M_final/delay_bound.json').read_text())['delta_ns'];results=[]
     for tag in tags:
         folder=revision/'CF'/tag;folder.mkdir(parents=True,exist_ok=True);inputs=R23/'CF'/tag/'bag_inputs.npz';link=folder/'bag_inputs.npz'
         if not link.exists():link.symlink_to(inputs)

@@ -15,6 +15,8 @@ FUNCTIONAL={
  'exclusive_compute.py':'Use shared exclusive host allocation lock in Round25 authority.',
  'start_gate.py':'Only F0L/approved AV ablations/load-only allowed; independent LOG/DA/RH/GEN qualification;75GB first-formal and14GB reserve.',
  'current_retention.py':'Exact per-field retained replay, including actual role counts; original anomalous-data and hash-verified retirement gates.',
+ 'pack_completed_maps.py':'Read-only encoding route extended to ended Round23 maps; every full floating payload is SHA-verified after decoding before duplicate encoding removal. No numerical frame discarded.',
+ 'compress_contacts.py':'Same byte-exact gzip encoder extended to inactive Round24 streams; decoded size and full SHA checked before removal of the redundant uncompressed form.',
 }
 
 def scoped(text):
@@ -32,12 +34,14 @@ def run():
         rows.append(dict(file=record['destination'],source_sha256=sha(old),sha256=sha(new),classification=mode,
             hunks=[dict(old=[i+1,j],new=[k+1,l])for op,i,j,k,l in difflib.SequenceMatcher(None,a.splitlines(),b.splitlines(),autojunk=False).get_opcodes()if op!='equal']))
     helpers={'query_role_counts.py':'Read-only grouping of actual V1 query rows; passive D4 and warmup counted separately.',
-        'native_filter_cover.py':'Offline unique irredundant exact subset cover containing the carried producer receipt. Same pose/head, causal monotonic time, exact recorded float32 coordinates; ambiguity/missing/future receipts fail.',
+        'native_filter_cover.py':'Offline unique irredundant exact subset cover containing the carried original producer receipt. Same pose/head, causal monotonic time, exact recorded float32 coordinates; ambiguity/missing/future receipts fail. Derived any-target aliases are excluded from original all-target coverage.',
         'run_registered_window.py':'One registered task only, no automatic retry. Explicit archived-protocol import paths and actual postprocessing/retention gates.'}
     extra=[dict(file='experiments/viscdf_round25/'+name,sha256=sha(WORKTREE/'experiments/viscdf_round25'/name),classification=rule)for name,rule in helpers.items()]
     save(OUT/'DA/runtime_review.json',dict(qualified=not unknown,rows=rows,additional_helpers=extra,unclassified=unknown,
         native_safety_code_changed=False,stock_controller_unchanged=True,all_brake_modes_forbidden=True))
-    if unknown:raise RuntimeError('Unclassified runtime differences '+str(unknown))
+    if unknown:
+        save(OUT/'qualification/DA_RUNTIME.json',dict(qualified=False,review_sha256=sha(OUT/'DA/runtime_review.json'),unclassified=unknown))
+        raise RuntimeError('Unclassified runtime differences '+str(unknown))
     save(OUT/'qualification/DA_RUNTIME.json',dict(qualified=True,review_sha256=sha(OUT/'DA/runtime_review.json')))
     print('Runtime scope audit',len(rows),'files, all classified',flush=True)
 
