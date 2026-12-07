@@ -116,8 +116,44 @@ def quality(pkg):
         exact_original_JSON_value_equality=True,new_ray_queries=0,missing_primary_states=rebuilt['missing_primary_states']))
 
 
+def legacy_frozen_windows(pkg):
+    """Actual round22 F0 runs predate producer-based launch classification."""
+    registration=json.loads(pkg.source(R22/'windows/preregistration.json').read_text())
+    expected={i:r for i,r in enumerate(registration['rows'])if r.get('stack')=='F0'and r.get('group')=='f0'and r.get('kind')=='main'}
+    ledger=[json.loads(line)for line in pkg.source(R22/'windows/starts.jsonl').read_text().splitlines()]
+    native_manifest=pkg.source(R22/'c/native_F0.json');found={};result=[]
+    for path in sorted((R22/'windows').glob('*/result.json')):
+        folder=path.parent;row=json.loads(pkg.source(path).read_text())
+        prepared=json.loads(pkg.source(folder/'prepared.json').read_text());index=prepared['index']
+        if index not in expected:raise RuntimeError('Unregistered completed legacy window')
+        plan=expected[index];starts=[r for r in ledger if r['tag']==folder.name]
+        if len(starts)!=1 or starts[0]['index']!=index or prepared['native_manifest_sha256']!=sha(native_manifest):
+            raise RuntimeError('Legacy F0 start/build binding differs')
+        if index in found or any(row[k]!=plan[k]for k in('case','stack','scene')):
+            raise RuntimeError('Legacy F0 task identity differs')
+        clock=row['clock']
+        if not row['valid']or clock['clock_domain']!='sim'or clock['arm_clock_ns']<=0 or clock['cutoff_ros_ns']-clock['arm_clock_ns']!=60_000_000_000:
+            raise RuntimeError('Legacy actual60s measured arm evidence missing')
+        native=json.loads(pkg.source(row['native_summary_path']).read_text())
+        if bool(native['task_success'])!=row['reached']:raise RuntimeError('Legacy native arrival differs')
+        pkg.source(folder/'native_original.zip')
+        with np.load(pkg.source(folder/'physical_distances.npz'))as z:
+            minimum=max(0.,float(z['distance_signed_m'].min()))
+        if minimum!=row['d_min_m']:raise RuntimeError('Legacy retained1ms minimum differs')
+        found[index]=folder.name
+        result.append(dict(round=22,tag=folder.name,reached=row['reached'],d_min_m=minimum,
+            contacts=row['moving_contact_frames'],continuations=row['original_continuations'],
+            valid=row['valid'],safe=row['safety_pass'],
+            verification='Retained1ms distance minimum recomputed; original frozen F0 contact/continuation scores retained. No producer log was added retroactively.',
+            classification_scope='Original main/F0 preregistration + exact start ledger index/tag + native build SHA + measured60s arm clock. No historical launch-classification file exists.',
+            continuation_evidence_scope=row['stop_timing_scope']))
+    if set(found)!=set(expected):raise RuntimeError('Missing planned legacy F0 completed window')
+    return result
+
+
 def completed_windows(pkg,verify_packets=False):
-    summary=[];retained=[];missing=[]
+    legacy=legacy_frozen_windows(pkg)
+    summary=list(legacy);retained=[];missing=[]
     # All actually formal recorded windows in rounds22..26 are listed. A
     # facility-excluded attempt remains listed separately, never silently lost.
     for root in(R22,R23,R24,R25,OUT):
@@ -151,7 +187,8 @@ def completed_windows(pkg,verify_packets=False):
             summary.append(dict(round=int(root.name.replace('viscdf_round','')),tag=folder.name,
                 reached=row['reached'],d_min_m=row['d_min_m'],contacts=row['moving_contact_frames'],
                 continuations=row['original_continuations'],valid=row['valid'],safe=row['safety_pass'],verification=verification))
-    pkg.table('formal_window_safety',dict(rows=summary,facility_partial=retained,missing=missing,
+    if len({(r['round'],r['tag'])for r in summary})!=len(summary):raise RuntimeError('Repeated safety census identity')
+    pkg.table('formal_window_safety',dict(rows=summary,legacy_frozen_windows=len(legacy),facility_partial=retained,missing=missing,
         d_min_m_quantiles=None if not summary else np.percentile([r['d_min_m']for r in summary],[0,25,50,75,100]).tolist(),
         contacts=sum(r['contacts']for r in summary),continuations=sum(r['continuations']for r in summary),
         scope='One minimum per completed formal window, not pooled1ms samples; rehearsals excluded. Partial facility attempts shown separately, never arrival samples.'),
