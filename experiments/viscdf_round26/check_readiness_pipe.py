@@ -1,7 +1,7 @@
-"""Actual ROS CLI broken-pipe reproduction, no ROS master/Gazebo/arm."""
-import subprocess,sys
+"""Actual ROS CLI and native clean environment; no master/Gazebo/arm."""
+import importlib.util,subprocess
 from round26_common import *
-from readiness_pipe import install,HOOK
+from readiness_pipe import ANCHOR,REPLACEMENT,instrument_shell
 
 PRODUCER=r'''
 import os,sys,time,socket
@@ -14,8 +14,6 @@ def response(**kw):
     return names
 rosnode._sub_rosnode_listnodes=response
 class SplitPrint:
-    # Force the allowed scheduler interleaving between print(text) and its
-    # final newline. The actual CLI's socket.error handler remains unchanged.
     def write(self,value):
         if value=='\n':time.sleep(.08)
         return os.write(1,value.encode())
@@ -24,47 +22,53 @@ sys.stdout=SplitPrint()
 rosnode.rosnodemain(['rosnode','list'])
 '''
 
-def pipeline(mode,enabled):
-    adapter=install();env=dict(os.environ,CARE_READINESS_DRAIN_PIPE=str(enabled).lower())
-    writer=subprocess.Popen(['/usr/bin/python3','-u','-c',PRODUCER,mode],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
-    reader=subprocess.Popen([str(adapter),'-q','^/probe_single_flight_gate$'],stdin=writer.stdout,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
-    writer.stdout.close();out,err=reader.communicate(timeout=10);stderr=writer.communicate(timeout=10)[1]
-    return dict(mode=mode,adapter_enabled=enabled,producer_rc=writer.returncode,consumer_rc=reader.returncode,
-        pipefail_rc=reader.returncode or writer.returncode,stderr=stderr.decode(),stdout=out.decode())
-
 def run():
-    rows=[pipeline('present',False),pipeline('present',True),pipeline('absent',True),pipeline('rpc_error',True)]
-    assert rows[0]['producer_rc']==1 and rows[0]['consumer_rc']==0 and 'Network communication failed'in rows[0]['stderr']
-    assert rows[1]['producer_rc']==0 and rows[1]['consumer_rc']==0 and rows[1]['stdout']==''
-    assert rows[2]['producer_rc']==0 and rows[2]['consumer_rc']==1
-    assert rows[3]['producer_rc']==1 and rows[3]['consumer_rc']==1
-    shim=install()
-    log=TMP/'readiness_fixture_invocation.jsonl'
-    if log.exists():log.unlink()
-    r=subprocess.run([str(shim),'-q','^/probe_single_flight_gate$'],input=b'/probe_single_flight_gate\n',env=dict(os.environ,CARE_READINESS_DRAIN_PIPE='true',CARE_READINESS_DRAIN_LOG=str(log)))
-    assert r.returncode==0 and json.loads(log.read_text())['grep_exit']==0
-    for enabled in('true','false'):
-        r=subprocess.run([str(shim),'-q','^/other$'],input=b'/other\n',env=dict(os.environ,CARE_READINESS_DRAIN_PIPE=enabled))
-        assert r.returncode==0
-    producer_file=TMP/'readiness_graph_cli.py';producer_file.write_text(PRODUCER)
+    native=FROZEN_AVX/'scripts/run_phase_c4_4_verified_regime_smoke.sh'
+    original=native.read_text();changed=instrument_shell(original)
+    assert changed.replace(REPLACEMENT,ANCHOR)==original
     runtime=ROOT/'.runtime_tmp/c636ra002e2retry1/baseline/fixed/runtime'
-    integrated=[]
-    for mode,enabled in(('present',False),('present',True),('absent',True),('rpc_error',True)):
-        command='source "$1/devel/setup.bash"; PATH=/usr/bin:/bin; declare -F grep >/dev/null || exit 99; set -o pipefail; /usr/bin/python3 -u "$2" "$3" | grep -q "^/probe_single_flight_gate$"'
-        r=subprocess.run(['bash','--noprofile','--norc','-c',command,'fixture',str(runtime),str(producer_file),mode],env=dict(os.environ,CARE_READINESS_DRAIN_PIPE=str(enabled).lower(),CARE_READINESS_DRAIN_LOG=str(log)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+    cleaner=runtime/'scripts/launch_env.py'
+    spec=importlib.util.spec_from_file_location('_actual_native_clean_environment',cleaner)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    fixture=TMP/'readiness_fixture';fixture.mkdir(exist_ok=True)
+    producer=fixture/'actual_cli.py';producer.write_text(PRODUCER)
+    script=fixture/'prearm_membership.sh'
+    script.write_text('''#!/bin/bash
+set -u -o pipefail
+source "${FIXTURE_RUNTIME}/devel/setup.bash"
+PATH=/usr/bin:/bin
+rosnode() { /usr/bin/python3 -u "${FIXTURE_PRODUCER}" "${FIXTURE_MODE}"; }
+'''+REPLACEMENT)
+    cases=[]
+    for ordinal,(mode,enabled)in enumerate((('present',False),('present',True),('absent',True),('rpc_error',True))):
+        log=fixture/('case%d.jsonl'%ordinal)
+        if log.exists():log.unlink()
+        inherited=dict(os.environ,BASH_ENV='/deliberately_removed_hook',PATH='/deliberately_removed_prefix',
+            CARE_READINESS_DRAIN_PIPE=str(enabled).lower(),CARE_READINESS_DRAIN_LOG=str(log))
+        env=module.owner_environment(inherited,ROOT.stat().st_uid)
+        assert 'BASH_ENV'not in env and '/deliberately_removed_prefix'not in env['PATH']
+        env.update(FIXTURE_RUNTIME=str(runtime),FIXTURE_PRODUCER=str(producer),FIXTURE_MODE=mode)
+        result=subprocess.run(['/bin/bash','--noprofile','--norc',str(script)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
         expected=0 if mode=='present'and enabled else 1
-        assert r.returncode==expected,(mode,enabled,r.returncode,r.stderr)
-        integrated.append(dict(mode=mode,enabled=enabled,returncode=r.returncode,stderr=r.stderr.decode()))
+        assert result.returncode==expected,(mode,enabled,result.returncode,result.stderr)
+        assert log.exists()==(expected==0)
+        if log.exists():assert json.loads(log.read_text())['grep_exit']==0
+        cases.append(dict(mode=mode,enabled=enabled,returncode=result.returncode,stderr=result.stderr.decode(),invocation_logged=log.exists()))
+    assert 'Network communication failed'in cases[0]['stderr']
     from audit_runtime import run as audit
     audit()
-    save(OUT/'checks/readiness_pipe.json',dict(passed=True,helper_sha256=sha(Path(__file__).with_name('readiness_pipe.py')),actual_invocation_logging_checked=True,hook_sha256=hashlib.sha256(HOOK.encode()).hexdigest(),catkin_environment_integration_passed=True,catkin_cases=integrated,catkin_setup_sha256=sha(runtime/'devel/setup.bash'),rows=rows,shim=str(shim),shim_sha256=sha(shim),
-        real_ROS_CLI_source_sha256=sha('/opt/ros/noetic/lib/python3/dist-packages/rosnode/__init__.py'),
-        only_graph_response_stubbed=True,deterministic_stdout_split_schedule=True,no_master=True,no_Gazebo=True,no_motion=True,
-        all_native_sources_binaries_unchanged=True,all_guard_timers_unchanged=True,no_query_retry=True,
-        original_incident_errno_unavailable=True,scope='Reproduces exact logged symptom and fixes a proven pipefail membership-check race. Historical stderr alone cannot distinguish EPIPE from a genuine transient RPC failure.'))
-    print('Readiness pipeline PASS: original false-negative reproduced; present accepted, absent/RPC-failure rejected; native sources unchanged',flush=True)
+    save(OUT/'checks/readiness_pipe.json',dict(passed=True,helper_sha256=sha(Path(__file__).with_name('readiness_pipe.py')),
+        sanitized_environment_integration_passed=True,rows=cases,
+        native_launch_source_sha256=sha(native),native_source_exact_after_reversing_one_patch=True,
+        native_cleaner_sha256=sha(cleaner),actual_catkin_setup_sha256=sha(runtime/'devel/setup.bash'),
+        actual_ROS_CLI_source_sha256=sha('/opt/ros/noetic/lib/python3/dist-packages/rosnode/__init__.py'),
+        only_graph_response_stubbed=True,deterministic_stdout_split_schedule=True,
+        original_incident_errno_unavailable=True,no_master=True,no_Gazebo=True,no_motion=True,
+        original_membership_predicate_and_errors_retained=True,default_off_reproduces_original=True,
+        all_native_actor_tree_binaries_unchanged=True,all_guard_timers_unchanged=True,no_query_retry=True))
+    print('Native clean-environment readiness PASS: original EPIPE reproduced; present accepted; absent/RPC failure rejected; successful native branch logged',flush=True)
 
 if __name__=='__main__':
     from host_control import paused_GEN
-    with paused_GEN('Offline actual ROS CLI pipefail fixture, no task start'):
-        with allocation('Read-only node-list membership correctness fixture'):run()
+    with paused_GEN('Actual ROS CLI and sanitized startup fixture; no task start'):
+        with allocation('Finite native prearm membership correctness'):run()

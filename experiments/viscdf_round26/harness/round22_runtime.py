@@ -74,6 +74,11 @@ def install_goal_observer(runtime,row):
     shell=shell.replace(anchor,anchor+'if [[ "${ACTUATOR_COMMAND_WATCHDOG}" != "false" ]]; then echo "Round25 requires stock controller" >&2; exit 2; fi\n')
     # The stock audit preload is added AFTER the retained CPU-affinity
     # installer has matched its original launch anchor.
+    if row.get('round')==26 and os.environ.get('CARE_READINESS_DRAIN_PIPE')=='true':
+        from readiness_pipe import instrument_shell
+        before=shell;shell=instrument_shell(shell)
+        tag=Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name
+        save(OUT/'windows'/tag/'readiness_install.json',dict(scope='Private launcher only: drain finite node list, same Boolean membership, errors and guard timers',before_sha256=__import__('hashlib').sha256(before.encode()).hexdigest(),after_sha256=__import__('hashlib').sha256(shell.encode()).hexdigest(),instrumenter_sha256=sha(Path(__file__).resolve().parent.parent/'readiness_pipe.py'),production_actor_tree_untouched=True))
     put(runtime,shellpath,shell.encode(),0o755)
     path=Path('scripts/wait_for_phase_d_goal.py');body=(runtime/path).read_text();anchor='    args = ap.parse_args()\n'
     if body.count(anchor)!=1:raise RuntimeError('Unknown goal watcher')
