@@ -1,5 +1,6 @@
 """EtP adapter interval/ownership fixtures; no ROS master or trial starts."""
 import argparse,sys,threading,types
+import numpy as np
 from round26_common import *
 
 
@@ -75,6 +76,24 @@ def run(version):
             import random_view_online
             random_view_online.runtime_generate=instance.original_runtime_generate
     port=Port.__new__(Port);port.cv=threading.Condition();port.contexts={};port.outcomes={};port.receipt=None
+    # Original OcclusionReroute.snapshot explicitly returns None once its
+    # >0.5s map age gate expires. It is unavailable, never an empty map.
+    stale=Port.__new__(Port);stale.original_goal_reached=lambda:None
+    class StaleOwner:
+        def snapshot(self):return None,73.
+        def candidate_check(self,*a):raise AssertionError('stale geometry must not be queried')
+    stale.node=types.SimpleNamespace(_per_sensor_runtime=types.SimpleNamespace(external_occlusion_check=StaleOwner().candidate_check))
+    stale.occupied_screen=lambda q,p:np.asarray(p,dtype=float).reshape(-1,3)
+    try:stale.occupied_screen(np.zeros(7),None)
+    except ValueError as exc:assert 'size 1' in str(exc) and '3' in str(exc)
+    else:raise AssertionError('Previous None-to-geometry failure was not reproduced')
+    assert stale.filter(np.zeros(7))['reason']=='original_occupied_snapshot_unavailable'
+    terminal=Port.__new__(Port);terminal.goal_status=fixture/'native_timeout.json'
+    save(terminal.goal_status,dict(goal_reached=False,reason='max_timeout',benchmark_window=dict(valid=True)))
+    from etp_native_adapter import NativeWindowEnded
+    try:terminal.original_goal_reached()
+    except NativeWindowEnded:pass
+    else:raise AssertionError('Completed native timeout must end EtP work')
     port.phase='goal';port.pending=dict(phase='goal',stamp_ns=100,token=None)
     safe='result=safe safety_gate=vbc committed=1 raw_candidate_stamp_ns=200 execution_stamp_ns=300'
     port.outcome(String(data=safe));assert port.receipt is None
@@ -127,6 +146,7 @@ def run(version):
         stale_phase_rejected=True,mode_ack_denies_unsafe_task=True,new_physical_trials=0,
         actual_constructor_with_inert_ROS=True,native_Bool_replan_schema=True,actual_oracle_paths_loaded=True,
         original_periodic_incomplete_readiness_preserved=True,no_optical_success_fabricated=True,
+        stale_original_snapshot_None_reproduced_and_rejected=True,native_timeout_stops_candidate_work=True,
         manifest_sha256=sha(build['manifest']),
         fixture_dependency_deployment_deltas=fallback_deltas,
         limitations='No native ROS round-trip/window tested. This does not qualify EtP for a task.'))

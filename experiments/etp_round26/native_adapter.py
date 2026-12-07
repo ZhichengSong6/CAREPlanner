@@ -99,6 +99,8 @@ def selector_class(original):
             if row.get('goal_reached')is True and type(lo)is int and type(hi)is int and hi-lo>=100_000_000:
                 raise NativeGoalReached(dict(file=str(self.goal_status),sha256=hashlib.sha256(raw).hexdigest(),
                     goal_hold_start_ros_ns=lo,goal_hold_end_ros_ns=hi,source='Original unmodified goal watcher; no EtP goal event fabricated'))
+            if row.get('reason')=='max_timeout' and row.get('benchmark_window',{}).get('valid')is True:
+                raise NativeWindowEnded()
 
         def refresh_phase(self,event):
             worker=getattr(self,'thread',None)
@@ -187,12 +189,15 @@ def selector_class(original):
             self.candidate_data={}
 
         def filter(self,q):
+            self.original_goal_reached()
             from random_view_search import point_passes,KnownOccupiedScreen
             from validate_visibility_oracle import fk_transform,sensor_margin,DEFAULT_JOINT_NAMES
             runtime=self.node._per_sensor_runtime
             if not hasattr(self,'occupied_screen'):self.occupied_screen=KnownOccupiedScreen(runtime)
             checker=getattr(runtime,'external_occlusion_check',None);owner=getattr(checker,'__self__',None)
             occupied,stamp=owner.snapshot()if owner is not None else(np.empty((0,3)),0.)
+            if occupied is None:
+                return dict(accepted=False,reason='original_occupied_snapshot_unavailable',map_stamp_s=float(stamp))
             if not self.occupied_screen(q,occupied):return dict(accepted=False,reason='original_known_occupied_screen')
             labels=self.gain.labels(q,self.unknown);G=int(labels.any(axis=1).sum());qmap=dict(zip(DEFAULT_JOINT_NAMES,q));geometry=None
             for sid in range(8):
