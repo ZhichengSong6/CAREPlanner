@@ -9,6 +9,14 @@ def check(kind,first=False,rehearsal=False):
     if not baseline.exists():errors.append('stock controller baseline missing before launch')
     elif sha(baseline)!=sha(R25/'controller/baseline.json')or json.loads(baseline.read_text()).get('fingerprint')!=CONTROLLER:
         errors.append('inherited stock controller baseline identity differs')
+    output_gate=OUT/'build/stock_output_gate.json'
+    if not output_gate.exists():errors.append('passive stock output audit receipt missing before launch')
+    elif sha(output_gate)!=sha(R25/'build/stock_output_gate.json'):
+        errors.append('passive stock output audit receipt differs')
+    else:
+        binding=json.loads(output_gate.read_text())
+        if not binding.get('passive_only')or not Path(binding['file']).exists()or sha(binding['file'])!=binding['sha256']:
+            errors.append('passive stock output audit library differs')
     if used is None:errors.append('no completed project scan')
     else:
         if used+4_000_000_000+10_000_000_000>100_000_000_000:errors.append('insufficient14GB start reserve')
