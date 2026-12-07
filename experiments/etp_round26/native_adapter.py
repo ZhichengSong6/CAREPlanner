@@ -35,8 +35,14 @@ def selector_class(original):
 
         def _update_actual_visibility_completion(self):
             # Arrival/10s ends an exploration option, not a visibility proof.
-            # Actual optical outcomes are measured by unchanged D3/D4 readers.
-            return
+            # Keep original live readiness edges, always incomplete. No optical
+            # success/FREE event is inferred from an EtP arrival or timeout.
+            if not self._c47_ready:return
+            now_s=rospy.Time.now().to_sec()
+            if now_s-self._last_visibility_check_s<1./self.visibility_check_rate:return
+            self._last_visibility_check_s=now_s
+            self._set_acquisition_completion(False)
+            self._publish_acquisition_summary([])
 
         def _ordered_obligations(self):
             lock=getattr(self,'_obligation_lock',None)

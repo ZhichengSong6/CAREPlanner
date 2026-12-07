@@ -33,6 +33,18 @@ def run(version):
     from etp_regime_adapter import manager_class
     from c4_4_verified_regime_manager_node import C44VerifiedRegimeManager
     Selector=selector_class(object);Port=Selector.NativePort
+    # Preserve the unchanged startup receiver proof. Publishing an incomplete
+    # status is required even before arm; it must never claim optical success.
+    idle=Selector.__new__(Selector);idle._c47_ready=True
+    idle._last_visibility_check_s=0.;idle.visibility_check_rate=10.
+    idle_events=[]
+    idle._set_acquisition_completion=lambda value:idle_events.append(('complete',value))
+    idle._publish_acquisition_summary=lambda rows:idle_events.append(('summary',rows))
+    old_time=rospy.Time.now;rospy.Time.now=staticmethod(lambda:rospy.Time.from_sec(10.))
+    try:
+        idle._update_actual_visibility_completion();idle._update_actual_visibility_completion()
+        assert idle_events==[('complete',False),('summary',[])]
+    finally:rospy.Time.now=old_time
     # Exercise the real constructor and actual O3 DLL/URDF paths while ROS
     # endpoints and thread starts are inert. This catches interface/type/path
     # failures before spending either of the two native rehearsal attempts.
@@ -114,6 +126,7 @@ def run(version):
         original_execution_safety_methods_inherited=inherited,execution_unsafe_wins=True,
         stale_phase_rejected=True,mode_ack_denies_unsafe_task=True,new_physical_trials=0,
         actual_constructor_with_inert_ROS=True,native_Bool_replan_schema=True,actual_oracle_paths_loaded=True,
+        original_periodic_incomplete_readiness_preserved=True,no_optical_success_fabricated=True,
         manifest_sha256=sha(build['manifest']),
         fixture_dependency_deployment_deltas=fallback_deltas,
         limitations='No native ROS round-trip/window tested. This does not qualify EtP for a task.'))
