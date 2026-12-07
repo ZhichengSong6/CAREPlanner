@@ -19,7 +19,8 @@ def check(kind,first=False,rehearsal=False):
         if not binding.get('passive_only')or not Path(binding['file']).exists()or sha(binding['file'])!=binding['sha256']:
             errors.append('passive stock output audit library differs')
     dependency_check=OUT/'checks/prearm_fixed_dependencies.json'
-    if not dependency_check.exists()or json.loads(dependency_check.read_text()).get('start_gate_source_sha256')!=sha(__file__):
+    dependency=json.loads(dependency_check.read_text())if dependency_check.exists()else{}
+    if dependency.get('passed')is not True or dependency.get('start_gate_source_sha256')!=sha(__file__):
         errors.append('prearm dependency fixture missing or stale')
     if used is None:errors.append('no completed project scan')
     else:
@@ -31,12 +32,14 @@ def check(kind,first=False,rehearsal=False):
     if kind!='GEN_load_only'and scope.exists():
         decision=json.loads(scope.read_text())
         if decision.get('pending')or decision.get('online_paused_by_user'):errors.append('D4 filter-scope decision or user online pause is pending')
-    if kind not in('F0L','AV-R','AV-G','AV-RG','GEN_load_only'):
-        errors.append('No qualified TB3 method; brake-stack starts forbidden')
+    if kind not in('F0L','AV-R','AV-G','AV-RG','EtP','GEN_load_only'):
+        errors.append('Round26 permits frozen F0L/AV and EtP rehearsal only; brake stacks forbidden')
         return dict(allowed=False,kind=kind,reasons=errors,disk=row)
     required={'F0L':['CB','DA','DA_RUNTIME'],'AV-R':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],
         'AV-G':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],'AV-RG':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],
+        'EtP':['CB','DA','DA_RUNTIME','DA_ETP'],
         'GEN_load_only':['GEN_C']}[kind]
+    if kind=='EtP'and not rehearsal:errors.append('EtP formal windows are not authorized in Round26')
     if not rehearsal and kind!='GEN_load_only':required=required+['RH_'+kind]
     for key in required:
         path=OUT/'qualification'/(key+'.json')
@@ -48,4 +51,17 @@ def check(kind,first=False,rehearsal=False):
                 errors.append('runtime audit receipt is stale or failed')
             elif any(sha(WORKTREE/r['file'])!=r['sha256']for r in value['rows']+value['additional_helpers']):
                 errors.append('runtime helper changed after its audit')
+        elif key=='DA_ETP':
+            q=json.loads(path.read_text());audit=Path(q['audit']);active=OUT/'ETP/active_build.json'
+            if not audit.exists()or sha(audit)!=q.get('audit_sha256')or not active.exists():
+                errors.append('EtP audit/active build binding missing or stale')
+            else:
+                selected=json.loads(active.read_text());manifest=Path(selected['manifest'])
+                if sha(manifest)!=q.get('manifest_sha256')or sha(manifest)!=selected.get('manifest_sha256'):
+                    errors.append('EtP manifest differs from its source audit')
+                else:
+                    m=json.loads(manifest.read_text());tree=Path(m['source_tree'])
+                    if any(sha(tree/rel)!=h for rel,h in m['changed_sources'].items()):errors.append('EtP enrolled source changed')
+                    geometry=m['EtP_geometry_library']
+                    if sha(geometry['file'])!=geometry['sha256']:errors.append('EtP geometry library changed')
     return dict(allowed=not errors,kind=kind,reasons=errors,disk=row)

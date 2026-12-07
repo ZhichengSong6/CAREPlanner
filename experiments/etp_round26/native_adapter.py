@@ -1,0 +1,308 @@
+"""EtP observation proposer using existing F0 publishers and actual outcomes.
+
+Unenrolled implementation: native overlay audit and R-EtP are still required.
+No actuator, confidence-map update, safety-hold or optical-success publisher.
+"""
+import hashlib,json,os,re,threading,time
+from pathlib import Path
+import numpy as np
+
+class NativeWindowEnded(Exception):pass
+class NativeGoalReached(Exception):
+    def __init__(self,evidence):self.evidence=evidence
+
+
+def selector_class(original):
+    if os.environ.get('CARE_ETP_BASELINE','false')!='true':raise RuntimeError('EtP is default off')
+    import rospy
+    from std_msgs.msg import String
+    from vbc_multi_deadline_obligation_impl import AccumulatedMultiDeadlineWaypointNode
+    from observation_event_trace import observation_token
+
+    class EtPSelector(original):
+        def __init__(self):
+            self._etp_driver=None
+            super().__init__()
+            # Candidate refresh is a selection policy. Fixed EtP options are
+            # not replaced by a learned refresh or an F0 blocker search.
+            self._activation_refresh=None
+            self._etp_driver=NativePort(self)
+
+        def _process_new_active_set(self):
+            # Keep raw blocker reception/audits intact; it does not choose an
+            # EtP goal. Native full-map signoff still checks every trajectory.
+            return
+
+        def _update_actual_visibility_completion(self):
+            # Arrival/10s ends an exploration option, not a visibility proof.
+            # Actual optical outcomes are measured by unchanged D3/D4 readers.
+            return
+
+        def _ordered_obligations(self):
+            lock=getattr(self,'_obligation_lock',None)
+            if lock is None:return []
+            with lock:return [dict(r)for r in self._obligations]
+
+    class NativePort:
+        def __init__(self,node):
+            from etp_policy import EtPPolicy
+            from a1_oracle import Oracle
+            from oracle_gain import OracleGain
+            from care_confidence_map.srv import QueryConfidenceSnapshot
+            self.node=node;self.oracle=Oracle();self.gain=OracleGain(self.oracle,os.environ['CARE_ETP_WORLD'])
+            self.policy=EtPPolicy(self.oracle.limits);self.cv=threading.Condition();self.pending=None
+            self.phase=None;self.sequence=0;self.contexts={};self.receipt=None;self.phase_reply=None;self.outcomes={}
+            self.unknown=None;self.map_identity=None;self.candidate_data={}
+            self.log_path=Path(os.environ['CARE_VISCDF_AUDIT_DIR'])/'etp_decisions.jsonl'
+            self.event_path=self.log_path.with_name('etp_progress.jsonl');self.event_lock=threading.Lock();self.event_sequence=0
+            self.worker_status='waiting_arm'
+            self.policy.audit_event=self.progress
+            record=json.loads((Path(os.environ['CARE_ROUND25_WINDOW_DIR'])/'prepared.json').read_text())
+            runtime=Path(record['folder'])/'baseline/fixed/runtime'
+            self.goal_status=runtime/'outputs/c5_5_vbc_gcdf_regime'/('phase_e_goal_'+record['window']['case']+'_live_'+record['tag'])/'run/goal_stop_status.json'
+            self.query=rospy.ServiceProxy(node.confidence_query_service+'_snapshot',QueryConfidenceSnapshot)
+            self.phase_pub=rospy.Publisher('/care_planner/etp/phase_request',String,queue_size=4)
+            self.replan_pub=rospy.Publisher('/care_planner/local_planner/replan_request',String,queue_size=4)
+            self.subs=[rospy.Subscriber('/care_planner/local_planner/candidate_trajectory/audit_context',String,self.context,queue_size=100),
+                rospy.Subscriber('/care_planner/verification_outcome',String,self.outcome,queue_size=100),
+                rospy.Subscriber('/care_planner/local_planner/summary',String,self.local_summary,queue_size=100),
+                rospy.Subscriber('/care_planner/etp/phase_reply',String,self.mode_reply,queue_size=4)]
+            self.phase_timer=rospy.Timer(rospy.Duration(1./node.rate),self.refresh_phase)
+            # Reuse the original compatibility metadata builder, but only in
+            # this EtP process and with a previously filtered fixed candidate.
+            import random_view_online
+            self.original_runtime_generate=random_view_online.runtime_generate
+            random_view_online.runtime_generate=self.fixed_candidate_metadata
+            self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
+
+        @staticmethod
+        def tokens(text):return dict(re.findall(r'([A-Za-z0-9_]+)=([^\s]+)',text))
+
+        def progress(self,event):
+            with self.event_lock:
+                self.event_sequence+=1
+                row=dict(event,event_sequence=self.event_sequence,pid=os.getpid(),ros_ns=rospy.Time.now().to_nsec(),monotonic_ns=time.monotonic_ns())
+                with self.event_path.open('a')as f:f.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
+
+        def original_goal_reached(self):
+            if not self.goal_status.exists():return
+            raw=self.goal_status.read_bytes()
+            try:row=json.loads(raw)
+            except ValueError:return
+            lo=row.get('goal_hold_start_ros_ns');hi=row.get('goal_hold_end_ros_ns')
+            if row.get('goal_reached')is True and type(lo)is int and type(hi)is int and hi-lo>=100_000_000:
+                raise NativeGoalReached(dict(file=str(self.goal_status),sha256=hashlib.sha256(raw).hexdigest(),
+                    goal_hold_start_ros_ns=lo,goal_hold_end_ros_ns=hi,source='Original unmodified goal watcher; no EtP goal event fabricated'))
+
+        def refresh_phase(self,event):
+            worker=getattr(self,'thread',None)
+            self.progress(dict(kind='actor_heartbeat',sequence=self.policy.sequence,worker_status=self.worker_status,
+                worker_thread_alive=bool(worker is not None and worker.is_alive())))
+            if self.phase is not None:
+                self.phase_pub.publish(String(data=json.dumps(dict(sequence=self.sequence,phase=self.phase,stamp_ns=rospy.Time.now().to_nsec()))))
+
+        def mode_reply(self,message):
+            try:r=json.loads(message.data)
+            except ValueError:return
+            with self.cv:
+                if r.get('sequence')==self.sequence and r.get('phase')==self.phase:self.phase_reply=r;self.cv.notify_all()
+
+        def context(self,message):
+            try:r=json.loads(message.data);raw=int(r['raw_candidate_stamp_ns'])
+            except (ValueError,KeyError,TypeError):return
+            with self.cv:
+                self.contexts[raw]=r
+                while len(self.contexts)>1000:self.contexts.pop(next(iter(self.contexts)))
+                if raw in self.outcomes:self._consume_outcome(raw,self.outcomes[raw])
+
+        def matches(self,raw):
+            context=self.contexts.get(raw);request=self.pending
+            if not context or not request or raw<request['stamp_ns']:return False
+            return (not context.get('repair')and not context.get('probe'))if request['phase']=='goal'else context.get('observation_token')==request['token']
+
+        def outcome(self,message):
+            r=self.tokens(message.data)
+            try:raw=int(r.get('raw_candidate_stamp_ns',0))
+            except ValueError:return
+            with self.cv:
+                self.outcomes[raw]=message.data
+                while len(self.outcomes)>1000:self.outcomes.pop(next(iter(self.outcomes)))
+                self._consume_outcome(raw,message.data)
+
+        def _consume_outcome(self,raw,text):
+            if self.receipt is not None or not self.matches(raw):return
+            r=self.tokens(text)
+            positive=r.get('result')=='safe'and r.get('safety_gate')=='vbc'and r.get('committed')=='1'
+            negative=r.get('result')in('unsafe','timeout','error')and r.get('committed')=='0'
+            if positive or negative:
+                self.receipt=dict(accepted=positive,signoff_identity=r,motion_authorized=positive,
+                    actual_native_outcome=text,raw_candidate_stamp_ns=raw)
+                self.cv.notify_all()
+
+        def local_summary(self,message):
+            r=self.tokens(message.data)
+            with self.cv:
+                if not self.pending or self.receipt is not None:return
+                if rospy.Time.now().to_nsec()<self.pending['stamp_ns']:return
+                matching=(r.get('repair')=='0'and r.get('probe')=='0')if self.phase=='goal'else r.get('observation_token')==self.pending['token']
+                # A native solver terminal failure is an unsuccessful route
+                # attempt, never an execution or admission certificate.
+                fresh_query=int(r.get('query_ros_time_ns','0'))>=self.pending['stamp_ns']
+                if matching and fresh_query and r.get('event','').startswith('aborted_'):
+                    self.receipt=dict(accepted=False,reason='native_solver_terminal_failure',native_summary=message.data,motion_authorized=False)
+                    self.cv.notify_all()
+
+        def snapshot(self):
+            from care_confidence_map.srv import QueryConfidenceSnapshotRequest
+            from geometry_msgs.msg import Point
+            shape=(38,38,23);grid=np.indices(shape).reshape(3,-1).T*.05+[-.95,-.95,0.]
+            request=QueryConfidenceSnapshotRequest(points=[Point(*p)for p in grid],minimum_confidence=.5,horizon_s=0.)
+            reply=self.query(request)
+            if not reply.valid or reply.clock_fault or reply.frame!='base_link' or tuple(reply.grid_size)!=shape:
+                raise RuntimeError('Invalid actual map snapshot')
+            if reply.resolution!=.05 or not 0<=(rospy.Time.now()-reply.snapshot_stamp).to_sec()<=.1:
+                raise RuntimeError('Stale/different native map')
+            confidence=np.asarray(reply.confidence_now);occupied=np.asarray(reply.occupancy)
+            if len(confidence)!=len(grid)or len(occupied)!=len(grid)or not np.isfinite(confidence).all()or not np.isfinite(occupied).all():
+                raise RuntimeError('Incomplete actual map snapshot')
+            unknown=np.asarray(reply.inside_map).astype(bool)&(confidence<.5)&(occupied<=.5)
+            self.unknown=grid[unknown];self.map_identity=dict(instance=reply.instance,epoch=int(reply.epoch),revision=int(reply.revision),
+                snapshot_stamp_ns=reply.snapshot_stamp.to_nsec(),map_update_stamp_ns=reply.map_update_stamp.to_nsec(),consumed_ros_ns=rospy.Time.now().to_nsec())
+            self.candidate_data={}
+
+        def filter(self,q):
+            from random_view_search import point_passes,KnownOccupiedScreen
+            from validate_visibility_oracle import fk_transform,sensor_margin,DEFAULT_JOINT_NAMES
+            runtime=self.node._per_sensor_runtime
+            if not hasattr(self,'occupied_screen'):self.occupied_screen=KnownOccupiedScreen(runtime)
+            checker=getattr(runtime,'external_occlusion_check',None);owner=getattr(checker,'__self__',None)
+            occupied,stamp=owner.snapshot()if owner is not None else(np.empty((0,3)),0.)
+            if not self.occupied_screen(q,occupied):return dict(accepted=False,reason='original_known_occupied_screen')
+            labels=self.gain.labels(q,self.unknown);G=int(labels.any(axis=1).sum());qmap=dict(zip(DEFAULT_JOINT_NAMES,q));geometry=None
+            for sid in range(8):
+                ids=np.flatnonzero(labels[:,sid])
+                if not len(ids):continue
+                frame=fk_transform(runtime.sensor_chains[sid],qmap)
+                inside=[i for i in ids if sensor_margin(self.unknown[i],frame,runtime.nom_hfov,runtime.nom_vfov,runtime.nom_z_min,runtime.nom_z_max)[0]>=0]
+                if not inside:continue
+                tested=self.unknown[inside];batch=runtime._candidate_geometry(tested,q,sid)
+                passes=point_passes(runtime,batch)
+                if not any(passes):continue
+                point=tested[np.flatnonzero(passes)[0]][None];geometry=runtime._candidate_geometry(point,q,sid)
+                if geometry['accepted']:
+                    self.candidate_data[tuple(q)]=dict(G=G,point=point,sensor=sid,geometry=geometry)
+                    return dict(accepted=True,sensor=sid,witness=point[0].tolist(),native_filter_receipt=geometry.get('audit_filter_receipt'),
+                        scope='Global UNKNOWN witness; not a task-blocking cell')
+            return dict(accepted=False,reason='no_original_filter_accepted_global_UNKNOWN_witness',O3_gain=G)
+
+        def fixed_candidate_metadata(self,runtime,points,q_zero,branch_seed=None):
+            from validate_visibility_oracle import DEFAULT_SENSOR_FRAMES
+            row=self.fixed;sid=row['sensor'];q=row['q'];g=row['geometry']
+            if not np.array_equal(points,row['point']):raise RuntimeError('EtP witness binding changed')
+            return dict(enabled=True,accepted=True,selected_sensor_id=sid,selected_sensor_frame=DEFAULT_SENSOR_FRAMES[sid],
+                selected_rank=row['rank'],selected_q_vis=q.tolist(),selected_joint_mask=[1.]*7,
+                selected_filter_receipt=g['audit_filter_receipt'],ranking=[sid],rejected_sensor_ids=[],
+                attempts=[dict(sensor_id=sid,q_candidate=q.tolist(),geometry=g)],compute_ms=0.,config=dict(EtP=True),
+                visibility_backend='EtP_O3_gain',value_kind='non_neural_native_filter_witness')
+
+        def signed_option(self,candidate=None):
+            self.original_goal_reached()
+            node=self.node
+            with node._schedule_publish_lock,node._obligation_lock:
+                previous=[dict(r)for r in node._obligations]
+                node._obligations=[];node._repair_stack=[]
+                if candidate is not None:
+                    q=np.asarray(candidate['q']);data=self.candidate_data[tuple(q)]
+                    self.fixed=dict(data,q=q,rank=1)
+                    with node._lock:trajectory,received,source=node._preferred_trajectory_locked()
+                    if trajectory is None:return dict(accepted=False,reason='native_reference_missing')
+                    region=dict(points=data['point'],centroid=data['point'][0],keys=tuple(node._cell_key(p)for p in data['point']))
+                    epoch=trajectory.header.stamp.to_sec()
+                    if epoch<=0:epoch=received.to_sec()if received is not None else rospy.Time.now().to_sec()
+                    # The original metadata builder subtracts the reference
+                    # epoch and its existing safety margin. Keep that real
+                    # epoch while giving this newly chosen option a fresh10s
+                    # steering deadline; never reuse an expired old deadline.
+                    sweep=rospy.Time.now().to_sec()-epoch+10.+node.safety_margin_s
+                    ob=AccumulatedMultiDeadlineWaypointNode._generate_new_obligation(node,region,trajectory,sweep,received,'EtP_global_UNKNOWN_gain')
+                    node._obligations=[ob];node._repair_stack=[ob['id']];token=observation_token(ob)
+                else:token=None
+            self.sequence+=1;self.phase='goal'if candidate is None else'exploration';self.phase_reply=None
+            with self.cv:
+                self.receipt=None;self.pending=dict(phase=self.phase,stamp_ns=rospy.Time.now().to_nsec(),token=token)
+            node._publish_schedule();self.refresh_phase(None)
+            self.replan_pub.publish(String(data='reason=EtP_registered_option sequence='+str(self.sequence)))
+            with self.cv:
+                while not rospy.is_shutdown()and self.receipt is None:
+                    self.original_goal_reached()
+                    if self.phase_reply is not None and not self.phase_reply['accepted']:
+                        self.receipt=dict(accepted=False,reason='native_regime_declined_option',mode_reply=self.phase_reply);break
+                    self.cv.wait(.05)
+                if self.receipt is None:raise NativeWindowEnded()
+                result=self.receipt;self.pending=None
+            active=self.policy.active
+            can_resume=bool(active is not None and rospy.Time.now().to_sec()-active['accepted_sim_s']<10. and
+                np.max(abs(self.node._latest_measured_q-np.asarray(active['q'])))>.05)
+            if candidate is None and not result['accepted']and previous and can_resume:
+                # A failed task probe does not erase the active exploration
+                # target or reset its10s clock. Native replanning/signoff still
+                # gates any resumed motion under the new scheduling epoch.
+                with node._schedule_publish_lock,node._obligation_lock:
+                    node._obligations=previous;node._repair_stack=[r['id']for r in previous]
+                self.sequence+=1;self.phase='exploration';self.refresh_phase(None);node._publish_schedule()
+            return result
+
+        def clear_exploration_proposal(self):
+            with self.node._schedule_publish_lock,self.node._obligation_lock:
+                self.node._obligations=[];self.node._repair_stack=[]
+            self.node._publish_schedule();self.node._publish_state()
+
+        def loop(self):
+            from std_msgs.msg import Bool
+            journal=Path(os.environ['CARE_ROUND25_WINDOW_DIR'])/'arm_events.jsonl'
+            decision_started=time.perf_counter_ns()
+            try:
+                while not rospy.is_shutdown():
+                    self.original_goal_reached()
+                    if journal.exists()and any(json.loads(l).get('event')=='arm_emitted'for l in journal.read_text().splitlines()):break
+                    time.sleep(.05)
+                self.worker_status='running'
+                while not rospy.is_shutdown():
+                    self.original_goal_reached()
+                    measured=self.node._activation_measured_state
+                    if measured is None or not 0<=rospy.Time.now().to_sec()-measured[2]<=.15:
+                        time.sleep(.01);continue
+                    decision_started=time.perf_counter_ns();self.snapshot();q=measured[0].copy()
+                    result=self.policy.decide(q,lambda:rospy.Time.now().to_sec(),self.map_identity,
+                        self.signed_option,self.filter,lambda pose,m:self.candidate_data[tuple(pose)]['G'],self.signed_option,
+                        lambda target:np.max(abs(self.node._latest_measured_q-np.asarray(target)))<=.05)
+                    if result['action']in('exploration_exhausted_hold','no_signed_exploration_hold'):
+                        self.clear_exploration_proposal()
+                    result['policy_wall_s']=result['wall_s'];result['wall_s']=(time.perf_counter_ns()-decision_started)/1e9
+                    with self.log_path.open('a')as f:f.write(json.dumps(result,separators=(',',':'),allow_nan=False)+'\n')
+                    rospy.sleep(1./self.node.rate)
+            except NativeGoalReached as exc:
+                self.worker_status='native_goal_reached'
+                self.clear_exploration_proposal();self.sequence+=1;self.phase='goal';self.refresh_phase(None)
+                self.progress(dict(kind='original_goal_reached',sequence=self.policy.sequence,evidence=exc.evidence))
+                with self.log_path.open('a')as f:f.write(json.dumps(dict(action='native_goal_reached',complete=True,
+                    sequence=self.policy.sequence,native_watch_evidence=exc.evidence,wall_s=(time.perf_counter_ns()-decision_started)/1e9))+'\n')
+            except (NativeWindowEnded,rospy.ROSInterruptException):
+                self.worker_status='window_closed'
+                self.progress(dict(kind='window_end_right_censor',sequence=self.policy.sequence,
+                    scope='Natural window end; all completed candidate/filter/gain/signoff events remain recorded. Outstanding work is not assigned a fabricated value.'))
+            except Exception as exc:
+                self.worker_status='failed'
+                self.phase=None
+                marker=Path(os.environ['CARE_ROUND25_WINDOW_DIR'])/'diagnostic_abort.json'
+                try:
+                    with marker.open('x')as f:
+                        json.dump(dict(reason='EtP_actor_exception',error=repr(exc),diagnostic_abort=True,
+                            event_sim_ns=rospy.Time.now().to_nsec(),source='EtP decision actor; original external supervisor handles stop'),f)
+                        f.flush();os.fsync(f.fileno())
+                except FileExistsError:pass
+                with self.log_path.open('a')as f:f.write(json.dumps(dict(error=repr(exc),complete=False,ros_ns=rospy.Time.now().to_nsec()))+'\n')
+                rospy.logerr('EtP incomplete decision retained: %s',exc)
+
+    EtPSelector.NativePort=NativePort
+    return EtPSelector

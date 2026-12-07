@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGED={
+ 'harness/round22_runtime.py':'EtP-only default-off actor/world/cache binding; same four frozen actor source/binary/config values. No brake or native safety rule changes.',
  'window_supervisor.py':'Vectorize passive command-interval checks instead of repeated Python iteration over2s history. Same h/200ms/geometry/input checks and hold actions; all new late records checked before pruning; native actor safety unchanged.',
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
  'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
@@ -13,6 +14,8 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'check_start_gate.py':'Pure missing/complete/failed dependency fixtures plus EtP formal denial. Does not launch ROS, clear stops or modify real controller receipts.',
+ 'etp_records.py':'Validate actual EtP candidate/score/native-signoff journals; explicit natural60s right censoring preserves unfinished stage identity, actor exceptions fail. No invented gain or permission to move.',
  'check_vector_supervisor.py':'Offline synthetic interval equivalence,unchanged safety predicates and actual-record component timing; no new Gazebo trial.',
  'facility_exclusion.py':'One hash-bound independently safe early observer-abort replacement under inherited rules; original formal quota remains charged, raw retained. Cannot exclude a valid finalized outcome.',
  'partial_window_review.py':'Independent1ms causal-map/emitter review of an aborted interval, explicitly not a60s outcome; actual safety violations create retained global stop.',

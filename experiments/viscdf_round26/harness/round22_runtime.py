@@ -13,8 +13,9 @@ def install(root,runtime,row,controls):
     mode=row['report_stack']
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_AV_NO_VIEW_SEARCH=str(mode=='AV-N').lower(),CARE_AV_ANALYTIC_SCORE=str(mode=='AV-A').lower(),
-        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG')).lower(),
-        CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG')).lower(),
+        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG','EtP')).lower(),
+        CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG','EtP')).lower(),
+        CARE_ETP_BASELINE=str(mode=='EtP').lower(),
         CARE_AV_SCOPE_VERSION='2',
         CARE_SENSOR_WRITE_AUDIT_LOG='true',CARE_SENSOR_WRITE_AUDIT_DIR=str(folder/'sensor_write_audit'),
         CARE_ROUND25_STACK=mode,CARE_BACKEND_AUDIT_FILE=str(folder/'viscdf_audit/backend.jsonl'))
@@ -55,6 +56,9 @@ def install(root,runtime,row,controls):
     world=after.find('world');plugin=ET.SubElement(world,'plugin',dict(name='round25_readonly_physics',filename=str(ROOT/'.runtime_tmp/viscdf_round22/libround22_physics.so')))
     ET.SubElement(plugin,'trace_file').text=str(folder/'physics.bin')
     dest=runtime/'outputs'/('round25_'+row['scene']+'.world');dest.parent.mkdir(exist_ok=True);after.write(dest)
+    if mode=='EtP':
+        native=json.loads((OUT/'c'/row['native_record']).read_text())
+        env.update(CARE_ETP_WORLD=str(dest),CARE_ETP_NATIVE_CACHE=native['EtP_native_cache'])
     world.remove(plugin)
     if ET.tostring(after.getroot())!=ET.tostring(before.getroot()):raise RuntimeError('Observer changed physical world')
     scenes['configurations'][row['scene']].update(world=str(dest),world_sha256=sha(dest));save(scenesfile,scenes)

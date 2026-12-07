@@ -18,6 +18,8 @@ def row_from(plan,index):
 
 def register(cohort=None):
     cohort=cohort or os.environ.get('CARE_ROUND25_COHORT','REP');plans=[]
+    if cohort=='ETP'and registration_file(cohort).exists():
+        return json.loads(registration_file(cohort).read_text())['rows']
     if cohort=='REP':
         source=OUT/'ORD/repeat_order.json';order=json.loads(source.read_text())
         for p in order['rows']:
@@ -28,7 +30,11 @@ def register(cohort=None):
     elif cohort=='RH':
         plans=[dict(case='010',scene='baseline',repeat=1,group='rf',report_group='R-F0L',
             report_stack='F0L',rehearsal='R-F0L')];binding=sha(OUT/'protocol.json')
-    elif cohort=='ETP':raise RuntimeError('EtP registration requires completed audited build first')
+    elif cohort=='ETP':
+        selection=json.loads((OUT/'ETP/active_build.json').read_text());manifest=Path(selection['manifest'])
+        if sha(manifest)!=selection['manifest_sha256']:raise RuntimeError('EtP active build changed')
+        plans=[dict(case='010',scene='baseline',repeat=1,group='etp',report_group='R-EtP',report_stack='EtP',rehearsal='R-EtP')]
+        binding=sha(OUT/'ETP/preregistration.json')
     else:
         source=OUT/'GEN/final_manifest.json';data=json.loads(source.read_text())
         from verify_gen import loading_matches
@@ -52,6 +58,8 @@ def register(cohort=None):
                 generated_version=data['version'],GEN_C_passed=True,generated_manifest_sha256=sha(source)))
         binding=sha(source)
     rows=[row_from(plan,i)for i,plan in enumerate(plans)]
+    if cohort=='ETP':
+        for row in rows:row.update(runtime_build_dir=str(Path(json.loads(manifest.read_text())['source_tree']).parent),native_record=manifest.name)
     immutable(registration_file(cohort),dict(round=26,cohort=cohort,rows=rows,
         source_binding_sha256=binding,formal_start_limit=92,non_motion_start_limit=10,
         test_task_windows_forbidden=True,brake_stacks_forbidden=True))

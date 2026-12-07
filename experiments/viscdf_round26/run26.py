@@ -13,6 +13,8 @@ def run(cohort,index,attempt):
     from launch_evidence import counts
     from start_gate import check
     c=counts();gate=check(row['report_stack'],first=c['formal']==0 and not row.get('rehearsal'),rehearsal=bool(row.get('rehearsal')))
+    if cohort=='ETP'and sum(r['tag'].startswith('c636etp')for r in c['rows'])>=2:
+        raise RuntimeError('R-EtP maximum2 actual starts reached')
     if c['pending']or c['formal']>=92 or c['non_motion']>=10 or not gate['allowed']:
         raise RuntimeError('Outer preflight stopped before launcher: '+str(gate['reasons']))
     reg=OUT/'windows'/('preregistration_'+cohort+'.json')

@@ -1,0 +1,97 @@
+"""EtP adapter interval/ownership fixtures; no ROS master or trial starts."""
+import argparse,sys,threading,types
+from round26_common import *
+
+
+def run(version):
+    build=json.loads((OUT/'ETP/builds'/(version+'.json')).read_text())
+    manifest=json.loads(Path(build['manifest']).read_text());tree=Path(manifest['source_tree'])
+    fallback=ROOT/'.runtime_tmp/c636ra002e2retry1/baseline/fixed/runtime'
+    # Complete dependency fallback: original99e0a9b plus already audited
+    # per-window observer/launcher plumbing. Never execute those launchers.
+    base=json.loads((OUT/'c/native_F0L_scope2.json').read_text())
+    deployment_only={'src/arm_description/launch/gazebo_maixsense_world.launch',
+        'src/care_visibility_cdf/scripts/observation_research_trace.py',
+        'scripts/run_phase_e_case001_r1_mainline.sh','scripts/wait_for_phase_d_goal.py',
+        'scripts/run_phase_c4_4_verified_regime_smoke.sh','scripts/run_and_pack_c5_5_vbc_gcdf_regime.sh'}
+    fallback_deltas=[]
+    for relative,wanted in base['changed_sources'].items():
+        if sha(FROZEN_AVX/relative)!=wanted:raise RuntimeError('Frozen source changed')
+        actual=sha(fallback/relative)
+        if actual!=wanted:
+            if relative not in deployment_only:raise RuntimeError('Unexpected fixture fallback difference')
+            fallback_deltas.append(dict(file=relative,sha256=actual,scope='Previously audited private deployment observer/launcher'))
+    for p in (tree/'src/care_visibility_cdf/scripts',tree/'src/egocentric_arm_planner/scripts',
+              fallback/'src/care_visibility_cdf/scripts',fallback/'src/egocentric_arm_planner/scripts',
+              fallback/'src/care_confidence_map/scripts',ROOT/'devel/lib/python3/dist-packages',Path('/opt/ros/noetic/lib/python3/dist-packages')):
+        sys.path.append(str(p))
+    sys.path.append('/usr/lib/python3/dist-packages')
+    os.environ.update(CARE_ETP_BASELINE='true',ROS_PACKAGE_PATH=str(fallback/'src')+':/opt/ros/noetic/share')
+    import rospy
+    from std_msgs.msg import String
+    from etp_native_adapter import selector_class
+    from etp_regime_adapter import manager_class
+    from c4_4_verified_regime_manager_node import C44VerifiedRegimeManager
+    Selector=selector_class(object);Port=Selector.NativePort
+    port=Port.__new__(Port);port.cv=threading.Condition();port.contexts={};port.outcomes={};port.receipt=None
+    port.phase='goal';port.pending=dict(phase='goal',stamp_ns=100,token=None)
+    safe='result=safe safety_gate=vbc committed=1 raw_candidate_stamp_ns=200 execution_stamp_ns=300'
+    port.outcome(String(data=safe));assert port.receipt is None
+    port.context(String(data=json.dumps(dict(raw_candidate_stamp_ns='200',repair=False,probe=False))))
+    assert port.receipt['accepted']and port.receipt['raw_candidate_stamp_ns']==200
+    port.receipt=None;port.phase='exploration';port.pending=dict(phase='exploration',stamp_ns=500,token='care_obs_v1_correct')
+    port.context(String(data=json.dumps(dict(raw_candidate_stamp_ns='600',repair=True,probe=False,observation_token='care_obs_v1_wrong'))))
+    port.outcome(String(data='result=safe safety_gate=vbc committed=1 raw_candidate_stamp_ns=600 execution_stamp_ns=700'))
+    assert port.receipt is None
+    port.context(String(data=json.dumps(dict(raw_candidate_stamp_ns='400',repair=True,observation_token='care_obs_v1_correct'))))
+    port.outcome(String(data='result=safe safety_gate=vbc committed=1 raw_candidate_stamp_ns=400 execution_stamp_ns=700'))
+    assert port.receipt is None
+    port.context(String(data=json.dumps(dict(raw_candidate_stamp_ns='800',repair=True,observation_token='care_obs_v1_correct'))))
+    port.outcome(String(data='result=unsafe safety_gate=vbc committed=0 raw_candidate_stamp_ns=800'))
+    assert port.receipt['accepted']is False
+    Manager=manager_class(C44VerifiedRegimeManager)
+    inherited=['_timer_cb','_execution_summary_cb','_drain_execution_audits_locked','_candidate_outcome_cb','_tracker_summary_cb']
+    assert all(getattr(Manager,name)is getattr(C44VerifiedRegimeManager,name)for name in inherited)
+    calls=[]
+    class Dummy:
+        NORMAL='NORMAL';REPAIR='REPAIR';PROBE_NORMAL='PROBE'
+        def _transition_locked(self,state,reason,now):self.state=state;calls.append((state,reason))
+        @staticmethod
+        def _fresh(stamp,now,bound):return 0<=(now-stamp).to_sec()<=bound
+    Mode=manager_class(Dummy);m=Mode.__new__(Mode)
+    m._lock=threading.RLock();m._etp_phase=None;m._etp_stamp=None;m._etp_sequence=0;m.input_timeout=.25
+    m.execution_last_unsafe=False;m.vbc_unsafe_execution_stamp_ns=0;m.tracker_execution_stamp_ns=1;m.execution_ready=True;m.state='NORMAL'
+    replies=[];m._etp_reply=types.SimpleNamespace(publish=lambda value:replies.append(json.loads(value.data)))
+    old=rospy.Time.now;rospy.Time.now=staticmethod(lambda:rospy.Time.from_sec(10.))
+    try:
+        m._etp_request(String(data=json.dumps(dict(sequence=1,phase='exploration',stamp_ns=10_000_000_000))))
+        assert m.state=='REPAIR'and replies[-1]['accepted']
+        m.execution_last_unsafe=True
+        m._etp_request(String(data=json.dumps(dict(sequence=2,phase='goal',stamp_ns=10_000_000_000))))
+        assert m.state=='REPAIR'and not replies[-1]['accepted']
+        m.execution_last_unsafe=False;m._etp_phase='goal';m._etp_stamp=rospy.Time.now();m.state='NORMAL'
+        m._transition_locked('REPAIR','execution_committed_unsafe',rospy.Time.now())
+        assert m.state=='REPAIR'and m._etp_phase is None
+        before=len(calls)
+        m._etp_request(String(data=json.dumps(dict(sequence=3,phase='goal',stamp_ns=9_000_000_000))))
+        assert len(calls)==before
+    finally:rospy.Time.now=old
+    os.environ['CARE_ETP_BASELINE']='false'
+    try:manager_class(Dummy)
+    except RuntimeError:pass
+    else:raise RuntimeError('EtP should be default off')
+    save(OUT/'ETP/checks'/(version+'_adapters.json'),dict(passed=True,default_off=True,
+        verdict_before_context_bound=True,wrong_target_ignored=True,old_candidate_ignored=True,
+        original_execution_safety_methods_inherited=inherited,execution_unsafe_wins=True,
+        stale_phase_rejected=True,mode_ack_denies_unsafe_task=True,new_physical_trials=0,
+        manifest_sha256=sha(build['manifest']),
+        fixture_dependency_deployment_deltas=fallback_deltas,
+        limitations='No native ROS round-trip/window tested. This does not qualify EtP for a task.'))
+    print('EtP adapter fixtures PASS; native rehearsal still required',flush=True)
+
+
+if __name__=='__main__':
+    from host_control import paused_GEN
+    p=argparse.ArgumentParser();p.add_argument('version');a=p.parse_args()
+    with paused_GEN('Offline EtP adapter ownership/interval fixtures; no Gazebo'):
+        with allocation('EtP nonphysical adapter fixtures'):run(a.version)

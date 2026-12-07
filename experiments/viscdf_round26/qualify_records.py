@@ -133,10 +133,10 @@ def qualify(tag):
         for key,value in roles.items():
             columns[key]=type(result.get(key))is int and result[key]==value
             if not columns[key]:errors.append('V1 role counter mismatch '+key)
-        if mode in('AV-R','AV-RG')and roles['selection_VisCDF_queries']!=0:errors.append('Random selection queried V1')
-        if mode in('AV-G','AV-RG')and roles['guidance_VisCDF_queries']!=0:errors.append('Geometry guidance queried V1')
-        if controls.get('CARE_AV_RANDOM_VIEW')!=str(mode in('AV-R','AV-RG')).lower():errors.append('Random selection flag differs from registered mode')
-        if controls.get('CARE_AV_GEOMETRIC_GUIDANCE')!=str(mode in('AV-G','AV-RG')).lower():errors.append('Geometry guidance flag differs from registered mode')
+        if mode in('AV-R','AV-RG','EtP')and roles['selection_VisCDF_queries']!=0:errors.append('Non-neural selection queried V1')
+        if mode in('AV-G','AV-RG','EtP')and roles['guidance_VisCDF_queries']!=0:errors.append('Geometry guidance queried V1')
+        if controls.get('CARE_AV_RANDOM_VIEW')!=str(mode in('AV-R','AV-RG','EtP')).lower():errors.append('Native compatibility flag differs from registered mode')
+        if controls.get('CARE_AV_GEOMETRIC_GUIDANCE')!=str(mode in('AV-G','AV-RG','EtP')).lower():errors.append('Geometry guidance flag differs from registered mode')
         if registry['rows'][prepared['index']].get('rehearsal'):
             if mode=='AV-R'and roles['guidance_VisCDF_queries']==0:errors.append('AV-R rehearsal did not exercise original V1 guidance')
             if mode=='AV-G'and roles['selection_VisCDF_queries']==0:errors.append('AV-G rehearsal did not exercise original V1 selection')
@@ -146,6 +146,11 @@ def qualify(tag):
     if mode=='AV-N':
         if emissions:errors.append('AV-N emitted an observation target')
         if controls.get('CARE_AV_NO_VIEW_SEARCH')!='true':errors.append('AV-N switch was not active')
+    if mode=='EtP':
+        if controls.get('CARE_ETP_BASELINE')!='true':errors.append('EtP switch not active')
+        from etp_records import qualify as etp_qualify
+        etp=etp_qualify(folder,lo,hi)
+        if not etp['qualified']:errors+=etp['errors']
     if mode=='AV-A':
         backend=read(folder/'viscdf_audit/backend.jsonl')
         if not backend or any(r.get('neural_loads',0) or r.get('neural_forwards',0) for r in backend):errors.append('AV-A used a neural scoring backend')
