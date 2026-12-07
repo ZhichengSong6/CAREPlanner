@@ -162,6 +162,15 @@ def run(historical_only=False):
     pkg=Package();pkg.folder.mkdir(parents=True,exist_ok=True)
     for path in(OUT/'protocol.json',OUT/'ORD/repeat_order.json',OUT/'STAT/preregistration.json',R22/'A1/model.json'):
         pkg.source(path)
+    # Append-only narrative corrections retain the original packet/cause SHA;
+    # actual D4 counts and all scientific outcomes remain unchanged.
+    for path in sorted((OUT/'failure_cause_corrections').glob('*.json')):
+        correction=json.loads(pkg.source(path).read_text())
+        tag=correction['tag']
+        if sha(OUT/'failure_causes'/(tag+'.json'))!=correction['original_cause_sha256']:
+            raise RuntimeError('Original corrected attribution changed')
+        if sha(OUT/'VisCDF_online'/tag/'D4.json')!=correction['D4_sha256']:
+            raise RuntimeError('Attribution correction D4 binding changed')
     accuracy(pkg);latency(pkg);quality(pkg);completed_windows(pkg,verify_packets=not historical_only)
     if not historical_only:
         import statistics26
