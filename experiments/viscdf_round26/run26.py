@@ -1,0 +1,57 @@
+"""One registered Round26 window; pause GEN in RAM, never retry a result."""
+import argparse,signal,subprocess,sys
+from round26_common import *
+from host_control import paused_GEN
+
+def tag_for(row,attempt):
+    scene={'baseline':'e','detour_box':'d','nonblocking_box':'n'}[row['scene']]
+    return 'c636'+row['group'].lower()+row['case']+scene+str(row['repeat'])+('retry'+str(attempt-1)if attempt>1 else'')
+
+def run(cohort,index,attempt):
+    from register_windows import register
+    row=register(cohort)[index];tag=tag_for(row,attempt);folder=OUT/'windows'/tag
+    from launch_evidence import counts
+    from start_gate import check
+    c=counts();gate=check(row['report_stack'],first=c['formal']==0 and not row.get('rehearsal'),rehearsal=bool(row.get('rehearsal')))
+    if c['pending']or c['formal']>=92 or c['non_motion']>=10 or not gate['allowed']:
+        raise RuntimeError('Outer preflight stopped before launcher: '+str(gate['reasons']))
+    reg=OUT/'windows'/('preregistration_'+cohort+'.json')
+    for p in(OUT/'windows').glob('*/prepared.json'):
+        d=json.loads(p.read_text())
+        if d['index']!=index or d['environment'].get('CARE_ROUND25_REGISTRATION_FILE')!=str(reg):continue
+        classification=p.parent/'launch_classification.json'
+        if classification.exists()and json.loads(classification.read_text())['category']=='formal':
+            raise RuntimeError('A valid formal result already exists; never rerun it')
+    base=Path(__file__).resolve().parent;monitor=None;child=None
+    folder.mkdir(parents=True,exist_ok=True)
+    with paused_GEN('Round26 '+cohort+' index'+str(index)+' '+tag):
+        monitor=subprocess.Popen([sys.executable,'-u',str(base/'host_monitor.py'),str(folder),str(os.getpid())],start_new_session=True)
+        try:
+            deadline=time.monotonic()+10
+            while not(folder/'host_census_live.json').exists():
+                if monitor.poll()is not None or time.monotonic()>deadline:raise RuntimeError('Host census not ready')
+                time.sleep(.05)
+            if json.loads((folder/'host_census_live.json').read_text())['errors']:raise RuntimeError('Host not exclusive before launcher')
+            env=dict(os.environ,CARE_ROUND25_COHORT=cohort)
+            child=subprocess.Popen([sys.executable,'-u',str(base/'run_registered_window.py'),str(index),'--cohort',cohort,'--attempt',str(attempt)],env=env,start_new_session=True)
+            code=child.wait();child=None
+            if code:raise RuntimeError('Window/qualification failed; preserve raw and review, no automatic retry')
+            from host_monitor import summarize
+            host=summarize(folder)
+            if host['background_compute_present']or host['max_census_gap_s']>4:raise RuntimeError('Host exclusivity evidence failed')
+            save(folder/'HOST.json',host)
+            result=json.loads((folder/'result.json').read_text())
+            if result['reached']:
+                from paper_bundle import prepare,replay,retire
+                prepare(26,tag);replay(26,tag);retire(26,tag)
+            print('Round26 completed',cohort,index,tag,'repeat',row['repeat'],'reached',result['reached'],flush=True)
+        finally:
+            if child is not None and child.poll()is None:
+                os.killpg(child.pid,signal.SIGINT)
+                try:child.wait(timeout=20)
+                except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGTERM);child.wait(timeout=10)
+            if monitor is not None and monitor.poll()is None:
+                os.killpg(monitor.pid,signal.SIGINT);monitor.wait(timeout=10)
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('cohort',choices=['REP','GEN','RH','ETP']);p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.cohort,a.index,a.attempt)

@@ -1,0 +1,62 @@
+"""Continuous external host census; no planner or ROS input modification."""
+import argparse,signal
+from host_control import process,checked_pause,PAUSE
+from round26_common import *
+
+def descendants(rows,leaders):
+    keep=set(leaders);again=True
+    while again:
+        old=len(keep);keep.update(r['pid']for r in rows if r['ppid']in keep);again=len(keep)!=old
+    return keep
+
+def run(folder,owner):
+    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);active=True;previous={};failures=[]
+    def stop(sig,frame):
+        nonlocal active
+        active=False
+    signal.signal(signal.SIGINT,stop);signal.signal(signal.SIGTERM,stop)
+    while active and process(owner):
+        rows=[r for p in Path('/proc').glob('[0-9]*')if(r:=process(int(p.name)))]
+        permitted=descendants(rows,{owner,2841137,2841139});errors=[]
+        pause=json.loads(PAUSE.read_text())if PAUSE.exists()else{}
+        if pause.get('leaders'):
+            try:checked_pause()
+            except RuntimeError as exc:errors.append(str(exc))
+        foreign=[]
+        for r in rows:
+            if r['pid']in permitted or r['state']in('T','t','Z'):continue
+            command=r['cmdline'];executable=command.split(' ',1)[0].rsplit('/',1)[-1]
+            computation=(executable.startswith(('python','torch','jupyter'))and
+                any(key in command for key in('CAREPlanner/','train','generate_native50','filled_swept','swept_cf')))
+            if computation:
+                foreign.append(r)
+                # A paused/offline project calculation is not allowed even if
+                # it happens to sleep at this instant. Supervisory commands
+                # belong to the owner's process family instead of this list.
+                errors.append('unowned project/numerical process '+str(r['pid']))
+        row=dict(wall_ns=time.time_ns(),monotonic_ns=time.monotonic_ns(),owner_pid=owner,
+            foreign_computation=foreign,errors=errors,GEN_pause_active=bool(pause.get('leaders')),
+            stopped_GEN_members=[r for r in rows if r['pgid']==3594174],
+            permitted_foreground_processes=[r for r in rows if r['pid']in permitted])
+        with(folder/'host_census.jsonl').open('a')as f:f.write(json.dumps(row)+'\n');f.flush()
+        save(folder/'host_census_live.json',row)
+        if errors:
+            failures.append(row)
+            marker=folder/'diagnostic_abort.json'
+            if not marker.exists():
+                with marker.open('x')as f:json.dump(dict(reason='host_exclusivity_failed',diagnostic_abort=True,evidence=row),f);f.flush();os.fsync(f.fileno())
+        time.sleep(1.)
+    save(folder/'host_census_ended.json',dict(ended=True,wall_ns=time.time_ns(),failures=failures))
+
+def summarize(folder):
+    folder=Path(folder);rows=[json.loads(l)for l in(folder/'host_census.jsonl').open()]
+    if not rows:raise RuntimeError('Empty host census')
+    errors=[e for r in rows for e in r['errors']]
+    gaps=[(b['monotonic_ns']-a['monotonic_ns'])/1e9 for a,b in zip(rows,rows[1:])]
+    return dict(samples=len(rows),background_compute_present=bool(errors),errors=errors,
+        max_census_gap_s=max(gaps,default=0.),first_wall_ns=rows[0]['wall_ns'],last_wall_ns=rows[-1]['wall_ns'],
+        scope='Continuous identified GEN group stop and all-host project/numerical Python census. Foreground window tree and mandatory disk/safety/recording supervision are permitted; desktop/OS services are not classified as research calculations.')
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('folder');p.add_argument('owner',type=int);a=p.parse_args();run(a.folder,a.owner)
+

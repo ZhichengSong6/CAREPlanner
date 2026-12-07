@@ -1,0 +1,64 @@
+"""Fail-closed Round26 observer/launcher audit; frozen actors stay immutable."""
+import ast,difflib
+from round26_common import *
+
+CHANGED={
+ 'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
+ 'harness/round11_runtime.py':'Extend existing diagnostic1227 and unchanged historical obstacle binding to round26; no numeric flag change.',
+ 'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
+ 'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
+ 'finalize_window.py':'Remove brake-CF capture/columns by user instruction; retain physical/optical/DR/LOG review and add actual HOST/RTF evidence.',
+ 'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
+}
+ADDED={
+ 'audit_runtime.py':'Explicit per-file inherited/diff/new-helper classification and immutable production SHA checks; unknown files invalidate runtime qualification.',
+ 'round26_common.py':'Round26 paths, atomic receipts and host-ownership interface; no job starts on import.',
+ 'round25_common.py':'Explicit compatibility namespace pointing inherited observers exclusively at Round26.',
+ 'initialize.py':'Immutable user authority,81 relative repetitions, statistical definitions and EtP parameters before any formal window.',
+ 'tb_closeout.py':'Stopped-only original-checkpoint/table/raw-source audit and verified temporary duplicate retirement. No model or trial execution.',
+ 'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. No RRT restart or arbitrary process kill.',
+ 'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
+ 'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
+ 'run26.py':'One fixed window under stopped GEN, producer-based accounting, no formal retries; paper retention only after verified result.',
+ 'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; EtP not yet eligible.',
+ 'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement. Keep protected recording/facility/safety anomalies. Does not claim raw stream restoration.',
+ 'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace.',
+ 'gen_prior_check.py':'Inherited native50 prior overlap geometry; no scenario generation or new acceptance rule.',
+ 'check_scene_loading.py':'Inherited paused Gazebo scene-only loading with no robot/planner/motion; Round26 output namespace.',
+}
+
+def run():
+    base=WORKTREE/'experiments/viscdf_round26';rows=[];unknown=[]
+    for record in json.loads((OUT/'runtime_copy_identity.json').read_text()):
+        old=WORKTREE/record['source'];new=WORKTREE/record['destination'];rel=str(new.relative_to(base))
+        a=old.read_text();b=new.read_text();ast.parse(b)
+        rule='Inherited byte-identical observer, using explicit Round26 compatibility authority'if a==b else CHANGED.get(rel)
+        if rule is None:unknown.append(rel)
+        rows.append(dict(file=record['destination'],sha256=sha(new),source_sha256=sha(old),classification=rule,
+            hunks=[dict(old=[i+1,j],new=[k+1,l])for op,i,j,k,l in difflib.SequenceMatcher(None,a.splitlines(),b.splitlines(),autojunk=False).get_opcodes()if op!='equal']))
+    tracked={r['file']for r in rows};extra=[]
+    for p in base.rglob('*.py'):
+        rel=str(p.relative_to(base));full=str(p.relative_to(WORKTREE))
+        if full in tracked:continue
+        rule=ADDED.get(rel)
+        if rule is None:unknown.append(rel)
+        ast.parse(p.read_text());extra.append(dict(file=full,sha256=sha(p),classification=rule))
+    production=[]
+    for mode in('F0L','AV-R','AV-G','AV-RG'):
+        p=OUT/'c'/('native_'+mode+'_scope2.json');old=R25/'c'/p.name
+        if sha(p)!=sha(old):raise RuntimeError('Frozen mode manifest changed')
+        d=json.loads(p.read_text())
+        if Path(d['source_tree'])!=FROZEN_AVX:raise RuntimeError('Wrong production tree')
+        for rel,h in d['changed_sources'].items():
+            if sha(FROZEN_AVX/rel)!=h:raise RuntimeError('Frozen production source changed')
+        for row in d['binaries'].values():
+            if sha(row['file'])!=row['sha256']:raise RuntimeError('Frozen production binary changed')
+        production.append(dict(mode=mode,manifest_sha256=sha(p),source_binary_mismatches=0))
+    review=OUT/'DA/runtime_review.json';save(review,dict(qualified=not unknown,rows=rows,
+        additional_helpers=extra,unclassified=unknown,production=production,
+        native_safety_code_changed=False,stock_controller_unchanged=True,brake_layer_forbidden=True))
+    save(OUT/'qualification/DA_RUNTIME.json',dict(qualified=not unknown,review_sha256=sha(review)))
+    if unknown:raise RuntimeError('Unclassified runtime differences '+str(unknown))
+    print('Round26 runtime audit PASS',len(rows),'inherited,',len(extra),'added, frozen actors unchanged',flush=True)
+
+if __name__=='__main__':run()
