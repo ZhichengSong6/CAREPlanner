@@ -160,16 +160,22 @@ def completed_windows(pkg,verify_packets=False):
 
 def run(historical_only=False):
     pkg=Package();pkg.folder.mkdir(parents=True,exist_ok=True)
+    for path in(OUT/'protocol.json',OUT/'ORD/repeat_order.json',OUT/'STAT/preregistration.json',R22/'A1/model.json'):
+        pkg.source(path)
     accuracy(pkg);latency(pkg);quality(pkg);completed_windows(pkg,verify_packets=not historical_only)
     if not historical_only:
         import statistics26
         statistics26.run()
         pkg.table('four_mode_statistics',json.loads(pkg.source(OUT/'STAT/results.json').read_text()),
             dict(recomputed_from_all108_windows=True,registration_sha256=sha(OUT/'STAT/preregistration.json')))
-    save(pkg.folder/'manifest.json',dict(complete=not historical_only,preliminary=historical_only,
+        for receipt in sorted((OUT/'private_diagnostics').glob('round*/*.json')):
+            data=json.loads(pkg.source(receipt).read_text());archive=pkg.source(data['archive'])
+            if not data['completed']or sha(archive)!=data['archive_sha256']:raise RuntimeError('Retained full map-query receipt archive changed')
+    save(pkg.folder/'manifest.json',dict(complete=False,preliminary=historical_only,
+        all_available_tables_recomputed=not historical_only,whole_round_completion_claimed=False,
         implementation_sha256=sha(__file__),inputs=list(pkg.inputs.values()),outputs=pkg.tables,
         no_new_experiments=True,no_model_load=True,latency_aggregate_limitation_explicit=True,
-        pending=['All108 repeated windows/statistics; final safety census']if historical_only else[],
+        pending=(['All108 repeated windows/statistics; final safety census']if historical_only else[])+['No retained isolated O3 query timing benchmark. Cannot fill that comparison under the no-new-experiments rule.'],
         scope='Historical-only mode never computes four-mode comparisons or claims whole-round completion.'))
     print('Paper tables',len(pkg.tables),'historical_only',historical_only,flush=True)
 
