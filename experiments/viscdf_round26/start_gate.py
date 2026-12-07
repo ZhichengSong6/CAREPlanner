@@ -1,5 +1,6 @@
 """Round25 launch qualification. Reading a gate never clears any stop file."""
 import json,time
+from pathlib import Path
 from runtime_common import OUT,DISK,WORKTREE,R25,CONTROLLER,sha
 from disk_accounting import reasons
 
@@ -17,6 +18,9 @@ def check(kind,first=False,rehearsal=False):
         binding=json.loads(output_gate.read_text())
         if not binding.get('passive_only')or not Path(binding['file']).exists()or sha(binding['file'])!=binding['sha256']:
             errors.append('passive stock output audit library differs')
+    dependency_check=OUT/'checks/prearm_fixed_dependencies.json'
+    if not dependency_check.exists()or json.loads(dependency_check.read_text()).get('start_gate_source_sha256')!=sha(__file__):
+        errors.append('prearm dependency fixture missing or stale')
     if used is None:errors.append('no completed project scan')
     else:
         if used+4_000_000_000+10_000_000_000>100_000_000_000:errors.append('insufficient14GB start reserve')
