@@ -26,7 +26,17 @@ def maintain(tag):
     # Re-encode only when reserve benefits from it, rather than spending
     # several minutes recompressing every safely budgeted window.
     usage=json.loads((DISK/'live.json').read_text())['project_upper_bytes']
-    if usage>84_000_000_000:lossless.run(ROOT,tag)
+    # Normal Round26 streams are retired only after the verified paper replay.
+    # Re-encoding every full floating frame immediately before that retirement
+    # wastes host time. Keep the original full frames until qualification and
+    # paper replay; known anomalies may still benefit from lossless encoding.
+    from stop_archive import diagnostic_path
+    anomaly=diagnostic_path(folder).exists()or(OUT/'online_stop.json').exists()
+    if usage>84_000_000_000 and anomaly:lossless.run(ROOT,tag)
+    save(folder/'raw_encoding_policy.json',dict(full_numerical_payloads_retained=True,
+        lossless_reencoding_requested=usage>84_000_000_000 and anomaly,
+        paper_retirement_still_requires_qualified_record_and_exact_replay=True,
+        reason='Skip full-map re-encoding before normal verified paper retirement; never delete unverified inputs.'))
     archive=next(rt.glob('*live_'+tag+'.zip'));retained=folder/'native_original.zip'
     if not retained.exists():os.link(archive,retained)
     if sha(retained)!=sha(archive):raise RuntimeError('Raw archive hardlink mismatch')

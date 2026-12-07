@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGED={
+ 'window_storage.py':'Keep all original full-map numerical payloads until qualification and paper replay; skip costly re-encoding immediately before normal verified retirement. Known anomalies retain their full raw and may use lossless encoding. No measurement/decision change.',
  'harness/round22_runtime.py':'EtP-only default-off actor/world/cache binding; same four frozen actor source/binary/config values. No brake or native safety rule changes.',
  'window_supervisor.py':'Vectorize passive command-interval checks instead of repeated Python iteration over2s history. Same h/200ms/geometry/input checks and hold actions; all new late records checked before pruning; native actor safety unchanged.',
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
@@ -14,6 +15,7 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'paper_tables.py':'Retained-input paper accuracy/VQ/statistical tables only; no model/ray/timing experiment. Explicit historical latency aggregate limitation and108-window statistics gate. Run only between windows under exclusive lease.',
  'review_prearm_stop.py':'Independent raw producer/contact and actual saved prearm pose/map geometry review. Clearly labels empty post-arm interval; never invents a60s result.',
  'stop_archive.py':'Resolve and move only independently reviewed diagnostic markers byte-identically with before/after SHA; never touch safety markers. Preserve old evidence hashes after moves and disclose late initial archiving.',
  'check_start_gate.py':'Pure missing/complete/failed dependency fixtures plus EtP formal denial. Does not launch ROS, clear stops or modify real controller receipts.',
