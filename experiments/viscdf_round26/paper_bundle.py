@@ -170,7 +170,8 @@ def retire(round_number,tag):
     for base in(root/'CF'/tag,root/'current_retention'/tag,root/'contacts'/tag):
         paths += [p for p in base.rglob('*')if p.is_file()and not p.is_symlink()]
     private=Path(result['raw_run_directory']);rt=private.parents[3]
-    for base in(private,rt/'logs/c5_5_vbc_gcdf_regime'/private.parent.name):
+    for base in(private,rt/'logs/c5_5_vbc_gcdf_regime'/private.parent.name,
+                rt/'outputs/cdf_model_ab'/(tag+'_ros_logs')):
         paths += [p for p in base.rglob('*')if p.is_file()and not p.is_symlink()]
     # Completed native ZIP links carry the same retired window container.
     paths += [p for p in rt.glob('*live_'+tag+'.zip')if p.is_file()]
@@ -184,6 +185,45 @@ def retire(round_number,tag):
     save(intent,done);save(folder/'paper_retirement.json',dict(receipt=str(intent),package=str(target),package_sha256=sha(target)))
     print('Paper retention completed',tag,'original full streams retired',flush=True)
 
+def retire_logs(round_number,tag):
+    """Backfill only leftover inactive ROS logs for already retired normals."""
+    root=root_for(round_number);folder=root/'windows'/tag
+    if not(folder/'paper_retirement.json').exists():raise RuntimeError('Original paper retirement must already be complete')
+    if(folder/'diagnostic_abort.json').exists()or(root/'ST/marker_moves'/(tag+'.json')).exists():
+        raise RuntimeError('Anomalous raw logs remain protected')
+    if round_number==25 and tag in PROTECTED25:raise RuntimeError('Protected historical anomaly')
+    r=json.loads((folder/'result.json').read_text());q=json.loads((folder/'record_qualification.json').read_text())
+    if not r['valid']or not r['safety_pass']or not q['qualified']:raise RuntimeError('Qualified safe normal only')
+    if not r['reached']and not json.loads((root/'failure_causes'/(tag+'.json')).read_text()).get('checked'):
+        raise RuntimeError('Unreached attribution missing')
+    packet=package_path(round_number,tag);receipt=json.loads(packet.with_suffix('.replay.json').read_text())
+    history=OUT/'implementation_history'/(receipt['source_code_sha256']+'.py')
+    if not receipt['passed']or receipt['package_sha256']!=sha(packet):raise RuntimeError('Verified paper package required')
+    if receipt['source_code_sha256']!=sha(__file__)and(not history.exists()or sha(history)!=receipt['source_code_sha256']):
+        raise RuntimeError('Original replay implementation is not preserved')
+    prepared=json.loads((folder/'prepared.json').read_text());private=Path(prepared['folder'])
+    if private!=ROOT/'.runtime_tmp'/tag:raise RuntimeError('Unexpected private scope')
+    runtime=private/'baseline/fixed/runtime';base=runtime/'outputs/cdf_model_ab'/(tag+'_ros_logs')
+    from host_control import process
+    for p in Path('/proc').glob('[0-9]*'):
+        row=process(int(p.name))
+        if row and row['state']!='Z'and str(runtime)in row['cmdline']:
+            raise RuntimeError('Completed private runtime still has an active process; keep its logs')
+    paths=[p for p in base.rglob('*')if p.is_file()and not p.is_symlink()]
+    files=[dict(file=str(p),sha256=sha(p),bytes=p.stat().st_size,allocated_bytes=p.stat().st_blocks*512)for p in paths]
+    ledger=OUT/'paper_retirement/extra_roslogs'/('round%d_%s.json'%(round_number,tag))
+    if ledger.exists():raise RuntimeError('Never overwrite an earlier log-retirement ledger')
+    save(ledger,dict(completed=False,tag=tag,rows=files,package_sha256=sha(packet),
+        original_replay_source_sha256=receipt['source_code_sha256'],irreversible=True,
+        scope='Unneeded inactive ROS stdout/log encodings only. All required table inputs remain in the verified<=50MB paper packet. Original ROS logs cannot be reconstructed from that packet.'))
+    for row in files:
+        p=Path(row['file'])
+        if sha(p)!=row['sha256']:raise RuntimeError('Private log changed before unlink')
+        p.unlink()
+    value=json.loads(ledger.read_text());value.update(completed=True,unlinked_allocated_bytes=sum(r['allocated_bytes']for r in files));save(ledger,value)
+    print('Retired inactive normal ROS logs',tag,value['unlinked_allocated_bytes']/1e6,'MB',flush=True)
+    return value
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['prepare','replay','retire']);p.add_argument('round',type=int);p.add_argument('tag');a=p.parse_args()
-    {'prepare':prepare,'replay':replay,'retire':retire}[a.action](a.round,a.tag)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['prepare','replay','retire','retire-logs']);p.add_argument('round',type=int);p.add_argument('tag');a=p.parse_args()
+    {'prepare':prepare,'replay':replay,'retire':retire,'retire-logs':retire_logs}[a.action](a.round,a.tag)
