@@ -18,7 +18,9 @@ def run(tag,primary,explanation):
         raise RuntimeError('Facility/safety anomalies require separate full raw review')
     names={1:'VisCDF 看点失准',2:'观察点走不到或被拒绝',3:'安全层限速',4:'监控刹车',5:'规划停滞或活性问题',6:'开机先验不够',7:'其他'}
     if primary not in names or len(explanation.strip())<20:raise RuntimeError('Explicit cause and substantive rationale required')
-    if primary in(3,4):raise RuntimeError('Round26 added brake layer is disabled; do not invent its events')
+    if primary==3:raise RuntimeError('Round26 added brake speed layer is disabled; do not invent its events')
+    if primary==4 and not(result.get('native_tracking_stops')or result.get('execution_negative_receipts',0)):
+        raise RuntimeError('Native monitor cause requires actual native stop/negative evidence; TB monitor is disabled')
     if primary==7:
         others=[p for p in(OUT/'failure_causes').glob('*.json')if p.stem!=tag and json.loads(p.read_text()).get('primary')==7]
         if len(others)>=2:raise RuntimeError('Registered maximum2 other causes already used')
@@ -36,7 +38,7 @@ def run(tag,primary,explanation):
         evidence=dict(final_fields=last,observation_stall_reason_counts=dict(Counter(r.get('observation_stall_reason','missing')for _,r in native)),
             native_event_counts=dict(Counter(r.get('event','missing')for _,r in native)),
             actual_result={k:result.get(k)for k in('final_distance_cm','near_static_before_success_s','waiting_count','observation_count','observation_arrivals','selected_then_seen_any','selected_then_seen_sensor','execution_negative_receipts')}),
-        native_evidence={'local_planner_summary.csv':hashlib.sha256(text.encode()).hexdigest()},
+        native_evidence={'local_planner_summary.csv':sha(file)},
         bindings=[dict(file=str(p),sha256=sha(p))for p in(result_path,qual,d4)],
         judgment_scope='Explicit analyst primary-cause judgment from retained real planner/observation records, not a claim of physical impossibility or an automatic post-hoc relabeling.')
     destination=OUT/'failure_causes'/(tag+'.json');immutable(destination,cause)
