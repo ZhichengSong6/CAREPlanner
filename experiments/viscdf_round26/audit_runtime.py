@@ -15,6 +15,7 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'attribute_window.py':'Record an explicit analyst-chosen cause from actual in-window planner/D4 evidence; no automatic cause selection or retries. Require safe finalized LOG, preserve anomalies, replay paper inputs before authorized normal retirement.',
  'paper_tables.py':'Retained-input paper accuracy/VQ/statistical tables only; no model/ray/timing experiment. Explicit historical latency aggregate limitation and108-window statistics gate. Run only between windows under exclusive lease.',
  'review_prearm_stop.py':'Independent raw producer/contact and actual saved prearm pose/map geometry review. Clearly labels empty post-arm interval; never invents a60s result.',
  'stop_archive.py':'Resolve and move only independently reviewed diagnostic markers byte-identically with before/after SHA; never touch safety markers. Preserve old evidence hashes after moves and disclose late initial archiving.',
