@@ -20,7 +20,7 @@ ADDED={
  'etp_records.py':'Validate actual EtP candidate/score/native-signoff journals; explicit natural60s right censoring preserves unfinished stage identity, actor exceptions fail. No invented gain or permission to move.',
  'check_vector_supervisor.py':'Offline synthetic interval equivalence,unchanged safety predicates and actual-record component timing; no new Gazebo trial.',
  'facility_exclusion.py':'One hash-bound independently safe early observer-abort replacement under inherited rules; original formal quota remains charged, raw retained. Cannot exclude a valid finalized outcome.',
- 'partial_window_review.py':'Independent1ms causal-map/emitter review of an aborted interval, explicitly not a60s outcome; actual safety violations create retained global stop.',
+ 'partial_window_review.py':'Independent1ms causal-map/emitter review of an actually armed interval, including optional all-retained cleanup extent for failed rehearsal. Never qualifies an arrival or decision journal; actual safety violations create retained global stop.',
  'vector_command_history.py':'Conservative array implementation of publication intervals; no command output or safety threshold changes. Earliest negative persists; overlapping and late records are checked.',
  'statistics26.py':'Registered Wilson/within-task bootstrap/exact signed-rank/window-cluster statistics. Refuses comparative output before all108 repeated inputs; records input hashes.',
  'guard_owner_observation.py':'One failure-only result-field assignment in the private launcher; captures original now/guard values before cleanup. Removing that assignment yields the identical original AST, including1s stop condition.',

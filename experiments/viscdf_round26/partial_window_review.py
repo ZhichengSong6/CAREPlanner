@@ -4,12 +4,12 @@ import numpy as np
 from round26_common import *
 from host_control import paused_GEN
 
-def run(tag):
+def run(tag,whole_retained=False):
     folder=OUT/'windows'/tag;prepared=json.loads((folder/'prepared.json').read_text())
     returned=json.loads((folder/'launch_return.json').read_text())
-    if returned['classification']['category']!='formal':raise RuntimeError('This review is for an actually armed aborted interval')
+    if returned['classification']['arm_count']!=1:raise RuntimeError('This review requires exactly one actual arm')
     clock=json.loads((OUT/'windows/timing'/tag/'task_clock.json').read_text());lo=int(clock['arm_clock_ns']);hi=int(clock['completion_clock_ns'])
-    if hi>=lo+60_000_000_000:raise RuntimeError('Use the unchanged full-window scorer for a complete60s recording')
+    if not whole_retained and hi>=lo+60_000_000_000:raise RuntimeError('Use the unchanged full-window scorer for a complete60s recording')
     from stop_archive import diagnostic_path
     diagnostic=json.loads(diagnostic_path(folder).read_text())
     from window_score import native_grids,PHYSICS
@@ -18,7 +18,9 @@ def run(tag):
     row=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text())['rows'][prepared['index']]
     raw=runtime/'outputs/c5_5_vbc_gcdf_regime'/('phase_e_goal_'+row['case']+'_live_'+tag)/'run'
     grids=native_grids(raw/'geometry_observations.bag');stamps=np.asarray([r[0]for r in grids],np.int64)
-    all_physics=np.memmap(folder/'physics.bin',dtype=PHYSICS,mode='r');phy=all_physics[(all_physics['ns']>=lo)&(all_physics['ns']<=hi)].copy()
+    all_physics=np.memmap(folder/'physics.bin',dtype=PHYSICS,mode='r')
+    if whole_retained:hi=int(all_physics['ns'][-1])
+    phy=all_physics[(all_physics['ns']>=lo)&(all_physics['ns']<=hi)].copy()
     if not len(phy)or np.any(np.diff(phy['ns'])!=1_000_000)or phy['ns'][0]>lo+1_000_000 or phy['ns'][-1]<hi-1_000_000:
         raise RuntimeError('Aborted interval itself lacks contiguous1ms physics')
     times=np.repeat(phy['ns'],2);times[::2]-=1_000_000;q=phy['states'].reshape(-1,14)[:,:7].copy()
@@ -50,7 +52,8 @@ def run(tag):
         d_min_m=max(0.,minimum),contacts=contact,original_continuations=proof['original_outputs_after_negative'],
         producer_proof_complete=proof['passed'],full_raw_retained=True,
         safety_conditions_absent_in_observed_interval=minimum>=.005 and contact==0 and proof['passed'],
-        coverage_scope='Only recorded arm-to-actual-completion interval. Not a60s outcome, not an arrival-rate sample. Later cleanup physics remains retained and is not claimed as a fully mapped task interval.')
+        whole_retained_review=whole_retained,
+        coverage_scope=('All retained arm-to-final-physics records including cleanup; causal preceding maps only. Safety review only, never qualifies an EtP decision journal or an arrival-rate sample.' if whole_retained else 'Only recorded arm-to-actual-completion interval. Not a60s outcome, not an arrival-rate sample. Later cleanup physics remains retained and is not claimed as a fully mapped task interval.'))
     save(folder/'partial_review.json',result)
     if minimum<.005 or contact or proof['original_outputs_after_negative']not in(None,0):
         marker=OUT/'online_stop.json'
@@ -61,4 +64,4 @@ def run(tag):
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
     with paused_GEN('Independent review of an aborted formal interval; no task launched'):
-        with allocation('Partial1ms geometry and emitter review'):run(sys.argv[1])
+        with allocation('Partial1ms geometry and emitter review'):run(sys.argv[1],whole_retained='--whole-retained'in sys.argv)
