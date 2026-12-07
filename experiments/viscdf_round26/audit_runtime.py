@@ -12,6 +12,8 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'admission.py':'Read-only fixed next-window preflight; never retries formal results; pending attribution/retention or GEN-ready priority stops the batch; explicit between-window maintenance holds do not clear stops.',
+ 'batch26.sh':'Serial frozen relative order, no retries; fail on launcher/qualification/attribution failure, stop for GEN priority;60s GEN computation slice between windows, no offline numerical worker during a window.',
  'audit_runtime.py':'Explicit per-file inherited/diff/new-helper classification and immutable production SHA checks; unknown files invalidate runtime qualification.',
  'round26_common.py':'Round26 paths, atomic receipts and host-ownership interface; no job starts on import.',
  'round25_common.py':'Explicit compatibility namespace pointing inherited observers exclusively at Round26.',
@@ -38,12 +40,13 @@ def run():
         rows.append(dict(file=record['destination'],sha256=sha(new),source_sha256=sha(old),classification=rule,
             hunks=[dict(old=[i+1,j],new=[k+1,l])for op,i,j,k,l in difflib.SequenceMatcher(None,a.splitlines(),b.splitlines(),autojunk=False).get_opcodes()if op!='equal']))
     tracked={r['file']for r in rows};extra=[]
-    for p in base.rglob('*.py'):
+    for p in list(base.rglob('*.py'))+list(base.rglob('*.sh')):
         rel=str(p.relative_to(base));full=str(p.relative_to(WORKTREE))
         if full in tracked:continue
         rule=ADDED.get(rel)
         if rule is None:unknown.append(rel)
-        ast.parse(p.read_text());extra.append(dict(file=full,sha256=sha(p),classification=rule))
+        if p.suffix=='.py':ast.parse(p.read_text())
+        extra.append(dict(file=full,sha256=sha(p),classification=rule))
     production=[]
     for mode in('F0L','AV-R','AV-G','AV-RG'):
         p=OUT/'c'/('native_'+mode+'_scope2.json');old=R25/'c'/p.name
