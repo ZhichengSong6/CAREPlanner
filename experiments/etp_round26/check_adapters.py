@@ -79,7 +79,7 @@ def run(version):
     port.outcome(String(data='result=unsafe safety_gate=vbc committed=0 raw_candidate_stamp_ns=800'))
     assert port.receipt['accepted']is False
     Manager=manager_class(C44VerifiedRegimeManager)
-    inherited=['_timer_cb','_execution_summary_cb','_drain_execution_audits_locked','_candidate_outcome_cb','_tracker_summary_cb']
+    inherited=['_transition_locked','_timer_cb','_execution_summary_cb','_drain_execution_audits_locked','_candidate_outcome_cb','_tracker_summary_cb']
     assert all(getattr(Manager,name)is getattr(C44VerifiedRegimeManager,name)for name in inherited)
     calls=[]
     class Dummy:
@@ -100,7 +100,7 @@ def run(version):
         assert m.state=='REPAIR'and not replies[-1]['accepted']
         m.execution_last_unsafe=False;m._etp_phase='goal';m._etp_stamp=rospy.Time.now();m.state='NORMAL'
         m._transition_locked('REPAIR','execution_committed_unsafe',rospy.Time.now())
-        assert m.state=='REPAIR'and m._etp_phase is None
+        assert m.state=='REPAIR'
         before=len(calls)
         m._etp_request(String(data=json.dumps(dict(sequence=3,phase='goal',stamp_ns=9_000_000_000))))
         assert len(calls)==before

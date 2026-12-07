@@ -98,7 +98,7 @@ def selector_class(original):
             worker=getattr(self,'thread',None)
             self.progress(dict(kind='actor_heartbeat',sequence=self.policy.sequence,worker_status=self.worker_status,
                 worker_thread_alive=bool(worker is not None and worker.is_alive())))
-            if self.phase is not None:
+            if self.phase is not None and self.phase_reply is None:
                 self.phase_pub.publish(String(data=json.dumps(dict(sequence=self.sequence,phase=self.phase,stamp_ns=rospy.Time.now().to_nsec()))))
 
         def mode_reply(self,message):
@@ -260,7 +260,7 @@ def selector_class(original):
                 # gates any resumed motion under the new scheduling epoch.
                 with node._schedule_publish_lock,node._obligation_lock:
                     node._obligations=previous;node._repair_stack=[r['id']for r in previous]
-                self.sequence+=1;self.phase='exploration';self.refresh_phase(None);node._publish_schedule()
+                self.sequence+=1;self.phase='exploration';self.phase_reply=None;self.refresh_phase(None);node._publish_schedule()
             return result
 
         def clear_exploration_proposal(self):
@@ -290,13 +290,14 @@ def selector_class(original):
                         lambda target:np.max(abs(self.node._latest_measured_q-np.asarray(target)))<=.05)
                     if result['action']in('exploration_exhausted_hold','no_signed_exploration_hold'):
                         self.clear_exploration_proposal()
+                    if not self.policy.active and not result['action']=='execute_signed_goal':self.phase=None
                     result['policy_wall_s']=result['wall_s'];result['wall_s']=(time.perf_counter_ns()-decision_started)/1e9
                     with self.log_path.open('a')as f:f.write(json.dumps(result,separators=(',',':'),allow_nan=False)+'\n')
                     self.decision_open=False
                     rospy.sleep(1./self.node.rate)
             except NativeGoalReached as exc:
                 self.worker_status='native_goal_reached'
-                self.clear_exploration_proposal();self.sequence+=1;self.phase='goal';self.refresh_phase(None)
+                self.clear_exploration_proposal();self.sequence+=1;self.phase='goal';self.phase_reply=None;self.refresh_phase(None)
                 self.progress(dict(kind='original_goal_reached',sequence=self.policy.sequence,evidence=exc.evidence,terminal_only=not self.decision_open))
                 with self.log_path.open('a')as f:f.write(json.dumps(dict(action='native_goal_reached',complete=True,
                     sequence=self.policy.sequence,terminal_only=not self.decision_open,native_watch_evidence=exc.evidence,wall_s=(time.perf_counter_ns()-decision_started)/1e9))+'\n')

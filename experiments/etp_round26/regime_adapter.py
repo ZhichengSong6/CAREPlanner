@@ -45,16 +45,4 @@ def manager_class(original):
                 self._etp_reply.publish(String(data=json.dumps(reply)))
             except (KeyError,TypeError,ValueError):return
 
-        def _transition_locked(self,new_state,reason,now):
-            phase=getattr(self,'_etp_phase',None);stamp=getattr(self,'_etp_stamp',None)
-            # Execution faults are never suppressed, even by a fresh decision.
-            if str(reason).startswith('execution_'):
-                self._etp_phase=None
-                return original._transition_locked(self,new_state,reason,now)
-            desired=self.NORMAL if phase=='goal'else self.REPAIR
-            if (phase is not None and stamp is not None and
-                    self._fresh(stamp,now,self.input_timeout)and new_state!=desired):
-                self._etp_decision_deferred=getattr(self,'_etp_decision_deferred',0)+1
-                return
-            return original._transition_locked(self,new_state,reason,now)
     return EtPRegime
