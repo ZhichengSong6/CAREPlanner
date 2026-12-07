@@ -1,7 +1,7 @@
 """Actual ROS CLI broken-pipe reproduction, no ROS master/Gazebo/arm."""
 import subprocess,sys
 from round26_common import *
-from readiness_pipe import install
+from readiness_pipe import install,HOOK
 
 PRODUCER=r'''
 import os,sys,time,socket
@@ -46,9 +46,18 @@ def run():
     for enabled in('true','false'):
         r=subprocess.run([str(shim),'-q','^/other$'],input=b'/other\n',env=dict(os.environ,CARE_READINESS_DRAIN_PIPE=enabled))
         assert r.returncode==0
+    producer_file=TMP/'readiness_graph_cli.py';producer_file.write_text(PRODUCER)
+    runtime=ROOT/'.runtime_tmp/c636ra002e2retry1/baseline/fixed/runtime'
+    integrated=[]
+    for mode,enabled in(('present',False),('present',True),('absent',True),('rpc_error',True)):
+        command='source "$1/devel/setup.bash"; PATH=/usr/bin:/bin; declare -F grep >/dev/null || exit 99; set -o pipefail; /usr/bin/python3 -u "$2" "$3" | grep -q "^/probe_single_flight_gate$"'
+        r=subprocess.run(['bash','--noprofile','--norc','-c',command,'fixture',str(runtime),str(producer_file),mode],env=dict(os.environ,CARE_READINESS_DRAIN_PIPE=str(enabled).lower(),CARE_READINESS_DRAIN_LOG=str(log)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+        expected=0 if mode=='present'and enabled else 1
+        assert r.returncode==expected,(mode,enabled,r.returncode,r.stderr)
+        integrated.append(dict(mode=mode,enabled=enabled,returncode=r.returncode,stderr=r.stderr.decode()))
     from audit_runtime import run as audit
     audit()
-    save(OUT/'checks/readiness_pipe.json',dict(passed=True,helper_sha256=sha(Path(__file__).with_name('readiness_pipe.py')),actual_invocation_logging_checked=True,rows=rows,shim=str(shim),shim_sha256=sha(shim),
+    save(OUT/'checks/readiness_pipe.json',dict(passed=True,helper_sha256=sha(Path(__file__).with_name('readiness_pipe.py')),actual_invocation_logging_checked=True,hook_sha256=hashlib.sha256(HOOK.encode()).hexdigest(),catkin_environment_integration_passed=True,catkin_cases=integrated,catkin_setup_sha256=sha(runtime/'devel/setup.bash'),rows=rows,shim=str(shim),shim_sha256=sha(shim),
         real_ROS_CLI_source_sha256=sha('/opt/ros/noetic/lib/python3/dist-packages/rosnode/__init__.py'),
         only_graph_response_stubbed=True,deterministic_stdout_split_schedule=True,no_master=True,no_Gazebo=True,no_motion=True,
         all_native_sources_binaries_unchanged=True,all_guard_timers_unchanged=True,no_query_retry=True,

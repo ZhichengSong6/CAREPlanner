@@ -7,7 +7,7 @@ CHANGED={
  'harness/round22_runtime.py':'EtP-only default-off actor/world/cache binding; same four frozen actor source/binary/config values. No brake or native safety rule changes.',
  'window_supervisor.py':'Vectorize passive command-interval checks instead of repeated Python iteration over2s history. Same h/200ms/geometry/input checks and hold actions; all new late records checked before pruning; native actor safety unchanged.',
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
- 'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks. Capture PATH and exact read-only readiness adapter source SHA; no predicate/timer change.',
+ 'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks. Capture PATH/BASH_ENV and exact read-only readiness adapter source SHA; no predicate/timer change.',
  'harness/round11_runtime.py':'Extend existing diagnostic1227 and historical obstacle binding to round26; preserve first native guard failure snapshot before cleanup. Same1s guard condition/pause/raise logic, no numeric flag change.',
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
  'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
@@ -16,7 +16,7 @@ CHANGED={
 }
 ADDED={
  'review_graph_abort.py':'Independent original prearm emitter/physics review of a CLI failure before bootstrap. Arm0/original0/contact0; explicitly no task clearance available, no stop marker exists or is cleared. Preserve full raw and missing-errno limitation.',
- 'readiness_pipe.py':'Default-off exact finite prearm probe-node membership stream adapter. When explicitly installed, replace grep-q with draining grep for this exact query only. Same Boolean membership, no retry or fabricated output; no actor source/binary/timer change.',
+ 'readiness_pipe.py':'Default-off exact finite prearm probe-node membership stream adapter via a qualified BASH_ENV function, surviving Catkin PATH rollback without altering actor files. When explicitly installed, replace grep-q with draining grep for this exact query only. Same Boolean membership, no retry or fabricated output; no actor source/binary/timer change.',
  'check_readiness_pipe.py':'Actual installed ROS CLI handler plus deterministic split-print schedule; prove old EPIPE false-negative and repaired true/false/RPC-error outcomes, native SHA audit. No ROS master, Gazebo, arm or task.',
  'encode_protected_snapshots.py':'Only explicitly protected completed LOG anomaly: existing all-frame encoder verifies every original decoded SHA; preserves original indices/manifests, native ZIP, safety/result bytes and every float frame. Requalifies derived records without task retry. Original compressed containers replaced only after equivalent encoding; no frame/data retirement.',
  'dedup_static_runtime.py':'Only inactive already-paper-retired normal scripts/src/devel; verify identical bytes/permissions before sharing immutable content inodes. Every original path remains byte-identical. No journal, model weight, production-source mutation, raw retirement or decision change.',
