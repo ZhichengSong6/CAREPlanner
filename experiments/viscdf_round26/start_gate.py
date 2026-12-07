@@ -1,10 +1,14 @@
 """Round25 launch qualification. Reading a gate never clears any stop file."""
 import json,time
-from runtime_common import OUT,DISK,WORKTREE,sha
+from runtime_common import OUT,DISK,WORKTREE,R25,CONTROLLER,sha
 from disk_accounting import reasons
 
 def check(kind,first=False,rehearsal=False):
     row=json.loads((DISK/'live.json').read_text());errors=reasons(row);used=row.get('project_upper_bytes')
+    baseline=OUT/'controller/baseline.json'
+    if not baseline.exists():errors.append('stock controller baseline missing before launch')
+    elif sha(baseline)!=sha(R25/'controller/baseline.json')or json.loads(baseline.read_text()).get('fingerprint')!=CONTROLLER:
+        errors.append('inherited stock controller baseline identity differs')
     if used is None:errors.append('no completed project scan')
     else:
         if used+4_000_000_000+10_000_000_000>100_000_000_000:errors.append('insufficient14GB start reserve')

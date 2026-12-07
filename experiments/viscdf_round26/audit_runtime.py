@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGED={
+ 'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
  'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
  'harness/round11_runtime.py':'Extend existing diagnostic1227 and unchanged historical obstacle binding to round26; no numeric flag change.',
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',

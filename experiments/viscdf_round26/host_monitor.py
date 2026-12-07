@@ -9,15 +9,21 @@ def descendants(rows,leaders):
         old=len(keep);keep.update(r['pid']for r in rows if r['ppid']in keep);again=len(keep)!=old
     return keep
 
+def permitted_processes(rows,owner,known):
+    retained={r['pid']for r in rows if (r['pid'],r['start_ticks'])in known}
+    permitted=descendants(rows,retained|{owner,2841137,2841139})
+    known.update((r['pid'],r['start_ticks'])for r in rows if r['pid']in permitted)
+    return permitted
+
 def run(folder,owner):
-    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);active=True;previous={};failures=[]
+    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);active=True;known=set();failures=[]
     def stop(sig,frame):
         nonlocal active
         active=False
     signal.signal(signal.SIGINT,stop);signal.signal(signal.SIGTERM,stop)
     while active and process(owner):
         rows=[r for p in Path('/proc').glob('[0-9]*')if(r:=process(int(p.name)))]
-        permitted=descendants(rows,{owner,2841137,2841139});errors=[]
+        permitted=permitted_processes(rows,owner,known);errors=[]
         pause=json.loads(PAUSE.read_text())if PAUSE.exists()else{}
         if pause.get('leaders'):
             try:checked_pause()
