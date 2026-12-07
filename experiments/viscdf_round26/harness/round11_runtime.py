@@ -223,6 +223,11 @@ def install_registration(workspace, folder, window, row):
         release = workspace / ".runtime_tmp/c621_phasee_release"
         shutil.copy2(release / "run.py", setup)
         shutil.copy2(release / "fixed/run_study.py", runtime.parent / "run_study.py")
+        if row.get('round')==26:
+            from guard_owner_observation import instrument
+            owner=runtime.parent/'run_study.py'
+            body=instrument(owner.read_text());temporary=owner.with_suffix('.round26')
+            temporary.write_text(body);os.replace(temporary,owner)
         for source in (release / "fixed/runtime/outputs/cdf_model_ab").glob("*.py"):
             shutil.copy2(source, runtime / "outputs/cdf_model_ab" / source.name)
     source = setup.read_text()

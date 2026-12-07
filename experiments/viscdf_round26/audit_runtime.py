@@ -5,13 +5,15 @@ from round26_common import *
 CHANGED={
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
  'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
- 'harness/round11_runtime.py':'Extend existing diagnostic1227 and unchanged historical obstacle binding to round26; no numeric flag change.',
+ 'harness/round11_runtime.py':'Extend existing diagnostic1227 and historical obstacle binding to round26; preserve first native guard failure snapshot before cleanup. Same1s guard condition/pause/raise logic, no numeric flag change.',
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
  'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
  'finalize_window.py':'Remove brake-CF capture/columns by user instruction; retain physical/optical/DR/LOG review and add actual HOST/RTF evidence.',
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'guard_owner_observation.py':'One failure-only result-field assignment in the private launcher; captures original now/guard values before cleanup. Removing that assignment yields the identical original AST, including1s stop condition.',
+ 'etp_policy.py':'Preregistered32/64 gain-ranking,goal-first,four-signoff,10s decision kernel only. Native adapter and EtP build/rehearsal remain unqualified; never authorizes motion from a geometric preview.',
  'admission.py':'Read-only fixed next-window preflight; never retries formal results; pending attribution/retention or GEN-ready priority stops the batch; explicit between-window maintenance holds do not clear stops.',
  'batch26.sh':'Serial frozen relative order, no retries; fail on launcher/qualification/attribution failure, stop for GEN priority;60s GEN computation slice between windows, no offline numerical worker during a window.',
  'audit_runtime.py':'Explicit per-file inherited/diff/new-helper classification and immutable production SHA checks; unknown files invalidate runtime qualification.',
