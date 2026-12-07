@@ -28,7 +28,7 @@ ADDED={
  'guard_owner_observation.py':'One failure-only result-field assignment in the private launcher; captures original now/guard values before cleanup. Removing that assignment yields the identical original AST, including1s stop condition.',
  'etp_policy.py':'Preregistered32/64 gain-ranking,goal-first,four-signoff,10s decision kernel only. Native adapter and EtP build/rehearsal remain unqualified; never authorizes motion from a geometric preview.',
  'admission.py':'Read-only fixed next-window preflight; no valid outcome retries; one evidence-bound early facility exclusion remains charged; pending attribution/retention or GEN priority stops batch.',
- 'batch26.sh':'Serial frozen relative order, no retries; fail on launcher/qualification/attribution failure, stop for GEN priority;60s GEN computation slice between windows, no offline numerical worker during a window.',
+ 'batch26.sh':'Serial frozen relative order, no retries; fail on launcher/qualification/attribution failure, stop for GEN priority. Explicit0..600s between-window GEN computation slice(default60); unchanged search budgets/RNG/actor settings and no offline numerical worker during a window.',
  'audit_runtime.py':'Explicit per-file inherited/diff/new-helper classification and immutable production SHA checks; unknown files invalidate runtime qualification.',
  'round26_common.py':'Round26 paths, atomic receipts and host-ownership interface; no job starts on import.',
  'round25_common.py':'Explicit compatibility namespace pointing inherited observers exclusively at Round26.',
