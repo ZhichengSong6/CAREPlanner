@@ -44,6 +44,8 @@ def run(tag,primary,explanation):
     destination=OUT/'failure_causes'/(tag+'.json');immutable(destination,cause)
     from paper_bundle import prepare,replay,retire
     prepare(26,tag);receipt=replay(26,tag);retire(26,tag)
+    from compact_private_diagnostics import compact
+    compact(26,tag)
     pending=OUT/'pending_attribution'/(tag+'.json')
     if pending.exists():
         target=OUT/'reviewed_attribution'/pending.name;target.parent.mkdir(exist_ok=True)

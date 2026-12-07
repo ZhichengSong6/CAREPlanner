@@ -15,6 +15,7 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'compact_private_diagnostics.py':'Only already-paper-retired safe normal windows: preserve full private map-query receipts byte-exactly in verified ZIP and retire unneeded callback-lock debug timeline. Keep all anomalies, D3/D4/emitter inputs, binaries and weights. Inactive-runtime ownership check and explicit per-file ledger.',
  'attribute_window.py':'Record an explicit analyst-chosen cause from actual in-window planner/D4 evidence; no automatic cause selection or retries. Require safe finalized LOG, preserve anomalies, replay paper inputs before authorized normal retirement.',
  'paper_tables.py':'Retained-input paper accuracy/VQ/statistical tables only; no model/ray/timing experiment. Explicit historical latency aggregate limitation and108-window statistics gate. Run only between windows under exclusive lease.',
  'review_prearm_stop.py':'Independent raw producer/contact and actual saved prearm pose/map geometry review. Clearly labels empty post-arm interval; never invents a60s result.',

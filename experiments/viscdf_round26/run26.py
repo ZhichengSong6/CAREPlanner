@@ -54,6 +54,8 @@ def run(cohort,index,attempt):
             if result['reached']:
                 from paper_bundle import prepare,replay,retire
                 prepare(26,tag);replay(26,tag);retire(26,tag)
+                from compact_private_diagnostics import compact
+                compact(26,tag)
             print('Round26 completed',cohort,index,tag,'repeat',row['repeat'],'reached',result['reached'],flush=True)
         finally:
             if child is not None and child.poll()is None:
