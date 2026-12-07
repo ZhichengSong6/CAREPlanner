@@ -116,7 +116,7 @@ def quality(pkg):
         exact_original_JSON_value_equality=True,new_ray_queries=0,missing_primary_states=rebuilt['missing_primary_states']))
 
 
-def completed_windows(pkg):
+def completed_windows(pkg,verify_packets=False):
     summary=[];retained=[];missing=[]
     # All actually formal recorded windows in rounds22..26 are listed. A
     # facility-excluded attempt remains listed separately, never silently lost.
@@ -132,9 +132,25 @@ def completed_windows(pkg):
                 else:missing.append(dict(tag=folder.name,reason='No complete result or partial review'))
                 continue
             row=json.loads(pkg.source(result).read_text())
+            verification='Retained independently scored window minimum; distribution rebuilt here'
+            round_number=int(root.name.replace('viscdf_round',''))
+            from paper_bundle import package_path,replay
+            packet=package_path(round_number,folder.name)
+            physical=folder/'physical_distances.npz'
+            if verify_packets and packet.exists():
+                pkg.source(packet)
+                receipt=replay(round_number,folder.name)
+                actual=receipt['actual_recomputed_fields']
+                for key in('d_min_m','moving_contact_frames','original_continuations'):
+                    if actual[key]!=row[key]:raise RuntimeError('Paper safety result differs from current result')
+                verification='Recomputed from verified paper packet arrays and complete emitter intervals'
+            elif physical.exists():
+                with np.load(pkg.source(physical))as z:minimum=max(0.,float(z['distance_signed_m'].min()))
+                if minimum!=row['d_min_m']:raise RuntimeError('Retained1ms distance array differs')
+                verification='Minimum recomputed from retained1ms signed-distance array'
             summary.append(dict(round=int(root.name.replace('viscdf_round','')),tag=folder.name,
                 reached=row['reached'],d_min_m=row['d_min_m'],contacts=row['moving_contact_frames'],
-                continuations=row['original_continuations'],valid=row['valid'],safe=row['safety_pass']))
+                continuations=row['original_continuations'],valid=row['valid'],safe=row['safety_pass'],verification=verification))
     pkg.table('formal_window_safety',dict(rows=summary,facility_partial=retained,missing=missing,
         d_min_m_quantiles=None if not summary else np.percentile([r['d_min_m']for r in summary],[0,25,50,75,100]).tolist(),
         contacts=sum(r['contacts']for r in summary),continuations=sum(r['continuations']for r in summary),
@@ -144,7 +160,7 @@ def completed_windows(pkg):
 
 def run(historical_only=False):
     pkg=Package();pkg.folder.mkdir(parents=True,exist_ok=True)
-    accuracy(pkg);latency(pkg);quality(pkg);completed_windows(pkg)
+    accuracy(pkg);latency(pkg);quality(pkg);completed_windows(pkg,verify_packets=not historical_only)
     if not historical_only:
         import statistics26
         statistics26.run()
