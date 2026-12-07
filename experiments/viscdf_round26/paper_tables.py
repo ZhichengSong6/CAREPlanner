@@ -180,11 +180,23 @@ def run(historical_only=False):
         for receipt in sorted((OUT/'private_diagnostics').glob('round*/*.json')):
             data=json.loads(pkg.source(receipt).read_text());archive=pkg.source(data['archive'])
             if not data['completed']or sha(archive)!=data['archive_sha256']:raise RuntimeError('Retained full map-query receipt archive changed')
+    gen_complete=0
+    for path in (OUT/'windows').glob('*/result.json'):
+        value=json.loads(path.read_text())
+        if value.get('generated_scene_index')is None:continue
+        classification=path.parent/'launch_classification.json'
+        qualification=path.parent/'record_qualification.json'
+        if classification.exists()and qualification.exists()and value.get('valid')and value.get('safety_pass'):
+            gen_complete+=int(json.loads(classification.read_text())['category']=='formal'and
+                json.loads(qualification.read_text()).get('qualified',False))
     save(pkg.folder/'manifest.json',dict(complete=False,preliminary=historical_only,
         all_available_tables_recomputed=not historical_only,whole_round_completion_claimed=False,
+        GEN_development_windows_complete=gen_complete,GEN_development_windows_required=10,
         implementation_sha256=sha(__file__),inputs=list(pkg.inputs.values()),outputs=pkg.tables,
         no_new_experiments=True,no_model_load=True,latency_aggregate_limitation_explicit=True,
-        pending=(['All108 repeated windows/statistics; final safety census']if historical_only else[])+['No retained isolated O3 query timing benchmark. Cannot fill that comparison under the no-new-experiments rule.'],
+        pending=(['All108 repeated windows/statistics; final safety census']if historical_only else[])+
+            (['GEN development windows incomplete: %d/10; refresh the final safety census after collection'%gen_complete]if gen_complete<10 else[])+
+            ['No retained isolated O3 query timing benchmark. Cannot fill that comparison under the no-new-experiments rule.'],
         scope='Historical-only mode never computes four-mode comparisons or claims whole-round completion.'))
     print('Paper tables',len(pkg.tables),'historical_only',historical_only,flush=True)
 
