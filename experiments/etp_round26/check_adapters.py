@@ -33,6 +33,35 @@ def run(version):
     from etp_regime_adapter import manager_class
     from c4_4_verified_regime_manager_node import C44VerifiedRegimeManager
     Selector=selector_class(object);Port=Selector.NativePort
+    # Exercise the real constructor and actual O3 DLL/URDF paths while ROS
+    # endpoints and thread starts are inert. This catches interface/type/path
+    # failures before spending either of the two native rehearsal attempts.
+    fixture=TMP/'checks'/('etp_init_'+version+'_'+str(time.time_ns()));(fixture/'audit').mkdir(parents=True)
+    prepared=json.loads((OUT/'windows/c636ra002e2retry1/prepared.json').read_text());save(fixture/'prepared.json',prepared)
+    os.environ.update(CARE_ETP_WORLD=str(fallback/'outputs/round25_baseline.world'),CARE_ETP_NATIVE_CACHE=manifest['EtP_native_cache'],
+        CARE_ROUND25_WINDOW_DIR=str(fixture),CARE_VISCDF_AUDIT_DIR=str(fixture/'audit'))
+    pubs=[];subs=[]
+    old_endpoints=[rospy.Publisher,rospy.Subscriber,rospy.Timer,rospy.ServiceProxy,threading.Thread]
+    class NoThread:
+        def __init__(self,*a,**k):pass
+        def start(self):pass
+        def is_alive(self):return False
+    rospy.Publisher=lambda topic,kind,**k:(pubs.append((topic,kind))or types.SimpleNamespace(publish=lambda m:None))
+    rospy.Subscriber=lambda topic,kind,callback,**k:(subs.append((topic,kind))or object())
+    rospy.Timer=lambda *a,**k:object();rospy.ServiceProxy=lambda *a,**k:object();threading.Thread=NoThread
+    instance=None
+    try:
+        instance=Port(types.SimpleNamespace(rate=20.,confidence_query_service='/care_planner/confidence_map/query'))
+        from std_msgs.msg import Bool
+        assert dict(pubs)['/care_planner/local_planner/replan_request']is Bool
+        assert dict(subs)['/care_planner/local_planner/candidate_trajectory/audit_context']is String
+        assert instance.goal_status.exists()
+        assert len(instance.oracle.parts)>0 and instance.oracle.limits.shape==(7,2)
+    finally:
+        rospy.Publisher,rospy.Subscriber,rospy.Timer,rospy.ServiceProxy,threading.Thread=old_endpoints
+        if instance is not None:
+            import random_view_online
+            random_view_online.runtime_generate=instance.original_runtime_generate
     port=Port.__new__(Port);port.cv=threading.Condition();port.contexts={};port.outcomes={};port.receipt=None
     port.phase='goal';port.pending=dict(phase='goal',stamp_ns=100,token=None)
     safe='result=safe safety_gate=vbc committed=1 raw_candidate_stamp_ns=200 execution_stamp_ns=300'
@@ -84,6 +113,7 @@ def run(version):
         verdict_before_context_bound=True,wrong_target_ignored=True,old_candidate_ignored=True,
         original_execution_safety_methods_inherited=inherited,execution_unsafe_wins=True,
         stale_phase_rejected=True,mode_ack_denies_unsafe_task=True,new_physical_trials=0,
+        actual_constructor_with_inert_ROS=True,native_Bool_replan_schema=True,actual_oracle_paths_loaded=True,
         manifest_sha256=sha(build['manifest']),
         fixture_dependency_deployment_deltas=fallback_deltas,
         limitations='No native ROS round-trip/window tested. This does not qualify EtP for a task.'))

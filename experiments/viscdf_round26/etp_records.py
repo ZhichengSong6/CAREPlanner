@@ -25,7 +25,11 @@ def qualify(folder,lo,hi):
         errors.append('EtP actor liveness is not proven at the window boundary')
     for first in selected:
         seq=first['sequence'];steps=[r for r in events if r.get('sequence')==seq]
-        if not first.get('map_identity'):errors.append('EtP consumed map identity missing')
+        identity=first.get('map_identity')
+        if not isinstance(identity,dict)or not isinstance(identity.get('instance'),str)or not identity.get('instance'):
+            errors.append('EtP consumed map identity missing/type-invalid')
+        elif any(type(identity.get(k))is not int or identity[k]<0 for k in('epoch','revision','snapshot_stamp_ns','map_update_stamp_ns','consumed_ros_ns')):
+            errors.append('EtP map version/time fields missing/type-invalid')
         starts={};completed={};routes={};route_done={};sizes=[];terminal=[]
         for event in steps:
             kind=event['kind']
@@ -47,6 +51,7 @@ def qualify(folder,lo,hi):
                     if type(value['G'])is not int or value['G']<0 or not math.isfinite(value['score'])or not math.isclose(value['score'],expected,rel_tol=1e-12,abs_tol=1e-12):
                         errors.append('EtP gain/score type or rule mismatch')
                     if not isinstance(value.get('filter'),dict)or type(value['filter'].get('accepted'))is not bool:errors.append('EtP native filter outcome missing')
+                    if len(value['q'])!=7 or not all(type(x)in(int,float)and math.isfinite(x)for x in value['q']):errors.append('EtP candidate pose missing/type-invalid')
                 except (KeyError,TypeError,ValueError):errors.append('Incomplete EtP completed candidate')
             elif kind=='exploration_signoff_started':
                 rank=event['rank']
@@ -64,7 +69,7 @@ def qualify(folder,lo,hi):
                 if type(receipt.get('accepted'))is not bool:errors.append('EtP goal disposition missing')
                 if receipt.get('accepted')and(not receipt.get('motion_authorized')or not receipt.get('actual_native_outcome')or not receipt.get('signoff_identity')):
                     errors.append('EtP positive goal lacks actual native commitment')
-            elif kind in('decision_completed','original_goal_reached','window_end_right_censor'):terminal.append(event)
+            elif kind in('decision_completed','original_goal_reached','window_end_right_censor')and not event.get('terminal_only'):terminal.append(event)
         pending_candidates=sorted(set(starts)-set(completed));pending_routes=sorted(set(routes)-set(route_done))
         if not terminal:
             # ROS may terminate after the final clock boundary while a native
@@ -73,23 +78,31 @@ def qualify(folder,lo,hi):
             if (last_heartbeat is None or last_heartbeat.get('worker_status')!='running'or
                     last_heartbeat.get('worker_thread_alive')is not True):
                 errors.append('Unfinished EtP decision lacks a live worker at the recorded boundary')
+            if not any(r['kind']in('native_plan_context','goal_signoff_completed')for r in steps):
+                errors.append('Censored EtP request has no actual native receiver/planning evidence')
             censored.append(dict(sequence=seq,pending_candidates=pending_candidates,pending_routes=pending_routes,
                 last_stage=next((r['kind']for r in reversed(steps)if r['kind']!='actor_heartbeat'),'none'),reason='Recorded window boundary; no invented completion values'))
         elif terminal[-1]['kind']=='window_end_right_censor':
             if terminal[-1]['ros_ns']<hi-200_000_000:errors.append('EtP shutdown preceded the natural window boundary')
             censored.append(dict(sequence=seq,pending_candidates=pending_candidates,pending_routes=pending_routes,last_stage=steps[-1]['kind']))
         elif terminal[-1]['kind']=='decision_completed':
+            action=terminal[-1].get('action')
+            if action in('exploration_exhausted_hold','no_signed_exploration_hold','execute_signed_exploration')and not sizes:
+                errors.append('EtP exploration outcome lacks its candidate batches')
+            if action=='exploration_exhausted_hold'and(sizes!=[32,64]or any(v['G']for v in completed.values())):
+                errors.append('EtP exhaustion lacks32+64 zero-gain candidates')
             if pending_candidates or pending_routes:errors.append('Completed EtP decision has unfinished candidates/routes')
             for size in sizes:
                 if sum(k[0]==size for k in completed)!=size:errors.append('Completed EtP batch is short')
-        matching=[r for r in results if r.get('sequence')==seq]
+        matching=[r for r in results if r.get('sequence')==seq and not r.get('terminal_only')]
         if len(matching)>1:errors.append('Duplicate EtP terminal result')
         if matching and 'wall_s'in matching[0]:
             value=matching[0]['wall_s']
             if type(value)not in(int,float)or not math.isfinite(value)or value<0:errors.append('EtP decision duration invalid')
             else:durations.append(float(value))
     if(Path(folder)/'diagnostic_abort.json').exists():errors.append('EtP interval was diagnostically aborted')
-    receipt=dict(qualified=not errors,errors=errors,decisions_started=len(selected),completed_results=len(results),
+    receipt=dict(qualified=not errors,errors=errors,decisions_started=len(selected),completed_results=sum(not r.get('terminal_only')for r in results),
+        observer_terminal_records=sum(bool(r.get('terminal_only'))for r in results),
         evaluated_candidates=len(all_candidates),native_route_results=len(signed),right_censored_decisions=censored,
         last_actor_heartbeat=last_heartbeat,
         completed_decision_wall_s=durations,progress_sha256=sha(progress)if progress.exists()else None,

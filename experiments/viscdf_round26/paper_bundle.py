@@ -157,7 +157,8 @@ def retire(round_number,tag):
     if not receipt['passed']or receipt['package_sha256']!=sha(target)or receipt['source_code_sha256']!=sha(__file__):
         raise RuntimeError('Paper-only replay is missing/stale')
     if round_number==25 and tag in PROTECTED25:raise RuntimeError('Recording/facility anomaly retains full original set')
-    if(folder/'diagnostic_abort.json').exists():raise RuntimeError('Facility anomaly retains full raw')
+    if(folder/'diagnostic_abort.json').exists()or(root/'ST/marker_moves'/(tag+'.json')).exists():
+        raise RuntimeError('Facility anomaly retains full raw, including an archived diagnostic marker')
     result=json.loads((folder/'result.json').read_text())
     if not result['safety_pass']:raise RuntimeError('Safety anomaly retains full raw')
     if not result['reached']:

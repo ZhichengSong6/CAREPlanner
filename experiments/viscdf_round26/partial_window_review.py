@@ -10,7 +10,8 @@ def run(tag):
     if returned['classification']['category']!='formal':raise RuntimeError('This review is for an actually armed aborted interval')
     clock=json.loads((OUT/'windows/timing'/tag/'task_clock.json').read_text());lo=int(clock['arm_clock_ns']);hi=int(clock['completion_clock_ns'])
     if hi>=lo+60_000_000_000:raise RuntimeError('Use the unchanged full-window scorer for a complete60s recording')
-    diagnostic=json.loads((folder/'diagnostic_abort.json').read_text())
+    from stop_archive import diagnostic_path
+    diagnostic=json.loads(diagnostic_path(folder).read_text())
     from window_score import native_grids,PHYSICS
     from command_proof import prove
     runtime=Path(prepared['folder'])/'baseline/fixed/runtime'

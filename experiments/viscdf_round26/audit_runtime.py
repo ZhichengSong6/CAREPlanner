@@ -14,6 +14,8 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'review_prearm_stop.py':'Independent raw producer/contact and actual saved prearm pose/map geometry review. Clearly labels empty post-arm interval; never invents a60s result.',
+ 'stop_archive.py':'Resolve and move only independently reviewed diagnostic markers byte-identically with before/after SHA; never touch safety markers. Preserve old evidence hashes after moves and disclose late initial archiving.',
  'check_start_gate.py':'Pure missing/complete/failed dependency fixtures plus EtP formal denial. Does not launch ROS, clear stops or modify real controller receipts.',
  'etp_records.py':'Validate actual EtP candidate/score/native-signoff journals; explicit natural60s right censoring preserves unfinished stage identity, actor exceptions fail. No invented gain or permission to move.',
  'check_vector_supervisor.py':'Offline synthetic interval equivalence,unchanged safety predicates and actual-record component timing; no new Gazebo trial.',

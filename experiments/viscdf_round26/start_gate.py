@@ -28,6 +28,12 @@ def check(kind,first=False,rehearsal=False):
         if first and kind!='calibration' and used>75_000_000_000:errors.append('first formal window exceeds75GB')
         if used>92_000_000_000:errors.append('above92GB pause threshold')
     if (OUT/'online_stop.json').exists():errors.append('round25 global stop retained')
+    if list((OUT/'windows').glob('*/diagnostic_abort.json')):
+        errors.append('Unarchived diagnostic marker: independent review and committed repair required before another launch')
+    from stop_archive import diagnostic_path
+    for receipt in (OUT/'ST/marker_moves').glob('*.json'):
+        try:diagnostic_path(OUT/'windows'/receipt.stem)
+        except (OSError,ValueError,RuntimeError,KeyError):errors.append('Archived diagnostic evidence is incomplete or changed: '+receipt.stem)
     scope=OUT/'pending_D4_filter_scope.json'
     if kind!='GEN_load_only'and scope.exists():
         decision=json.loads(scope.read_text())

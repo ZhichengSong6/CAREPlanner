@@ -13,10 +13,15 @@ def excluded(folder):
     if data.get('formal_start_still_charged')is not True or data.get('replacement_limit')!=1:
         raise RuntimeError('Facility accounting must remain charged')
     for row in data['evidence']:
-        if sha(row['file'])!=row['sha256']:raise RuntimeError('Facility review evidence changed')
+        actual=Path(row['file'])
+        if not actual.exists()and actual==folder/'diagnostic_abort.json':
+            from stop_archive import diagnostic_path
+            actual=diagnostic_path(folder)
+        if sha(actual)!=row['sha256']:raise RuntimeError('Facility review evidence changed')
     review=json.loads((folder/'partial_review.json').read_text())
     classification=json.loads((folder/'launch_classification.json').read_text())
-    diagnostic=json.loads((folder/'diagnostic_abort.json').read_text())
+    from stop_archive import diagnostic_path
+    diagnostic=json.loads(diagnostic_path(folder).read_text())
     if (folder/'result.json').exists()or review['valid60s']or not review['facility_abort']:
         raise RuntimeError('A valid finalized outcome cannot be excluded')
     if not review['safety_conditions_absent_in_observed_interval']or not review['producer_proof_complete']:

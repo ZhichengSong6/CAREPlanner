@@ -15,7 +15,7 @@ class NativeGoalReached(Exception):
 def selector_class(original):
     if os.environ.get('CARE_ETP_BASELINE','false')!='true':raise RuntimeError('EtP is default off')
     import rospy
-    from std_msgs.msg import String
+    from std_msgs.msg import Bool,String
     from vbc_multi_deadline_obligation_impl import AccumulatedMultiDeadlineWaypointNode
     from observation_event_trace import observation_token
 
@@ -55,14 +55,14 @@ def selector_class(original):
             self.unknown=None;self.map_identity=None;self.candidate_data={}
             self.log_path=Path(os.environ['CARE_VISCDF_AUDIT_DIR'])/'etp_decisions.jsonl'
             self.event_path=self.log_path.with_name('etp_progress.jsonl');self.event_lock=threading.Lock();self.event_sequence=0
-            self.worker_status='waiting_arm'
+            self.worker_status='waiting_arm';self.decision_open=False
             self.policy.audit_event=self.progress
             record=json.loads((Path(os.environ['CARE_ROUND25_WINDOW_DIR'])/'prepared.json').read_text())
             runtime=Path(record['folder'])/'baseline/fixed/runtime'
             self.goal_status=runtime/'outputs/c5_5_vbc_gcdf_regime'/('phase_e_goal_'+record['window']['case']+'_live_'+record['tag'])/'run/goal_stop_status.json'
             self.query=rospy.ServiceProxy(node.confidence_query_service+'_snapshot',QueryConfidenceSnapshot)
             self.phase_pub=rospy.Publisher('/care_planner/etp/phase_request',String,queue_size=4)
-            self.replan_pub=rospy.Publisher('/care_planner/local_planner/replan_request',String,queue_size=4)
+            self.replan_pub=rospy.Publisher('/care_planner/local_planner/replan_request',Bool,queue_size=4)
             self.subs=[rospy.Subscriber('/care_planner/local_planner/candidate_trajectory/audit_context',String,self.context,queue_size=100),
                 rospy.Subscriber('/care_planner/verification_outcome',String,self.outcome,queue_size=100),
                 rospy.Subscriber('/care_planner/local_planner/summary',String,self.local_summary,queue_size=100),
@@ -105,7 +105,11 @@ def selector_class(original):
             try:r=json.loads(message.data)
             except ValueError:return
             with self.cv:
-                if r.get('sequence')==self.sequence and r.get('phase')==self.phase:self.phase_reply=r;self.cv.notify_all()
+                if r.get('sequence')==self.sequence and r.get('phase')==self.phase:
+                    first=self.phase_reply is None
+                    self.phase_reply=r
+                    if first:self.progress(dict(kind='native_phase_reply',sequence=self.policy.sequence,receipt=r))
+                    self.cv.notify_all()
 
         def context(self,message):
             try:r=json.loads(message.data);raw=int(r['raw_candidate_stamp_ns'])
@@ -148,6 +152,10 @@ def selector_class(original):
                 # A native solver terminal failure is an unsuccessful route
                 # attempt, never an execution or admission certificate.
                 fresh_query=int(r.get('query_ros_time_ns','0'))>=self.pending['stamp_ns']
+                if matching and fresh_query and not self.pending.get('native_context_logged'):
+                    self.pending['native_context_logged']=True
+                    self.progress(dict(kind='native_plan_context',sequence=self.policy.sequence,
+                        native_option_sequence=self.sequence,fields={k:r.get(k)for k in('event','plan_seq','mode_epoch','query_stamp_ns','query_ros_time_ns','repair','probe','observation_token')}))
                 if matching and fresh_query and r.get('event','').startswith('aborted_'):
                     self.receipt=dict(accepted=False,reason='native_solver_terminal_failure',native_summary=message.data,motion_authorized=False)
                     self.cv.notify_all()
@@ -160,14 +168,16 @@ def selector_class(original):
             reply=self.query(request)
             if not reply.valid or reply.clock_fault or reply.frame!='base_link' or tuple(reply.grid_size)!=shape:
                 raise RuntimeError('Invalid actual map snapshot')
-            if reply.resolution!=.05 or not 0<=(rospy.Time.now()-reply.snapshot_stamp).to_sec()<=.1:
-                raise RuntimeError('Stale/different native map')
+            delivery_age=(rospy.Time.now()-reply.snapshot_stamp).to_sec()
+            if reply.resolution!=.05 or not np.isfinite(delivery_age)or delivery_age<0:
+                raise RuntimeError('Future/different native map')
             confidence=np.asarray(reply.confidence_now);occupied=np.asarray(reply.occupancy)
             if len(confidence)!=len(grid)or len(occupied)!=len(grid)or not np.isfinite(confidence).all()or not np.isfinite(occupied).all():
                 raise RuntimeError('Incomplete actual map snapshot')
             unknown=np.asarray(reply.inside_map).astype(bool)&(confidence<.5)&(occupied<=.5)
             self.unknown=grid[unknown];self.map_identity=dict(instance=reply.instance,epoch=int(reply.epoch),revision=int(reply.revision),
                 snapshot_stamp_ns=reply.snapshot_stamp.to_nsec(),map_update_stamp_ns=reply.map_update_stamp.to_nsec(),consumed_ros_ns=rospy.Time.now().to_nsec())
+            self.map_identity['snapshot_delivery_age_sim_s']=float(delivery_age)
             self.candidate_data={}
 
         def filter(self,q):
@@ -231,7 +241,8 @@ def selector_class(original):
             with self.cv:
                 self.receipt=None;self.pending=dict(phase=self.phase,stamp_ns=rospy.Time.now().to_nsec(),token=token)
             node._publish_schedule();self.refresh_phase(None)
-            self.replan_pub.publish(String(data='reason=EtP_registered_option sequence='+str(self.sequence)))
+            self.progress(dict(kind='native_replan_requested',sequence=self.policy.sequence,native_option_sequence=self.sequence,phase=self.phase))
+            self.replan_pub.publish(Bool(data=True))
             with self.cv:
                 while not rospy.is_shutdown()and self.receipt is None:
                     self.original_goal_reached()
@@ -273,6 +284,7 @@ def selector_class(original):
                     if measured is None or not 0<=rospy.Time.now().to_sec()-measured[2]<=.15:
                         time.sleep(.01);continue
                     decision_started=time.perf_counter_ns();self.snapshot();q=measured[0].copy()
+                    self.decision_open=True
                     result=self.policy.decide(q,lambda:rospy.Time.now().to_sec(),self.map_identity,
                         self.signed_option,self.filter,lambda pose,m:self.candidate_data[tuple(pose)]['G'],self.signed_option,
                         lambda target:np.max(abs(self.node._latest_measured_q-np.asarray(target)))<=.05)
@@ -280,16 +292,18 @@ def selector_class(original):
                         self.clear_exploration_proposal()
                     result['policy_wall_s']=result['wall_s'];result['wall_s']=(time.perf_counter_ns()-decision_started)/1e9
                     with self.log_path.open('a')as f:f.write(json.dumps(result,separators=(',',':'),allow_nan=False)+'\n')
+                    self.decision_open=False
                     rospy.sleep(1./self.node.rate)
             except NativeGoalReached as exc:
                 self.worker_status='native_goal_reached'
                 self.clear_exploration_proposal();self.sequence+=1;self.phase='goal';self.refresh_phase(None)
-                self.progress(dict(kind='original_goal_reached',sequence=self.policy.sequence,evidence=exc.evidence))
+                self.progress(dict(kind='original_goal_reached',sequence=self.policy.sequence,evidence=exc.evidence,terminal_only=not self.decision_open))
                 with self.log_path.open('a')as f:f.write(json.dumps(dict(action='native_goal_reached',complete=True,
-                    sequence=self.policy.sequence,native_watch_evidence=exc.evidence,wall_s=(time.perf_counter_ns()-decision_started)/1e9))+'\n')
+                    sequence=self.policy.sequence,terminal_only=not self.decision_open,native_watch_evidence=exc.evidence,wall_s=(time.perf_counter_ns()-decision_started)/1e9))+'\n')
             except (NativeWindowEnded,rospy.ROSInterruptException):
                 self.worker_status='window_closed'
                 self.progress(dict(kind='window_end_right_censor',sequence=self.policy.sequence,
+                    terminal_only=not self.decision_open,
                     scope='Natural window end; all completed candidate/filter/gain/signoff events remain recorded. Outstanding work is not assigned a fabricated value.'))
             except Exception as exc:
                 self.worker_status='failed'
