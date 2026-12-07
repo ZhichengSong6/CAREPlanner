@@ -54,11 +54,16 @@ def run(folder,owner):
         time.sleep(1.)
     save(folder/'host_census_ended.json',dict(ended=True,wall_ns=time.time_ns(),failures=failures))
 
-def summarize(folder):
+def summarize(folder,require_live=True):
     folder=Path(folder);rows=[json.loads(l)for l in(folder/'host_census.jsonl').open()]
     if not rows:raise RuntimeError('Empty host census')
     errors=[e for r in rows for e in r['errors']]
     gaps=[(b['monotonic_ns']-a['monotonic_ns'])/1e9 for a,b in zip(rows,rows[1:])]
+    if require_live and not 0<=(time.time_ns()-rows[-1]['wall_ns'])/1e9<=3:
+        raise RuntimeError('Host census died or is stale at window qualification')
+    returned=folder/'launch_return.json'
+    if returned.exists()and rows[-1]['wall_ns']<json.loads(returned.read_text())['wall_ns']-1_500_000_000:
+        raise RuntimeError('Host census does not cover launcher completion')
     return dict(samples=len(rows),background_compute_present=bool(errors),errors=errors,
         max_census_gap_s=max(gaps,default=0.),first_wall_ns=rows[0]['wall_ns'],last_wall_ns=rows[-1]['wall_ns'],
         scope='Continuous identified GEN group stop and all-host project/numerical Python census. Foreground window tree and mandatory disk/safety/recording supervision are permitted; desktop/OS services are not classified as research calculations.')

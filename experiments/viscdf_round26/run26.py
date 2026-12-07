@@ -34,7 +34,13 @@ def run(cohort,index,attempt):
             if json.loads((folder/'host_census_live.json').read_text())['errors']:raise RuntimeError('Host not exclusive before launcher')
             env=dict(os.environ,CARE_ROUND25_COHORT=cohort)
             child=subprocess.Popen([sys.executable,'-u',str(base/'run_registered_window.py'),str(index),'--cohort',cohort,'--attempt',str(attempt)],env=env,start_new_session=True)
-            code=child.wait();child=None
+            while child.poll()is None:
+                if monitor.poll()is not None:
+                    marker=folder/'diagnostic_abort.json'
+                    if not marker.exists():save(marker,dict(reason='host_census_process_exited',diagnostic_abort=True,wall_ns=time.time_ns()))
+                    raise RuntimeError('Host census exited during launch; abort and retain raw')
+                time.sleep(.2)
+            code=child.returncode;child=None
             if code:raise RuntimeError('Window/qualification failed; preserve raw and review, no automatic retry')
             from host_monitor import summarize
             host=summarize(folder)
