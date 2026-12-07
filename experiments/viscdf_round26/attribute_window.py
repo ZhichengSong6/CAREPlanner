@@ -46,6 +46,8 @@ def run(tag,primary,explanation):
     prepare(26,tag);receipt=replay(26,tag);retire(26,tag)
     from compact_private_diagnostics import compact
     compact(26,tag)
+    from dedup_static_runtime import dedup
+    dedup(26,tag)
     pending=OUT/'pending_attribution'/(tag+'.json')
     if pending.exists():
         target=OUT/'reviewed_attribution'/pending.name;target.parent.mkdir(exist_ok=True)
