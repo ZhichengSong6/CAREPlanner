@@ -12,9 +12,12 @@ CHANGED={
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
  'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
  'finalize_window.py':'Remove brake-CF capture/columns by user instruction; retain physical/optical/DR/LOG review and add actual HOST/RTF evidence.',
- 'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
+ 'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
+ 'retain_record_anomaly.py':'Preserve original failed LOG review and every raw input; requalify only immutable existing records and create an explicit full-raw retention exception. Never retries a task, changes the result or retires anomalous raw.',
+ 'check_filter_lineage.py':'Actual recorded ambiguous selections plus counterexamples and prior packet regression; exercise immutable F0 merge method without ROS/model construction. No new ray query, experiment, raw rewrite or decision change.',
+ 'native_filter_lineage.py':'Offline exact immediately-preceding producer-selected obligation-state lineage at identical7q/head/mask. Inherit actual carried receipt IDs for retained targets; reject discontinuities, future receipts and intervening contrary predicates. No raw rewrite, new query or later-map visibility claim.',
  'compact_private_diagnostics.py':'Only already-paper-retired safe normal windows: preserve full private map-query receipts byte-exactly in verified ZIP and retire unneeded callback-lock debug timeline. Keep all anomalies, D3/D4/emitter inputs, binaries and weights. Inactive-runtime ownership check and explicit per-file ledger.',
  'attribute_window.py':'Record an explicit analyst-chosen cause from actual in-window planner/D4 evidence; no automatic cause selection or retries. Require safe finalized LOG, preserve anomalies, replay paper inputs before authorized normal retirement.',
  'paper_tables.py':'Retained-input paper accuracy/VQ/statistical tables only; no model/ray/timing experiment. Explicit historical latency aggregate limitation and108-window statistics gate. Run only between windows under exclusive lease.',

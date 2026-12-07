@@ -13,7 +13,7 @@ def compact(round_number,tag):
     from paper_bundle import root_for,package_path,PROTECTED25
     root=root_for(round_number);folder=root/'windows'/tag
     if not(folder/'paper_retirement.json').exists():raise RuntimeError('Paper retirement has not passed')
-    if(folder/'diagnostic_abort.json').exists()or(root/'ST/marker_moves'/(tag+'.json')).exists():raise RuntimeError('Keep anomalous raw')
+    if any((folder/n).exists()for n in('diagnostic_abort.json','recording_anomaly.json','postprocessing_failure.json'))or(root/'ST/marker_moves'/(tag+'.json')).exists():raise RuntimeError('Keep anomalous raw')
     if round_number==25 and tag in PROTECTED25:raise RuntimeError('Keep protected historical raw')
     result=json.loads((folder/'result.json').read_text());qualified=json.loads((folder/'record_qualification.json').read_text())
     if not result['valid']or not result['safety_pass']or not qualified['qualified']:raise RuntimeError('Safe qualified normal only')

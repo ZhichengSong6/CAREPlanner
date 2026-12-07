@@ -22,7 +22,9 @@ def check(index,after=False):
             cause=OUT/'failure_causes'/(folder.name+'.json')
             if not cause.exists()or not json.loads(cause.read_text()).get('checked'):
                 raise RuntimeError('Pending checked attribution; stop before next task')
-        if not(folder/'paper_retirement.json').exists():raise RuntimeError('Paper package/retention review pending')
+        if not(folder/'paper_retirement.json').exists():
+            from retain_record_anomaly import verify
+            verify(folder)
         print('Completed registered repeat',index,folder.name,flush=True)
         return 0 if after else 20
     if after:raise RuntimeError('Task ended without a finalized formal result; explicit facility review required')

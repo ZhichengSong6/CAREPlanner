@@ -157,7 +157,7 @@ def retire(round_number,tag):
     if not receipt['passed']or receipt['package_sha256']!=sha(target)or receipt['source_code_sha256']!=sha(__file__):
         raise RuntimeError('Paper-only replay is missing/stale')
     if round_number==25 and tag in PROTECTED25:raise RuntimeError('Recording/facility anomaly retains full original set')
-    if(folder/'diagnostic_abort.json').exists()or(root/'ST/marker_moves'/(tag+'.json')).exists():
+    if any((folder/n).exists()for n in('diagnostic_abort.json','recording_anomaly.json','postprocessing_failure.json'))or(root/'ST/marker_moves'/(tag+'.json')).exists():
         raise RuntimeError('Facility anomaly retains full raw, including an archived diagnostic marker')
     result=json.loads((folder/'result.json').read_text())
     if not result['safety_pass']:raise RuntimeError('Safety anomaly retains full raw')
@@ -189,7 +189,7 @@ def retire_logs(round_number,tag):
     """Backfill only leftover inactive ROS logs for already retired normals."""
     root=root_for(round_number);folder=root/'windows'/tag
     if not(folder/'paper_retirement.json').exists():raise RuntimeError('Original paper retirement must already be complete')
-    if(folder/'diagnostic_abort.json').exists()or(root/'ST/marker_moves'/(tag+'.json')).exists():
+    if any((folder/n).exists()for n in('diagnostic_abort.json','recording_anomaly.json','postprocessing_failure.json'))or(root/'ST/marker_moves'/(tag+'.json')).exists():
         raise RuntimeError('Anomalous raw logs remain protected')
     if round_number==25 and tag in PROTECTED25:raise RuntimeError('Protected historical anomaly')
     r=json.loads((folder/'result.json').read_text());q=json.loads((folder/'record_qualification.json').read_text())
