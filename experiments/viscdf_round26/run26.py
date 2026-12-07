@@ -21,7 +21,9 @@ def run(cohort,index,attempt):
         if d['index']!=index or d['environment'].get('CARE_ROUND25_REGISTRATION_FILE')!=str(reg):continue
         classification=p.parent/'launch_classification.json'
         if classification.exists()and json.loads(classification.read_text())['category']=='formal':
-            raise RuntimeError('A valid formal result already exists; never rerun it')
+            from facility_exclusion import excluded,REPLACEMENT
+            if not excluded(p.parent)or tag!=REPLACEMENT:
+                raise RuntimeError('A formal result already exists; no evidence-bound facility replacement')
     base=Path(__file__).resolve().parent;monitor=None;child=None
     folder.mkdir(parents=True,exist_ok=True)
     with paused_GEN('Round26 '+cohort+' index'+str(index)+' '+tag):

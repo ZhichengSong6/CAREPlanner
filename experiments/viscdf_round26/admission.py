@@ -10,7 +10,9 @@ def check(index,after=False):
         d=json.loads(p.read_text())
         if d['index']==index and d['environment'].get('CARE_ROUND25_REGISTRATION_FILE')==str(registration):
             cls=p.parent/'launch_classification.json'
-            if cls.exists()and json.loads(cls.read_text())['category']=='formal':matched.append(p.parent)
+            if cls.exists()and json.loads(cls.read_text())['category']=='formal':
+                from facility_exclusion import excluded
+                if not excluded(p.parent):matched.append(p.parent)
     if len(matched)>1:raise RuntimeError('Multiple valid results for one registered identity')
     if matched:
         folder=matched[0];r=json.loads((folder/'result.json').read_text())

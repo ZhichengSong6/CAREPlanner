@@ -46,6 +46,9 @@ def run():
     offset=0;physical_enrolled=False;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
     last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[]
     recovery_enabled=os.environ.get('CARE_TB2_LOCAL_RECOVERY')=='true'
+    if not recovery_enabled:
+        from vector_command_history import CommandHistory
+        vector_history=CommandHistory(COMMAND)
     recovery_negatives=[];recovery_owner_cache={};recovery_signature=None;recoveries=[]
     if recovery_enabled:
         from tb2_recovery_proof import completed,inspect,EvidenceError
@@ -58,6 +61,7 @@ def run():
         except FileExistsError:pass
         hold.publish(Bool(data=True))
     while not rospy.is_shutdown():
+        loop_started=time.perf_counter_ns()
         now=rospy.Time.now().to_nsec()
         if marker.exists() or diagnostic.exists():hold.publish(Bool(data=True));time.sleep(.005);continue
         with mutex:maps=list(grids)
@@ -95,6 +99,7 @@ def run():
                     if np.any(distances<.005):
                         k=int(np.argmin(distances));stop('d_min_below_h',int(part_ns[k]),distance_m=float(distances[k]),link=int(links[k]),cell=int(cells[k]))
                 checked=int(active['ns'][-1])
+        physical_finished=time.perf_counter_ns()
         commands=[]
         for file in sorted((folder/'command_audit').glob('commands_*.bin')):
             start=command_offsets.get(str(file),0)
@@ -103,14 +108,18 @@ def run():
             received=np.frombuffer(data[:n*COMMAND.itemsize],COMMAND)
             selected=received if recovery_enabled else received[received['sim']>=arm]
             commands.extend(selected.copy())
-        emissions+=len(commands);recent_commands.extend(commands)
+        emissions+=len(commands)
+        if recovery_enabled:recent_commands.extend(commands)
         cutoff=time.monotonic_ns()-2_000_000_000
         if recovery_enabled:
             recovery_negatives.extend(r for r in commands if r['stage']==9 and r['kind']==4)
             # Newly read old publications must be checked once even if their
             # file arrived late; prune them only after the evidence check.
             recent_commands=[r for r in recent_commands if r['stage']!=9]
-        else:recent_commands=[r for r in recent_commands if r['end']>=cutoff]
+        else:
+            negative,events=vector_history.update(commands,cutoff)
+            for event in events:stop(event['reason'],event['event'],**event['extra'])
+            recent_commands=[]
         recent_commands.sort(key=lambda r:int(r['begin']))
         if recovery_enabled:
             path=folder/'stop.latch.recoveries.jsonl'
@@ -142,6 +151,7 @@ def run():
         # Geometry and file processing may advance /clock substantially. Use
         # a fresh clock sample for readiness/deadline decisions, not the one
         # captured before that work.
+        commands_finished=time.perf_counter_ns()
         now=rospy.Time.now().to_nsec()
         announce_ready=False
         # Readiness means caught up with BOTH streams and successful geometry,
@@ -149,11 +159,14 @@ def run():
         # until this condition is published.
         if not is_ready and count and 0<=now-checked<=80_000_000 and not marker.exists() and not diagnostic.exists():
             is_ready=True;announce_ready=True
-        if is_ready and now-checked>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True)
+        if is_ready and now-checked>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True,
+            physical_processing_wall_ms=(physical_finished-loop_started)/1e6,
+            command_processing_wall_ms=(commands_finished-physical_finished)/1e6)
         elif not is_ready and time.monotonic()-started>15:stop('external_startup_catchup_timeout',checked,diagnostic_abort=True)
         if announce_ready or time.monotonic()-last_report>.05:
             report=dict(checked_physics_ns=checked,simulation_ns=now,backlog_sim_s=(now-checked)*1e-9,
-                ready=is_ready,checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22)
+                ready=is_ready,checked_material_poses=count,d_min_m=None if not np.isfinite(minimum) else minimum,command_records=emissions,negative=negative,mask_cells=22,
+                physical_processing_wall_ms=(physical_finished-loop_started)/1e6,command_processing_wall_ms=(commands_finished-physical_finished)/1e6)
             p=folder/'supervisor_live.json';t=p.with_suffix('.tmp')
             with t.open('w') as f:
                 json.dump(report,f);f.flush();os.fsync(f.fileno())

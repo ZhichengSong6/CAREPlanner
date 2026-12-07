@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGED={
+ 'window_supervisor.py':'Vectorize passive command-interval checks instead of repeated Python iteration over2s history. Same h/200ms/geometry/input checks and hold actions; all new late records checked before pruning; native actor safety unchanged.',
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
  'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
  'harness/round11_runtime.py':'Extend existing diagnostic1227 and historical obstacle binding to round26; preserve first native guard failure snapshot before cleanup. Same1s guard condition/pause/raise logic, no numeric flag change.',
@@ -12,9 +13,14 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields; existing emitter,actual-filter,D3/D4 and DR checks retained.',
 }
 ADDED={
+ 'check_vector_supervisor.py':'Offline synthetic interval equivalence,unchanged safety predicates and actual-record component timing; no new Gazebo trial.',
+ 'facility_exclusion.py':'One hash-bound independently safe early observer-abort replacement under inherited rules; original formal quota remains charged, raw retained. Cannot exclude a valid finalized outcome.',
+ 'partial_window_review.py':'Independent1ms causal-map/emitter review of an aborted interval, explicitly not a60s outcome; actual safety violations create retained global stop.',
+ 'vector_command_history.py':'Conservative array implementation of publication intervals; no command output or safety threshold changes. Earliest negative persists; overlapping and late records are checked.',
+ 'statistics26.py':'Registered Wilson/within-task bootstrap/exact signed-rank/window-cluster statistics. Refuses comparative output before all108 repeated inputs; records input hashes.',
  'guard_owner_observation.py':'One failure-only result-field assignment in the private launcher; captures original now/guard values before cleanup. Removing that assignment yields the identical original AST, including1s stop condition.',
  'etp_policy.py':'Preregistered32/64 gain-ranking,goal-first,four-signoff,10s decision kernel only. Native adapter and EtP build/rehearsal remain unqualified; never authorizes motion from a geometric preview.',
- 'admission.py':'Read-only fixed next-window preflight; never retries formal results; pending attribution/retention or GEN-ready priority stops the batch; explicit between-window maintenance holds do not clear stops.',
+ 'admission.py':'Read-only fixed next-window preflight; no valid outcome retries; one evidence-bound early facility exclusion remains charged; pending attribution/retention or GEN priority stops batch.',
  'batch26.sh':'Serial frozen relative order, no retries; fail on launcher/qualification/attribution failure, stop for GEN priority;60s GEN computation slice between windows, no offline numerical worker during a window.',
  'audit_runtime.py':'Explicit per-file inherited/diff/new-helper classification and immutable production SHA checks; unknown files invalidate runtime qualification.',
  'round26_common.py':'Round26 paths, atomic receipts and host-ownership interface; no job starts on import.',
@@ -24,7 +30,7 @@ ADDED={
  'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. No RRT restart or arbitrary process kill.',
  'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
  'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
- 'run26.py':'One fixed window under stopped GEN, producer-based accounting, no formal retries; paper retention only after verified result.',
+ 'run26.py':'One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Paper retention after verified result.',
  'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; EtP not yet eligible.',
  'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement. Keep protected recording/facility/safety anomalies. Does not claim raw stream restoration.',
  'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace.',
