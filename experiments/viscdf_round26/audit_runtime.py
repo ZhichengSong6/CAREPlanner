@@ -15,6 +15,7 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
+ 'encode_protected_snapshots.py':'Only explicitly protected completed LOG anomaly: existing all-frame encoder verifies every original decoded SHA; preserves original indices/manifests, native ZIP, safety/result bytes and every float frame. Requalifies derived records without task retry. Original compressed containers replaced only after equivalent encoding; no frame/data retirement.',
  'dedup_static_runtime.py':'Only inactive already-paper-retired normal scripts/src/devel; verify identical bytes/permissions before sharing immutable content inodes. Every original path remains byte-identical. No journal, model weight, production-source mutation, raw retirement or decision change.',
  'retain_record_anomaly.py':'Preserve original failed LOG review and every raw input; requalify only immutable existing records and create an explicit full-raw retention exception. Never retries a task, changes the result or retires anomalous raw.',
  'check_filter_lineage.py':'Actual recorded ambiguous selections plus counterexamples and prior packet regression; exercise immutable F0 merge method without ROS/model construction. No new ray query, experiment, raw rewrite or decision change.',
