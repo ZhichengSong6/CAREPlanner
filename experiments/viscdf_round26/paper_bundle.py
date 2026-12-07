@@ -57,7 +57,7 @@ def prepare(round_number,tag):
         if path.exists()and path.is_file()and not path.is_symlink():files[name]=path.read_bytes()
     for p in folder.glob('*.json'):
         if p.name not in('minimum_raw_manifest.json',):add(p,'window/'+p.name)
-    for name in ('physics.bin','physical_distances.npz','arm_events.jsonl','initial_native_state.npy','host_census.jsonl'):
+    for name in ('physics.bin','physical_distances.npz','arm_events.jsonl','initial_native_state.npy','host_census.jsonl','readiness_membership.jsonl'):
         add(folder/name,'window/'+name)
     for sub in ('command_audit','viscdf_audit','sensor_write_audit'):
         for p in(folder/sub).glob('*'):add(p,'window/'+sub+'/'+p.name)

@@ -8,8 +8,10 @@ def tag_for(row,attempt):
     return 'c636'+row['group'].lower()+row['case']+scene+str(row['repeat'])+('retry'+str(attempt-1)if attempt>1 else'')
 
 def run(cohort,index,attempt):
+    from readiness_pipe import install as install_readiness_adapter
     from register_windows import register
     row=register(cohort)[index];tag=tag_for(row,attempt);folder=OUT/'windows'/tag
+    install_readiness_adapter(folder)
     from launch_evidence import counts
     from start_gate import check
     c=counts();gate=check(row['report_stack'],first=c['formal']==0 and not row.get('rehearsal'),rehearsal=bool(row.get('rehearsal')))

@@ -71,9 +71,9 @@ def prepare(index,attempt=1):
     captured=[]
     def capture(folder,window,changes):
         r=dict(index=index,tag=tag,folder=str(folder),window=window,changes=changes,
-            environment={k:v for k,v in os.environ.items() if k.startswith('CARE_') or k in ('DISPLAY','XAUTHORITY','PYTHONPATH')},
+            environment={k:v for k,v in os.environ.items() if k.startswith('CARE_') or k in ('DISPLAY','XAUTHORITY','PYTHONPATH','PATH')},
             status='PREPARED_NO_GAZEBO',native_manifest_sha256=sha(OUT/'c'/row['native_record']),
-            observer_sources={str(p):sha(p) for p in [*HERE.glob('*.py'),HERE.parent/'window_supervisor.py',HERE.parent/'controller_binding.py']})
+            observer_sources={str(p):sha(p) for p in [*HERE.glob('*.py'),HERE.parent/'window_supervisor.py',HERE.parent/'controller_binding.py',HERE.parent/'readiness_pipe.py']})
         immutable(dest/'prepared.json',r);captured.append(r);return dest/'prepared.json'
     old=realtime.launch_diagnostic;realtime.launch_diagnostic=capture
     from run_baseline import run_window

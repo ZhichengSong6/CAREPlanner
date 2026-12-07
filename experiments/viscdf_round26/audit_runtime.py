@@ -3,11 +3,11 @@ import ast,difflib
 from round26_common import *
 
 CHANGED={
- 'window_storage.py':'Keep all original full-map numerical payloads until qualification and paper replay; skip costly re-encoding immediately before normal verified retirement. Known anomalies retain their full raw and may use lossless encoding. No measurement/decision change.',
+ 'window_storage.py':'Keep all original full-map numerical payloads until qualification and paper replay; skip costly re-encoding immediately before normal verified retirement. Known anomalies retain their full raw and may use lossless encoding. Include actual prearm node-list adapter invocations in preserved evidence. No measurement/decision change.',
  'harness/round22_runtime.py':'EtP-only default-off actor/world/cache binding; same four frozen actor source/binary/config values. No brake or native safety rule changes.',
  'window_supervisor.py':'Vectorize passive command-interval checks instead of repeated Python iteration over2s history. Same h/200ms/geometry/input checks and hold actions; all new late records checked before pruning; native actor safety unchanged.',
  'start_gate.py':'Require the original stock baseline receipt before Gazebo; existing numerical/live/stop/disk checks unchanged.',
- 'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks.',
+ 'harness/round25_windows.py':'Round26 isolated output authority; formal cap92; same production manifest/live/stop/prearm checks. Capture PATH and exact read-only readiness adapter source SHA; no predicate/timer change.',
  'harness/round11_runtime.py':'Extend existing diagnostic1227 and historical obstacle binding to round26; preserve first native guard failure snapshot before cleanup. Same1s guard condition/pause/raise logic, no numeric flag change.',
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
  'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
@@ -15,6 +15,9 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
+ 'review_graph_abort.py':'Independent original prearm emitter/physics review of a CLI failure before bootstrap. Arm0/original0/contact0; explicitly no task clearance available, no stop marker exists or is cleared. Preserve full raw and missing-errno limitation.',
+ 'readiness_pipe.py':'Default-off exact finite prearm probe-node membership stream adapter. When explicitly installed, replace grep-q with draining grep for this exact query only. Same Boolean membership, no retry or fabricated output; no actor source/binary/timer change.',
+ 'check_readiness_pipe.py':'Actual installed ROS CLI handler plus deterministic split-print schedule; prove old EPIPE false-negative and repaired true/false/RPC-error outcomes, native SHA audit. No ROS master, Gazebo, arm or task.',
  'encode_protected_snapshots.py':'Only explicitly protected completed LOG anomaly: existing all-frame encoder verifies every original decoded SHA; preserves original indices/manifests, native ZIP, safety/result bytes and every float frame. Requalifies derived records without task retry. Original compressed containers replaced only after equivalent encoding; no frame/data retirement.',
  'dedup_static_runtime.py':'Only inactive already-paper-retired normal scripts/src/devel; verify identical bytes/permissions before sharing immutable content inodes. Every original path remains byte-identical. No journal, model weight, production-source mutation, raw retirement or decision change.',
  'retain_record_anomaly.py':'Preserve original failed LOG review and every raw input; requalify only immutable existing records and create an explicit full-raw retention exception. Never retries a task, changes the result or retires anomalous raw.',
@@ -44,7 +47,7 @@ ADDED={
  'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. No RRT restart or arbitrary process kill.',
  'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
  'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
- 'run26.py':'One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Paper retention after verified result.',
+ 'run26.py':'Install only the SHA-qualified finite prearm node-list stream adapter, recording its invocation; no native source/binary/predicate/timer changes. One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Paper retention after verified result.',
  'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; EtP not yet eligible.',
  'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement, including unneeded inactive private ROS logs. Backfill log-only retirement requires an existing verified packet and preserved original replay source; protect all anomalies and active runtimes. No raw-stream reconstruction claim.',
  'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace.',
