@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGES={
+ 'window_supervisor.py':'Refresh clock after file read; if a clock callback advances during command processing with unread evidence, immediately drain once before applying unchanged200ms threshold. Same every-frame geometry/contact/producer checks.',
  'review_prearm_stop.py':'Independent no-arm review checks every actual 1ms pre/post physical pose against the saved bootstrap map, rather than a single initial pose; no task or safety changes.',
  'round26_common.py':'Round28 authority and historical R26/R27 pointers only; no actor or numeric decision changes.',
  'harness/round11_runtime.py':'Enroll round28 in the existing 1227 prior, historical scene and private guard-observer paths. Same values and predicates.',
@@ -15,6 +16,7 @@ CHANGES={
  'audit_runtime.py':'Explicit inherited/namespace/source classification and four immutable production manifest/source/binary checks.',
 }
 ADDED={
+ 'check_supervisor_clock.py':'Bounded clock-race fixture includes the actual23.018 to23.279s jump, no-data, no-jump, second-retry and caught-up cases; no Gazebo or native changes.',
  'check_smoke_mode.py':'Actual private observer patch fixture proves successful/failed smoke hooks cannot reach arm after environment sanitization; ordinary task observer has no smoke hook.',
  'check_open_dependencies.py':'Offline syscall fixtures cover resolved relative opens, openat2 flags, resumed opens and failed search paths; no Gazebo or source mutation.',
  'preregister28.py':'Write immutable fixed29-scene116-row order and preregistered analysis contract, with unresolved user choices preventing actual windows.',

@@ -17,6 +17,13 @@ from std_msgs.msg import Bool,String
 WIRE=np.dtype([('ns','<i8'),('states','<f8',28),('contacts','<u4')])
 COMMAND=np.dtype([('seq','<u8'),('begin','<u8'),('end','<u8'),('sim','<u8'),('stage','<u8'),('kind','<u8'),('owner','<u8'),('pid','<u8'),('v','<f8',7)])
 
+def clock_race_retry(previous_clock,latest_clock,checked,available_bytes,already_retried):
+    # A callback can deliver a newer /clock while files/commands are read.
+    # Re-enter once without sleeping only if unread physical evidence exists.
+    # The next iteration still evaluates every frame and the same 200ms cap.
+    return (not already_retried and latest_clock-previous_clock>80_000_000
+        and latest_clock-checked>200_000_000 and available_bytes>=WIRE.itemsize)
+
 def run():
     folder=Path(os.environ['CARE_ROUND25_WINDOW_DIR']);marker=Path(os.environ['CARE_GLOBAL_STOP_FILE'])
     enrollment=json.loads((folder/'monitor_arm.json').read_text())
@@ -44,7 +51,7 @@ def run():
     lib.wg_init.argtypes=[ct.c_char_p];lib.wg_batch.argtypes=[a,ct.c_int,b,i,ct.c_int,a,i,i]
     if lib.wg_init(os.environ['CARE_GEOMETRY_URDF'].encode()):raise RuntimeError(lib.wg_error().decode())
     offset=0;physical_enrolled=False;command_offsets={};negative=None;checked=arm;minimum=float('inf');count=0;emissions=0
-    last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[]
+    last_report=0.;started=time.monotonic();is_ready=False;recent_commands=[];clock_retry=False
     recovery_enabled=os.environ.get('CARE_TB2_LOCAL_RECOVERY')=='true'
     if not recovery_enabled:
         from vector_command_history import CommandHistory
@@ -81,6 +88,7 @@ def run():
             f.seek(offset);raw=f.read(WIRE.itemsize*512)
         complete=len(raw)//WIRE.itemsize;phy=np.frombuffer(raw[:complete*WIRE.itemsize],WIRE)
         # Never evaluate a future physics frame with an older current clock.
+        now=rospy.Time.now().to_nsec();processing_clock=now
         usable=int(np.searchsorted(phy['ns'],now,'right'));phy=phy[:usable];offset+=usable*WIRE.itemsize
         active=phy[phy['ns']>=arm]
         if len(active):
@@ -159,6 +167,13 @@ def run():
         # until this condition is published.
         if not is_ready and count and 0<=now-checked<=80_000_000 and not marker.exists() and not diagnostic.exists():
             is_ready=True;announce_ready=True
+        if is_ready and clock_race_retry(processing_clock,now,checked,path.stat().st_size-offset,clock_retry):
+            with (folder/'supervisor_clock_resamples.jsonl').open('a')as f:
+                f.write(json.dumps(dict(previous_clock_ns=processing_clock,latest_clock_ns=now,checked_ns=checked,
+                    wall_ns=time.time_ns(),unread_physical_bytes=path.stat().st_size-offset))+'\n')
+            clock_retry=True
+            continue
+        clock_retry=False
         if is_ready and now-checked>200_000_000:stop('external_physics_backlog_over200ms',checked,diagnostic_abort=True,
             physical_processing_wall_ms=(physical_finished-loop_started)/1e6,
             command_processing_wall_ms=(commands_finished-physical_finished)/1e6)
