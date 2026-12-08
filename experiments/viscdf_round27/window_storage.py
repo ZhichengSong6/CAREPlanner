@@ -50,8 +50,8 @@ def maintain(tag):
             with z.open(name) as stream:
                 for b in iter(lambda:stream.read(1<<20),b''):h.update(b)
         if h.hexdigest()!=sha(bag):raise RuntimeError('Archived duplicate bag bytes differ')
-        removed.append(dict(file=str(bag),bytes=bag.stat().st_size,sha256=h.hexdigest(),retained_archive=str(retained),member=name))
-        bag.unlink()
+        # Revision C white-list item i retains all new raw, including this
+        # verified duplicate container. No new-window bag is unlinked here.
     save(folder/'duplicate_raw_deleted.json',dict(removed=removed,unique_raw_payloads_deleted=False))
     paths=[retained,folder/'physics.bin',*folder.glob('float_map.*'),folder/'initial_native_state.npy',folder/'bootstrap.json',
            folder/'live_attestation.json',folder/'stop.latch',*folder.glob('stop.latch.events.bin'),folder/'supervisor_heartbeat.jsonl',folder/'supervisor_live.json',folder/'arm_events.jsonl',folder/'readiness_membership.jsonl',*folder.glob('command_audit/*'),*folder.glob('viscdf_audit/*'),*folder.glob('map_use_audit/*'),*folder.glob('model_payload_audit/*'),*folder.glob('sensor_write_audit/*')]

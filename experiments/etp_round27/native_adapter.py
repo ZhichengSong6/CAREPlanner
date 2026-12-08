@@ -73,7 +73,7 @@ def selector_class(original):
             self.query=rospy.ServiceProxy(node.confidence_query_service+'_snapshot',QueryConfidenceSnapshot)
             self.phase_pub=rospy.Publisher('/care_planner/etp/phase_request',String,queue_size=4)
             self.replan_pub=rospy.Publisher('/care_planner/local_planner/replan_request',Bool,queue_size=4)
-            self.subs=[rospy.Subscriber('/care_planner/local_planner/candidate_trajectory/audit_context',String,self.context,queue_size=100),
+            self.subs=[rospy.Subscriber('/care_planner/local_planner/observation_candidate_identity',String,self.identity,queue_size=100),
                 rospy.Subscriber('/care_planner/verification_outcome',String,self.outcome,queue_size=100),
                 rospy.Subscriber('/care_planner/local_planner/summary',String,self.local_summary,queue_size=100),
                 rospy.Subscriber('/care_planner/etp/phase_reply',String,self.mode_reply,queue_size=4)]
@@ -140,10 +140,24 @@ def selector_class(original):
                 while len(self.contexts)>1000:self.contexts.pop(next(iter(self.contexts)))
                 if raw in self.outcomes:self._consume_outcome(raw,self.outcomes[raw])
 
+        def identity(self,message):
+            r=self.tokens(message.data)
+            try:raw=int(r['raw_candidate_stamp_ns']);token=r['observation_token']
+            except (KeyError,ValueError,TypeError):return
+            with self.cv:
+                self.contexts[raw]=dict(raw_candidate_stamp_ns=raw,observation_token=token,
+                    source='native_always_published_observation_identity',actual_native_identity=message.data)
+                while len(self.contexts)>1000:self.contexts.pop(next(iter(self.contexts)))
+                if raw in self.outcomes:self._consume_outcome(raw,self.outcomes[raw])
+
         def matches(self,raw):
             context=self.contexts.get(raw);request=self.pending
             if not context or not request or raw<request['stamp_ns']:return False
-            return (not context.get('repair')and not context.get('probe'))if request['phase']=='goal'else context.get('observation_token')==request['token']
+            if request['phase']=='exploration':return context.get('observation_token')==request['token']
+            if context.get('source')=='native_always_published_observation_identity':
+                return (context.get('observation_token')=='none' and self.phase_reply is not None and
+                    self.phase_reply.get('accepted')is True and self.phase_reply.get('state')=='NORMAL')
+            return not context.get('repair')and not context.get('probe')
 
         def outcome(self,message):
             r=self.tokens(message.data)
@@ -158,10 +172,12 @@ def selector_class(original):
             if self.receipt is not None or not self.matches(raw):return
             r=self.tokens(text)
             positive=r.get('result')=='safe'and r.get('safety_gate')=='vbc'and r.get('committed')=='1'
+            if positive and self.pending['phase']=='goal'and self.contexts[raw].get('source')=='native_always_published_observation_identity':
+                positive=r.get('verification_view')=='full_horizon'
             negative=r.get('result')in('unsafe','timeout','error')and r.get('committed')=='0'
             if positive or negative:
                 self.receipt=dict(accepted=positive,signoff_identity=r,motion_authorized=positive,
-                    actual_native_outcome=text,raw_candidate_stamp_ns=raw)
+                    actual_native_outcome=text,raw_candidate_stamp_ns=raw,native_candidate_identity=self.contexts[raw])
                 self.cv.notify_all()
 
         def local_summary(self,message):
@@ -275,7 +291,8 @@ def selector_class(original):
             with self.cv:
                 self.receipt=None;self.pending=dict(phase=self.phase,stamp_ns=rospy.Time.now().to_nsec(),token=token)
             node._publish_schedule();self.refresh_phase(None)
-            self.progress(dict(kind='native_replan_requested',sequence=self.policy.sequence,native_option_sequence=self.sequence,phase=self.phase))
+            self.progress(dict(kind='native_replan_requested',sequence=self.policy.sequence,native_option_sequence=self.sequence,
+                phase=self.phase,observation_token=token,request_stamp_ns=self.pending['stamp_ns']))
             self.replan_pub.publish(Bool(data=True))
             with self.cv:
                 while not rospy.is_shutdown()and self.receipt is None:

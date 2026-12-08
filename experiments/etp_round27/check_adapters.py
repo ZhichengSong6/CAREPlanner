@@ -67,7 +67,7 @@ def run(version):
         instance=Port(types.SimpleNamespace(rate=20.,confidence_query_service='/care_planner/confidence_map/query'))
         from std_msgs.msg import Bool
         assert dict(pubs)['/care_planner/local_planner/replan_request']is Bool
-        assert dict(subs)['/care_planner/local_planner/candidate_trajectory/audit_context']is String
+        assert dict(subs)['/care_planner/local_planner/observation_candidate_identity']is String
         assert instance.goal_status.exists()
         assert len(instance.oracle.parts)>0 and instance.oracle.limits.shape==(7,2)
     finally:
@@ -135,6 +135,22 @@ def run(version):
     port.context(String(data=json.dumps(dict(raw_candidate_stamp_ns='800',repair=True,observation_token='care_obs_v1_correct'))))
     port.outcome(String(data='result=unsafe safety_gate=vbc committed=0 raw_candidate_stamp_ns=800'))
     assert port.receipt['accepted']is False
+    # Real native identity/outcome pair from the closed v10 rehearsal: the
+    # optional detailed audit-context topic was not published in that mode.
+    run=ROOT/'.runtime_tmp/c637etp010e1retry1/baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime/phase_e_goal_010_live_c637etp010e1retry1/run'
+    ids={}
+    for line in (run/'observation_candidate_identity.csv').read_text().splitlines()[1:]:
+        text=line.split(',',1)[1];fields=Port.tokens(text)
+        if fields.get('observation_token','none')!='none':ids[int(fields['raw_candidate_stamp_ns'])]=(text,fields)
+    pair=None
+    for line in(run/'verification_outcome.csv').read_text().splitlines()[1:]:
+        text=line.split(',',1)[1];fields=Port.tokens(text);raw=int(fields.get('raw_candidate_stamp_ns',0))
+        if raw in ids and fields.get('result')=='safe'and fields.get('committed')=='1':pair=(raw,ids[raw],text);break
+    assert pair is not None
+    raw,(identity,fields),outcome=pair
+    port.phase='exploration';port.pending=dict(phase='exploration',stamp_ns=raw-1,token=fields['observation_token']);port.receipt=None
+    port.identity(String(data=identity));port.outcome(String(data=outcome))
+    assert port.receipt['accepted']and port.receipt['native_candidate_identity']['actual_native_identity']==identity
     Manager=manager_class(C44VerifiedRegimeManager)
     inherited=['_transition_locked','_timer_cb','_execution_summary_cb','_drain_execution_audits_locked','_candidate_outcome_cb','_tracker_summary_cb']
     assert all(getattr(Manager,name)is getattr(C44VerifiedRegimeManager,name)for name in inherited)
@@ -174,6 +190,7 @@ def run(version):
         original_periodic_incomplete_readiness_preserved=True,no_optical_success_fabricated=True,
         decision_start_occupied_snapshot_used_without_live_callback=True,native_timeout_stops_candidate_work=True,
         actual_snapshot_array_immutable=True,cloned_filter_same_snapshot=True,candidate_cancellation_checked=True,
+        real_closed_native_identity_and_commit_replay=True,
         manifest_sha256=sha(build['manifest']),
         fixture_dependency_deployment_deltas=fallback_deltas,
         limitations='No native ROS round-trip/window tested. This does not qualify EtP for a task.'))

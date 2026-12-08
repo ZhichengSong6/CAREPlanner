@@ -31,8 +31,12 @@ def finish_qualification(tag,verify_retained_inputs=False):
     print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)
     return result
 
-def run(tag):
+def run(tag,closed_review=False):
     folder=OUT/'windows'/tag
+    if closed_review:
+        if not json.loads((folder/'host_census_ended.json').read_text()).get('ended'):raise RuntimeError('Closed review requires an ended host census')
+        prepared=json.loads((folder/'prepared.json').read_text());native=json.loads((Path(prepared['folder'])/'baseline/runs'/(tag+'.json')).read_text())
+        if native.get('status')!='COMPLETE'or native['result']['cleanup']['remaining']:raise RuntimeError('Closed review requires a complete cleaned-up native window')
     with allocation('offline window review'):
         from window_score import score
         from online_viscdf_audit import run as optical
@@ -67,7 +71,7 @@ def run(tag):
         result.update(brake_scope='excluded_from_first_paper')
         from host_metrics import rtf_from_csv
         from host_monitor import summarize
-        host=summarize(folder)
+        host=summarize(folder,require_live=not closed_review)
         timing=OUT/'windows/timing'/tag
         rtf=rtf_from_csv((timing/'clock_pairs.csv').read_text(),json.loads((timing/'task_clock.json').read_text()))
         if host['background_compute_present']or host['max_census_gap_s']>4:
@@ -85,4 +89,4 @@ if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
     if '--resume-qualification'in sys.argv:
         with allocation('offline resumed immutable-input qualification'):finish_qualification(sys.argv[1],True)
-    else:run(sys.argv[1])
+    else:run(sys.argv[1],closed_review='--closed-review'in sys.argv)
