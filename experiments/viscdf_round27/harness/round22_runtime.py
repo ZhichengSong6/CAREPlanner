@@ -38,7 +38,7 @@ def install(root,runtime,row,controls):
         CARE_MONITOR_PREDICTION_FIX='false',CARE_DIAGNOSTIC_RUN='true',
         CARE_HOLD_REENTRY='false',CARE_TASK_ATTEMPT_TRACE='false',CARE_PLAN_PHASE_TRACE='false',
         CARE_CONSTRAINT_MULTIPLIERS='false',CARE_TASK_FAILURE_CAPTURE='false',
-        CARE_STOCK_GATE_LIBRARY=str(TMP/'libstock_output_gate.so'))
+        CARE_STOCK_GATE_LIBRARY=json.loads((OUT/'build/stock_output_gate.json').read_text())['file'])
     if row['stack']=='Fplus':raise RuntimeError('TB3 has no qualified method; F+M deployment forbidden')
     # Only old deployment/clock/identity plumbing is imported. Never install
     # or run the archived612 planning policy, model search, or its windows.

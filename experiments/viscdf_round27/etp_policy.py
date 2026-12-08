@@ -13,7 +13,7 @@ class EtPPolicy:
         if self.limits.shape!=(7,2)or not np.isfinite(self.limits).all()or np.any(self.limits[:,1]<=self.limits[:,0]):
             raise ValueError('Seven original finite joint limits required')
         if seed!=2026112620:raise ValueError('EtP seed is preregistered')
-        self.rng=np.random.RandomState(seed);self.active=None;self.sequence=0;self.audit_event=None
+        self.rng=np.random.RandomState(seed);self.active=None;self.sequence=0;self.audit_event=None;self.check_cancel=None
 
     @staticmethod
     def signed(receipt):
@@ -38,6 +38,7 @@ class EtPPolicy:
             log.update(action=action,wall_s=(time.perf_counter_ns()-started)/1e9,ended_sim_s=float(now_sim_s()),**kw)
             emit('decision_completed',action=action)
             return log
+        if self.check_cancel is not None:self.check_cancel()
         # The native callback is authoritative; a preview, local geometric
         # clearance or a predicted visible target cannot substitute for it.
         emit('goal_signoff_started')
@@ -66,6 +67,7 @@ class EtPPolicy:
                 distance=float(np.linalg.norm(pose-q));score=int(gain)*math.exp(-.5*distance)
                 batch.append(dict(index=index,q=pose.tolist(),filter=filtering,G=int(gain),distance_rad=distance,score=score))
                 emit('candidate_completed',batch_size=size,candidate=batch[-1])
+                if self.check_cancel is not None:self.check_cancel()
             log['candidate_batches'].append(dict(requested=size,candidates=batch))
             candidates=batch
             if any(c['G']>0 for c in candidates):break

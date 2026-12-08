@@ -14,6 +14,14 @@ def qualify(folder,lo,hi):
             events.append(row)
     if done.exists():results=[json.loads(l)for l in done.read_text().splitlines()if l.strip()]
     if any('error'in r for r in results):errors.append('EtP actor exception, not natural window censoring')
+    exploration=[r for r in results if r.get('action')in('exploration_exhausted_hold','no_signed_exploration_hold','execute_signed_exploration')and r.get('complete')is True]
+    if not exploration:errors.append('Round27 requires at least one complete exploration decision')
+    for result in [r for r in results if r.get('candidate_batches')is not None]:
+        if not(type(result.get('start_wall_ns'))is int and type(result.get('end_wall_ns'))is int and result['end_wall_ns']>=result['start_wall_ns']):
+            errors.append('EtP decision start/end timestamps missing')
+        if type(result.get('evaluated_candidates'))is not int or result['evaluated_candidates']!=sum(len(b['candidates'])for b in result['candidate_batches']):errors.append('EtP candidate count incomplete')
+        if type(result.get('ray_wall_s'))not in(int,float)or result['ray_wall_s']<0 or not math.isfinite(result['ray_wall_s']):errors.append('EtP ray time missing')
+        if 'selected_view'not in result or 'selected_gain'not in result:errors.append('EtP selected view/gain fields missing')
     selected=[r for r in events if r.get('kind')=='decision_started'and lo<=r['ros_ns']<=hi]
     if not selected:errors.append('No actual EtP decision started')
     identities=[r['sequence']for r in selected]
@@ -102,6 +110,7 @@ def qualify(folder,lo,hi):
             else:durations.append(float(value))
     if(Path(folder)/'diagnostic_abort.json').exists():errors.append('EtP interval was diagnostically aborted')
     receipt=dict(qualified=not errors,errors=errors,decisions_started=len(selected),completed_results=sum(not r.get('terminal_only')for r in results),
+        complete_exploration_decisions=len(exploration),
         observer_terminal_records=sum(bool(r.get('terminal_only'))for r in results),
         evaluated_candidates=len(all_candidates),native_route_results=len(signed),right_censored_decisions=censored,
         last_actor_heartbeat=last_heartbeat,
