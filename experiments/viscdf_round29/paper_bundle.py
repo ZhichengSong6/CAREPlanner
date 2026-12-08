@@ -75,7 +75,7 @@ def prepare(round_number,tag):
     target.parent.mkdir(parents=True,exist_ok=True);temp=target.with_suffix('.new')
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6)as z:
         for name,data in sorted(files.items()):
-            z.writestr(name,data,compress_type=zipfile.ZIP_STORED if name.endswith(('.gz','.npz','.zip'))else zipfile.ZIP_DEFLATED)
+            z.writestr(name,data,compress_type=zipfile.ZIP_STORED if name.endswith(('.gz','.zip')) or (round_number!=29 and name.endswith('.npz'))else zipfile.ZIP_DEFLATED)
         z.writestr('manifest.json',json.dumps(manifest,indent=2))
     if temp.stat().st_size>50_000_000:
         raise RuntimeError('Paper package exceeds50MB; nothing retired: '+str(temp.stat().st_size))

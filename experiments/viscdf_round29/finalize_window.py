@@ -20,9 +20,10 @@ def finish_qualification(tag,verify_retained_inputs=False):
     if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))
     if row.get('rehearsal'):
         classification=json.loads((folder/'launch_classification.json').read_text());cycles(tag);disk=coverage(tag)
-        qualified=classification['arm_count']==1 and classification['planner_motion_commands_after_arm']>0 and result['valid']and result['safety_pass']and record['qualified']and disk['passed']
+        motion_ok=row.get('rehearsal')=='R-EtP'or classification['planner_motion_commands_after_arm']>0
+        qualified=classification['arm_count']==1 and motion_ok and result['valid']and result['safety_pass']and record['qualified']and disk['passed']
         key='RH_'+mode
-        receipt=dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False)
+        receipt=dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False,motion_required=row.get('rehearsal')!='R-EtP')
         if row['rehearsal']=='R-GEN':
             if row.get('generated_scene_index')!=4:raise RuntimeError('R-GEN must use the fixed development scene04')
             key='RH_GEN';receipt.update(generated_scene_index=4,generated_manifest_sha256=row['generated_manifest_sha256'],result_sha256=sha(folder/'result.json'))
