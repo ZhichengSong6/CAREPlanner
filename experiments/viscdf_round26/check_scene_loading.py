@@ -1,4 +1,4 @@
-"""Paused Gazebo model-parser check for40 frozen layouts; no arm or planner.
+"""Paused Gazebo model-parser check for authorized frozen layouts; no arm or planner.
 
 Only static scene boxes are spawned and verified in the identical empty-world
 baseline, then removed. This is the user's load-only facility check, not a task
@@ -22,7 +22,9 @@ def run():
     from start_gate import check
     from disk_accounting import watch,wait_ready
     manifest=OUT/'GEN/final_manifest.json';data=json.loads(manifest.read_text());manifest_sha256=sha(manifest)
-    if len(data['scenes'])!=40 or not all(r['feasible'] for r in data['scenes']):raise RuntimeError('All40 feasibility witnesses must exist before loading')
+    from revision_a import manifest_ids
+    ids=manifest_ids(data,manifest_sha256)
+    if not all(r['feasible']for r in data['scenes']):raise RuntimeError('All frozen feasibility witnesses must exist before loading')
     folder=OUT/'GEN'/('loading_'+str(time.time_ns()));folder.mkdir()
     watch('GEN_load_only',folder);wait_ready();gate=check('GEN_load_only')
     if not gate['allowed']:raise RuntimeError(str(gate['reasons']))

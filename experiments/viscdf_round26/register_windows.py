@@ -38,8 +38,8 @@ def register(cohort=None):
     else:
         source=OUT/'GEN/final_manifest.json';data=json.loads(source.read_text())
         from verify_gen import loading_matches
-        if len(data['scenes'])!=40 or not loading_matches(data,json.loads((OUT/'GEN/loading.json').read_text()),sha(source)):
-            raise RuntimeError('Need exact current40 certified and loaded scenes')
+        if not loading_matches(data,json.loads((OUT/'GEN/loading.json').read_text()),sha(source)):
+            raise RuntimeError('Need the exact authorized certified/loaded GEN manifest')
         qualification=json.loads((OUT/'qualification/GEN_C.json').read_text())
         if not qualification.get('qualified')or qualification.get('load_only_check_still_required'):
             raise RuntimeError('GEN qualification is incomplete')

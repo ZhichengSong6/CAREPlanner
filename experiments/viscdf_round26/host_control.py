@@ -40,13 +40,33 @@ def checked_pause():
             raise RuntimeError('Identified offline calculation is not fully stopped')
     return d
 
+def may_borrow_pause(receipt,pid):
+    if not receipt.get('allow_descendants'):return False
+    owner=receipt.get('owner_identity',{});actual=process(owner.get('pid',-1))
+    if not actual or any(actual.get(k)!=owner.get(k)for k in('pid','start_ticks','cmdline')):return False
+    seen=set()
+    while pid and pid not in seen:
+        if pid==owner['pid']:return True
+        seen.add(pid);row=process(pid)
+        if not row:return False
+        pid=row['ppid']
+    return False
+
 @contextmanager
-def paused_GEN(reason):
+def paused_GEN(reason,allow_descendants=False):
     # Host PID namespace is mandatory; PID1 and the actual disk monitor prove
     # that a restricted child namespace was not mistaken for an idle host.
     if process(2841139) is None:raise RuntimeError('Host monitor PID is invisible; use host execution context')
     existing=json.loads(PAUSE.read_text())if PAUSE.exists()else{}
-    if existing.get('active'):raise RuntimeError('Prior GEN pause requires explicit ownership recovery')
+    if existing.get('active'):
+        if not may_borrow_pause(existing,os.getpid()):raise RuntimeError('Prior GEN pause requires explicit ownership recovery')
+        checked_pause();path=OUT/'HOST/borrowed_pauses'/(str(time.time_ns())+'_'+str(os.getpid())+'.json')
+        loan=dict(active=True,reason=reason,borrower_pid=os.getpid(),owner_pid=existing['owner_pid'],began_wall_ns=time.time_ns(),signals_sent=0)
+        save(path,loan)
+        try:yield dict(existing,borrowed=True)
+        finally:
+            checked_pause();loan.update(active=False,ended_wall_ns=time.time_ns());save(path,loan)
+        return
     leaders=[]
     for pid,needle in ((COORDINATOR,'run_offline_continuation.py'),(GEN,'generate_native50')):
         r=process(pid)
@@ -55,7 +75,8 @@ def paused_GEN(reason):
             if r['state']in('T','t'):raise RuntimeError('Do not take ownership of an unexplained existing pause')
             leaders.append(r)
     if leaders and len(leaders)!=2:raise RuntimeError('GEN coordinator/child lifetime requires review')
-    d=dict(active=True,reason=reason,owner_pid=os.getpid(),began_wall_ns=time.time_ns(),leaders=leaders)
+    d=dict(active=True,reason=reason,owner_pid=os.getpid(),owner_identity=process(os.getpid()),
+        allow_descendants=allow_descendants,began_wall_ns=time.time_ns(),leaders=leaders)
     save(PAUSE,d)
     try:
         for r in leaders:os.killpg(r['pgid'],signal.SIGSTOP)
@@ -68,6 +89,9 @@ def paused_GEN(reason):
         d['stopped_wall_ns']=time.time_ns();save(PAUSE,d)
         yield d
     finally:
+        latest=json.loads(PAUSE.read_text())
+        if latest.get('resume_blocked'):
+            raise RuntimeError('GEN remains paused: '+str(latest['resume_blocked']))
         gz=[r for p in Path('/proc').glob('[0-9]*')if(r:=process(int(p.name)))and
             any(x in r['cmdline'].split(' ')[0].rsplit('/',1)[-1]for x in('gzserver','gzclient'))and r['state']!='Z']
         if gz:

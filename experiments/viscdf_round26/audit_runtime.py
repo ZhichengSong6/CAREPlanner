@@ -15,6 +15,8 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
+ 'revision_a.py':'User revision A only: immutable SHA freeze of the actual39 scenes, generator sources, fixed development10 and preexisting finite search budget; exact missing-test15 exception, no arbitrary partial corpus and no generation/model changes.',
+ 'revision_a_driver.py':'User-authorized single owned SIGSTOP/SIGCONT interval; keep original RAM/RNG state, record checkpoint/process/CPU equality before resume. Load only frozen39, one R-GEN, fixed development order, no automatic retries or new repeats. Pause loans never resume the original calculation.',
  'repack_closed_maps.py':'Explicit4 closed old anomalous full-map captures only. Retain every frame and original native index/ZIP; remap causal delta offsets, compress identical delta bytes with zlib9, verify every original full payload SHA before replacing containers. Preserve old inventories/encoding receipts and all original result/qualification evidence; no data retirement or experiment.',
  'share_closed_static.py':'Explicit12 closed private runtimes only, including retained failures. Share identical static scripts/src/devel inodes after full SHA/permissions/owner/mtime comparison; every original path and byte remains. Never change raw logs, maps, models, scientific results, qualification, stops or frozen master actors. Active-runtime guard and explicit per-file allocated-byte ledger.',
  'encode_closed_anomalies.py':'Explicit closed failed-capture allowlist only. Reject any unindexed/truncated container tail before conversion; verify every original decoded full-frame SHA. Retain original indices, old inventories, raw ZIP and failed outcomes/reviews byte-identically; no requalification, experiment, stop release or raw numerical frame deletion.',
@@ -47,15 +49,15 @@ ADDED={
  'round25_common.py':'Explicit compatibility namespace pointing inherited observers exclusively at Round26.',
  'initialize.py':'Immutable user authority,81 relative repetitions, statistical definitions and EtP parameters before any formal window.',
  'tb_closeout.py':'Stopped-only original-checkpoint/table/raw-source audit and verified temporary duplicate retirement. No model or trial execution.',
- 'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. No RRT restart or arbitrary process kill.',
+ 'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. Revision A can lend an explicitly opted-in pause only to its live identity-matched owner/descendants; loans send no signals. Checkpoint mismatch blocks resume. No RRT restart or arbitrary process kill.',
  'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
  'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
  'run26.py':'Install only the SHA-qualified finite prearm node-list stream adapter, recording its invocation; no native source/binary/predicate/timer changes. One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Require SHA-bound successful scene04 R-GEN before generated development tasks; preserve RH_F0L. Paper retention after verified result.',
- 'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; require the load-only receipt to bind the unchanged full manifest SHA. EtP not yet eligible.',
+ 'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; SHA-bound load receipt for original40 or the user revision A exact frozen39. No test window or additional repeat. EtP not yet eligible.',
  'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement, including unneeded inactive private ROS logs. Backfill log-only retirement requires an existing verified packet and preserved original replay source; protect all anomalies and active runtimes. No raw-stream reconstruction claim.',
- 'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace; reject stale or unbound loading receipts through the frozen full manifest SHA.',
+ 'verify_gen.py':'Exact native50 artifact/loading binding: original40 or user revision A immutable39 missing only test15; preserve design/splits and require freeze/source/scene SHA. Reject arbitrary partial sets or stale loading receipts.',
  'gen_prior_check.py':'Inherited native50 prior overlap geometry; no scenario generation or new acceptance rule.',
- 'check_scene_loading.py':'Inherited paused Gazebo scene-only loading with no robot/planner/motion; Round26 output namespace. Persist loading status in a separate SHA-bound receipt, never rewrite the frozen scene manifest; actual load verifies its before/after SHA unchanged.',
+ 'check_scene_loading.py':'Paused Gazebo scene-only loading without robot/planner/motion; only original40 or user-authorized immutable39. Separate SHA-bound loading receipt; never rewrite the frozen manifest. No added task window.',
 }
 
 def run():
