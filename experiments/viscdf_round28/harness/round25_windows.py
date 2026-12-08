@@ -70,6 +70,9 @@ def prepare(index,attempt=1):
     import run_realtime_timing_diagnostic as realtime
     captured=[]
     def capture(folder,window,changes):
+        runtime=Path(folder)/'baseline/fixed/runtime'
+        expected=WORKTREE/'experiments/viscdf_round28/static_scene_monitor_multi.py'
+        if sha(runtime/'scripts/static_scene_monitor.py')!=sha(expected):raise RuntimeError('Final deployment overwrote the multi-box recorder')
         r=dict(index=index,tag=tag,folder=str(folder),window=window,changes=changes,
             environment={k:v for k,v in os.environ.items() if k.startswith('CARE_') or k in ('DISPLAY','XAUTHORITY','PYTHONPATH','PATH','BASH_ENV')},
             status='PREPARED_NO_GAZEBO',native_manifest_sha256=sha(OUT/'c'/row['native_record']),

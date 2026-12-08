@@ -73,6 +73,8 @@ def install(root,runtime,row,controls):
 
 def install_goal_observer(runtime,row):
     from round11_runtime import put
+    recorder=Path('scripts/static_scene_monitor.py')
+    put(runtime,recorder,(WORKTREE/'experiments/viscdf_round28/static_scene_monitor_multi.py').read_bytes(),0o755)
     shellpath=Path('scripts/run_phase_c4_4_verified_regime_smoke.sh');shell=(runtime/shellpath).read_text()
     anchor='ACTUATOR_COMMAND_WATCHDOG="${ACTUATOR_COMMAND_WATCHDOG:-false}"\n'
     if shell.count(anchor)!=1:raise RuntimeError('Unknown controller selector')
@@ -103,4 +105,4 @@ def install_goal_observer(runtime,row):
     put(runtime,path,body.encode(),0o755)
     # Imported from the pinned round25 harness through PYTHONPATH, not copied
     # over frozen safety timer modules.
-    return [shellpath,path]
+    return [shellpath,path,recorder]

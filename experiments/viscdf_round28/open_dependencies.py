@@ -43,7 +43,7 @@ def collect(folder):
         elif generated or row['opened_write']:role='produced_runtime_evidence'
         else:role='deployment_input'
         row['role']=role;row['exists_after_shutdown']=p.exists();row['sha256']=None;row['bytes']=None
-        if p.is_file():
+        if role!='virtual_or_device'and p.is_file():
             row['sha256']=sha(p);row['bytes']=p.stat().st_size
             if role=='deployment_input':static.append(dict(file=str(p),sha256=row['sha256'],bytes=row['bytes'],external_to_project=not(str(p).startswith(str(ROOT)+'/'))))
         elif role=='deployment_input'and not p.is_dir():missing_inputs.append(name)
