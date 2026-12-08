@@ -14,6 +14,12 @@ CHANGES={
  'audit_runtime.py':'Round29 explicit source enrollment and immutable four-build verification.',
 }
 ADDED={
+ 'deps29.py':'Append-only parsing of preserved planning-node file/exec traces; actual partial coverage explicit, original Round28 whitelist untouched and no launch gate.',
+ 'package29.py':'One-command retained-input v2 replay, original historical writers redirected, new core replay and timing equality; no new experiment or original evidence mutation.',
+ 'etp_summary29.py':'Retained dev-only admission fairness, segmented timing and actual eligibility; rehearsal excluded, original1s timeout and conjunctive failure rule unchanged.',
+ 'historical_rebuild29.py':'Replay original historical algorithms with every writer redirected to new Round29 outputs; compare six tables and108-window statistics, no old evidence mutation.',
+ 'speed29.py':'Offline frozen-plan query timing; conditioned actual frustum and retained D3 targets; no simulation or planner changes.',
+ 'etp_metrics29.py':'Read-only retained EtP event duration, paired admission and timeout summaries; policy and actor unchanged.',
  'summary29.py':'Deterministic retained-core ten-scene summary, original thresholds and overlap explicit; no launch, parameter or excluded-result changes.',
  'minimum29.py':'Preserve exact full1ms stream via verified core plus original post-completion traceback/logs; requires error more than5s after physics and Gazebo, otherwise refuses retirement.',
  'completion29.py':'Post-collection recognition only for exact optional strict_success print KeyError, native COMPLETE/rc0/valid60s/clean shutdown required; original error retained and independent review remains mandatory.',
@@ -22,7 +28,7 @@ ADDED={
  'map_codec29.py':'Lossless full-field byte shuffle and XOR map encoding; every original floating payload SHA checked by readback before replacing a new-round encoding.',
  'wall29.py':'Offline supplementary native-start/cleanup and actual arm/arrival clock timing; no extrapolation or primary timing change.',
  'planner_trace_observer29.py':'Passive procfs identities for planning-node-only traces; same procedure as original010 unarmed probe, no control or ROS inputs.',
- 'retention29.py':'Only c639 new safe qualified windows, exact paper replay before raw compression, preserved audit attachment and subsequent static precheck. Historical files excluded.',
+ 'retention29.py':'Only c639 new safe qualified windows, exact paper replay before raw compression, preserved audit attachment, subsequent static precheck and auxiliary-hash refresh between windows. Historical files excluded.',
  'file_probe29.py':'Separate original010 unarmed planning-node-only seccomp file/exec trace qualification; no whole-launch, Gazebo or supervisor tracing.',
  'decision_export29.py':'Offline exact published D3/D4 and causal map receipt exporter; unpublished search starts/candidate pools explicit unavailable,50MB cap.',
  'start29.py':'Round29146/15 limits, unchanged200ms readiness downstream, original stop preservation,16-smoke and immutable-source gates; DEPS not a gate.',

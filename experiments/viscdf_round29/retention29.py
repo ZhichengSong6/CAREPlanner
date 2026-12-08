@@ -35,6 +35,10 @@ def normal(tag):
     # Every retirement is followed by a read-only static precheck before launch.
     from static29 import run as static
     static()
+    # Refresh the classified auxiliary hashes between windows, never while
+    # the simulation runs, before a serial coordinator can prepare its next row.
+    from audit_runtime import run as audit
+    audit()
     r=json.loads(intent.read_text());r.update(status='completed',ended_wall_ns=time.time_ns(),static_precheck_sha256=sha(OUT/'PREFLT/latest_static.json'));save(intent,r)
     print('ROUND29_COMPRESSION_PASS',tag,'core_MB',packet.stat().st_size/1e6,'audit_MB',total_audit/1e6,flush=True)
 if __name__=='__main__':normal(__import__('sys').argv[1])
