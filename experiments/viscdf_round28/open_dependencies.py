@@ -12,15 +12,16 @@ def collect(folder):
                 pending=line.split('<unfinished ...>',1)[0];continue
             if '<... 'in line and ' resumed>'in line and pending is not None:
                 line=pending+line.split(' resumed>',1)[1];pending=None
-            if not re.search(r'\b(?:open|openat|openat2|creat)\(',line):continue
+            if not re.search(r'\b(?:open|openat|openat2|creat|syscall_0x1b5)\(',line):continue
             result=re.search(r'\)\s+=\s*(-?\d+)(?:<([^>]+)>)?',line)
             if result is None:continue
             if int(result[1])<0:failed+=1;continue
             names=re.findall(r'"(?:\\.|[^"\\])*"',line)
-            if not names:continue
-            try:logical=ast.literal_eval(names[0])
-            except (ValueError,SyntaxError):continue
             actual=result[2]
+            try:logical=ast.literal_eval(names[0])if names else actual
+            except (ValueError,SyntaxError):logical=None
+            if logical is None:
+                unresolved.append(dict(trace=str(trace),line=line));continue
             if actual is None:
                 if logical.startswith('/'):actual=logical
                 else:

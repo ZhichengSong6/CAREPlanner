@@ -12,7 +12,8 @@ def run():
         '1.2 openat(AT_FDCWD<'+str(d)+'>, "input.bin", O_RDONLY <unfinished ...>\n'
         '1.3 <... openat resumed>) = 5<'+str(source)+'>\n'
         '1.4 openat(AT_FDCWD<'+str(d)+'>, "absent", O_RDONLY) = -1 ENOENT (No such file or directory)\n'
-        '1.5 openat(AT_FDCWD<'+str(d)+'>, "/proc/self/mem", O_RDONLY) = 6</proc/self/mem>\n')
+        '1.5 openat(AT_FDCWD<'+str(d)+'>, "/proc/self/mem", O_RDONLY) = 6</proc/self/mem>\n'
+        '1.6 syscall_0x1b5(0xffffff9c, 0x1234, 0x2345, 0x18) = 7<'+str(source)+'>\n')
     r=collect(f);assert not r['unresolved_successes']and not r['missing_static_inputs']
     opened=json.loads((f/'opened_files.json').read_text());assert len(opened['rows'])==2 and opened['failed_search_opens']==1
     assert next(r for r in opened['rows']if r['file']==str(source))['sha256']==sha(source)

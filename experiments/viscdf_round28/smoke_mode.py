@@ -4,10 +4,14 @@ import os,time,json
 from round26_common import OUT,ROOT,sha,save
 
 def finish(args):
-    if os.environ.get('CARE_DEPLOYMENT_SMOKE')!='true':raise RuntimeError('Smoke hook requires explicit mode')
     import round22_prearm
-    round22_prearm.assert_can_arm()
     folder=Path(os.environ['CARE_ROUND25_WINDOW_DIR'])
+    prepared=json.loads((folder/'prepared.json').read_text())
+    registration=Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE'])
+    row=json.loads(registration.read_text())['rows'][prepared['index']]
+    if row.get('deployment_smoke') is not True or row['report_group']!='SMOKE':
+        raise RuntimeError('Immutable deployment row is not a smoke; never fall through to arm')
+    round22_prearm.assert_can_arm()
     # This hook is placed after the real prepare_arm receiver/recorder proof
     # and before its sole actual publish. No synthetic arm or motion is sent.
     ready=json.loads((folder/'prearm_complete.json').read_text())
@@ -20,7 +24,7 @@ def finish(args):
     from compute_fixed_mount_mask import RobotGeometry
     from round16_retained import mount
     from runtime_common import JOINTS,FROZEN_AVX
-    prepared=json.loads((folder/'prepared.json').read_text());runtime=Path(prepared['folder'])/'baseline/fixed/runtime'
+    runtime=Path(prepared['folder'])/'baseline/fixed/runtime'
     qmap=dict(zip(round22_prearm._state.name,round22_prearm._state.position))
     q=np.array([[qmap[name]for name in JOINTS]])
     assert len(value['voxels'])==22

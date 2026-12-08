@@ -101,7 +101,10 @@ def install_goal_observer(runtime,row):
     body=body.replace(anchor,'                    round22_prearm.before_arm()\n'+anchor+'\n                    round22_prearm.arm_emitted()')
     anchor="                    if os.environ.get('CARE_TASK_WINDOW_FILE'):\n"
     if body.count(anchor)!=1:raise RuntimeError('Unknown task-window publication point')
-    body=body.replace(anchor,"                    if os.environ.get('CARE_DEPLOYMENT_SMOKE')=='true':\n                        from smoke_mode import finish\n                        finish(args)\n                        return\n"+anchor)
+    if row.get('deployment_smoke') is True:
+        # Compile this private observer as a no-arm observer. Environment
+        # sanitization must never turn a deployment smoke into a task launch.
+        body=body.replace(anchor,"                    from smoke_mode import finish\n                    finish(args)\n                    return\n"+anchor)
     put(runtime,path,body.encode(),0o755)
     # Imported from the pinned round25 harness through PYTHONPATH, not copied
     # over frozen safety timer modules.
