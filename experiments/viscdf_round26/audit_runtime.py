@@ -51,11 +51,11 @@ ADDED={
  'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
  'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
  'run26.py':'Install only the SHA-qualified finite prearm node-list stream adapter, recording its invocation; no native source/binary/predicate/timer changes. One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Paper retention after verified result.',
- 'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; EtP not yet eligible.',
+ 'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; require the load-only receipt to bind the unchanged full manifest SHA. EtP not yet eligible.',
  'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement, including unneeded inactive private ROS logs. Backfill log-only retirement requires an existing verified packet and preserved original replay source; protect all anomalies and active runtimes. No raw-stream reconstruction claim.',
- 'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace.',
+ 'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace; reject stale or unbound loading receipts through the frozen full manifest SHA.',
  'gen_prior_check.py':'Inherited native50 prior overlap geometry; no scenario generation or new acceptance rule.',
- 'check_scene_loading.py':'Inherited paused Gazebo scene-only loading with no robot/planner/motion; Round26 output namespace.',
+ 'check_scene_loading.py':'Inherited paused Gazebo scene-only loading with no robot/planner/motion; Round26 output namespace. Persist loading status in a separate SHA-bound receipt, never rewrite the frozen scene manifest; actual load verifies its before/after SHA unchanged.',
 }
 
 def run():

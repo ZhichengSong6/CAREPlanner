@@ -5,7 +5,8 @@ import numpy as np
 from round25_common import *
 from gen_prior_check import overlap,prior_ids
 
-def loading_matches(data,receipt):
+def loading_matches(data,receipt,manifest_sha256):
+    if receipt.get('manifest_sha256')!=manifest_sha256 or receipt.get('frozen_manifest_unchanged')is not True:return False
     if not receipt.get('qualified')or not receipt.get('no_robot_or_motion_controller_created'):return False
     rows=receipt.get('rows',[]);scenes=data['scenes']
     if len(rows)!=40 or len(scenes)!=40 or len({r['index']for r in rows})!=40:return False
@@ -46,7 +47,7 @@ def run():
         mapper_native_resolution_m=.05,diagnostic_voxel_width_m=.025,test_runtime_results_used=False))
     loading=OUT/'GEN/loading.json';loaded=False
     if loading.exists():
-        loaded=loading_matches(data,json.loads(loading.read_text()))
+        loaded=loading_matches(data,json.loads(loading.read_text()),sha(path))
         if not loaded:raise RuntimeError('Load-only receipts do not bind all40 current scene identities')
     save(OUT/'qualification/GEN_C.json',dict(qualified=True,artifact_check_sha256=sha(OUT/'GEN/final_checks.json'),
         original_design_sha256=sha(R24/'GEN/design.json'),scene_count=40,prior_overlap_count=0,voxel_feasible=40,native50_feasible=40,load_only_check_still_required=True))

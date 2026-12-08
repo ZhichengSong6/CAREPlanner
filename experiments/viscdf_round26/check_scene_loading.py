@@ -21,7 +21,7 @@ def stop(p):
 def run():
     from start_gate import check
     from disk_accounting import watch,wait_ready
-    manifest=OUT/'GEN/final_manifest.json';data=json.loads(manifest.read_text())
+    manifest=OUT/'GEN/final_manifest.json';data=json.loads(manifest.read_text());manifest_sha256=sha(manifest)
     if len(data['scenes'])!=40 or not all(r['feasible'] for r in data['scenes']):raise RuntimeError('All40 feasibility witnesses must exist before loading')
     folder=OUT/'GEN'/('loading_'+str(time.time_ns()));folder.mkdir()
     watch('GEN_load_only',folder);wait_ready();gate=check('GEN_load_only')
@@ -104,9 +104,9 @@ def run():
                 if not delete(name).success:raise RuntimeError('Could not unload '+name)
             if set(properties().model_names)!=baseline_models:raise RuntimeError('Previous layout remained loaded')
             print('GEN Gazebo load',row['index'],'PASS',len(names),'boxes; no arm',flush=True)
-        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Gazebo checks every complete world file with gz sdf -k. Its common world XML equals the actual loaded frozen baseline after stripping only generated boxes. Paused Gazebo loads those exact static SDF models, corrects spawn serialization pose loss through the double-valued SetModelState service, verifies exact names/poses and unloads between layouts; no arm.'))
-        for row in data['scenes']:row['loaded']=True
-        data['loading_complete']=True;save(manifest,data)
+        if sha(manifest)!=manifest_sha256:raise RuntimeError('Frozen scene manifest changed during load-only verification')
+        save(OUT/'GEN/loading.json',dict(qualified=True,rows=receipts,manifest_sha256=manifest_sha256,
+            frozen_manifest_unchanged=True,formal_start_counted=False,nonformal_start_counted=False,no_robot_or_motion_controller_created=True,method='Gazebo checks every complete world file with gz sdf -k. Its common world XML equals the actual loaded frozen baseline after stripping only generated boxes. Paused Gazebo loads those exact static SDF models, corrects spawn serialization pose loss through the double-valued SetModelState service, verifies exact names/poses and unloads between layouts; no arm. Loading status belongs only to this receipt; the frozen scene manifest is never rewritten.'))
     finally:
         for p in reversed(children):stop(p)
         marker=('ROS_LOG_DIR='+str(folder/'roslog')).encode();master=('ROS_MASTER_URI='+uri).encode();remaining=[]
