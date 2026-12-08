@@ -77,8 +77,11 @@ def prepare(index,attempt=1):
         immutable(dest/'prepared.json',r);captured.append(r);return dest/'prepared.json'
     old=realtime.launch_diagnostic;realtime.launch_diagnostic=capture
     from run_baseline import run_window
-    try:run_window(ROOT,tag,'empty' if row['scene']=='baseline' else 'clutter','p0',
-        Path(row['runtime_build_dir'])/'native/local_sparse_scp_planner_node',source_tree=Path(row['runtime_build_dir'])/'tree')
+    from bootstrap_template import retained_protocol
+    try:
+        with retained_protocol():
+            run_window(ROOT,tag,'empty' if row['scene']=='baseline' else 'clutter','p0',
+                Path(row['runtime_build_dir'])/'native/local_sparse_scp_planner_node',source_tree=Path(row['runtime_build_dir'])/'tree')
     finally:realtime.launch_diagnostic=old
     if len(captured)!=1:raise RuntimeError('No unique prepared deployment')
     from disk_accounting import watch

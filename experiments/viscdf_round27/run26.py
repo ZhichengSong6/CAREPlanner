@@ -27,6 +27,7 @@ def require_generated_rehearsal(row):
         if not file.exists()or sha(file)!=proof.get(key):raise RuntimeError('R-GEN qualification evidence changed: '+str(file))
 
 def run(cohort,index,attempt):
+    wall_started=time.time_ns();monotonic_started=time.monotonic_ns()
     if cohort not in('GEN','ETP'):raise RuntimeError('Round27 permits GEN development and EtP rehearsals only; no repetitions/ablations')
     deadline=json.loads((OUT/'revision_C/protocol.json').read_text())['deadline_wall_ns']
     if time.time_ns()>=deadline:raise RuntimeError('Round27 fourteen-hour deadline reached; no new step/window')
@@ -104,6 +105,9 @@ def run(cohort,index,attempt):
                 except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGTERM);child.wait(timeout=10)
             if monitor is not None and monitor.poll()is None:
                 os.killpg(monitor.pid,signal.SIGINT);monitor.wait(timeout=10)
+            save(folder/'WALL.json',dict(start_wall_ns=wall_started,end_wall_ns=time.time_ns(),
+                elapsed_wall_s=(time.monotonic_ns()-monotonic_started)/1e9,
+                scope='One registered invocation including private preparation, startup, window, qualification and process cleanup'))
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('cohort',choices=['REP','GEN','RH','ETP']);p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.cohort,a.index,a.attempt)

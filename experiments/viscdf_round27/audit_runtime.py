@@ -15,6 +15,8 @@ CHANGED={
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
+ 'bootstrap_template.py':'Auxiliary legacy metadata uses retained closed c636rg019e1 protocol after original retirement. Explicit obsolete611 pre-overlay dependencies retirement list; retained611 hashes still checked, replaced obsolete native identity guard with actual enrolled frozen current source/binary checks before overlay. Original-byte losses disclosed, final native safety/signoff/config unchanged.',
+ 'check_no_leak.py':'Offline fixtures for resumed-clone child closure, forbidden world reads and missing traces. No Gazebo, arm, quota, production mutation or safety relaxation.',
  'whitelist_c.py':'User revision C exact per-file white-list retirement and static/prefix verification; operates only when invoked, never from a task window. Cleanup deviations and derived-index recovery retained in DR.',
  'storage_scope.py':'Earlier user-authorized TB raw retirement with protected-input hashes; not invoked by any task window.',
  'a1_oracle.py':'Offline original R22 O3 code with only explicit frozen F0 source authority and project-local compile cache; identical a1_mesh.cpp kernel; no online F0 oracle search.',
