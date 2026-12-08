@@ -4,6 +4,10 @@ import numpy as np
 from round26_common import *
 from speed28 import configure,summary
 
+def labels9(gain,q,points):
+    heads=gain.labels(q,points)
+    return np.column_stack((heads.any(axis=1),heads))
+
 def setup():
     torch=configure()
     m=json.loads(Path(json.loads((OUT/'ETP/active_build.json').read_text())['manifest']).read_text())
@@ -53,7 +57,7 @@ def extract():
     save(OUT/'SPD/input_sources29.json',dict(inside_pairs=10000,inside_unique_physical_source_rows=len(set(sources[:10000])),actual_available_pairs=len(records),actual_sampled_pairs=10000,actual_distinct_selected_indices=len(set(chosen.tolist())),actual_pair_identities=[dict(tag=r[2],query_sequence=r[3],pair_index=r[4])for r in selected],worlds=worlds,occupied=[p.tolist()for p in occupied],sources=provenance,known_map_scope='For latency benchmarking only, actual-target stratum uses each window first retained planning-consumed snapshot occupancy. It is not claimed to be the map paired with a VisCDF query; that binding is unpublished. No temporal replay or visibility-accuracy inference.',old_uniform_inputs_sha256=sha(R28/'SPD/inputs.npz')))
     print('SPD_INPUTS',len(qq[:10000]),len(records),flush=True)
 
-def batches(tag):
+def batches(tag,online_only=False):
     import io,zipfile
     torch,oracle,Gain,model,runtime=setup()
     with zipfile.ZipFile(OUT/'paper_windows/round29'/(tag+'.zip'))as z:
@@ -62,9 +66,14 @@ def batches(tag):
         world=json.loads(z.read('window/world_observer.json'))['source_world']
         pose=np.asarray(next(r for r in events if r['kind']=='decision_started')['q'])
         unknown=snap['unknown'].copy()
-    sizes={1,32,1024};hist={}
-    for p in(OUT/'windows').glob('c639g*/decision_export.json'):
-        for k,v in json.loads(p.read_text())['batch_size_distribution'].items():hist[k]=hist.get(k,0)+v;sizes.add(int(k))
+    sizes=set()if online_only else{1,32,1024};hist={}
+    for p in(OUT/'decision_audit').glob('c639g*/published_decision_payloads.json.gz'):
+        for query in json.loads(gzip.decompress(p.read_bytes()))['queries']:
+            k=str(len(query['inputs_p_then_q']));hist[k]=hist.get(k,0)+1;sizes.add(int(k))
+    original=OUT/'SPD/batches29.json'
+    if online_only:
+        measured={r['batch']for r in json.loads(original.read_text())['rows']if r['method']=='V1'}
+        sizes-=measured
     gain=Gain(oracle,world);rng=np.random.RandomState(2026112620);rows=[]
     def benchmark(name,call,n,scope):
         call();times=[];check=[]
@@ -75,7 +84,7 @@ def batches(tag):
     for size in sorted(sizes):
         points=unknown[rng.choice(len(unknown),size,replace=size>len(unknown))];x=torch.as_tensor(np.column_stack((points,np.tile(pose,(size,1)))),dtype=torch.float32)
         benchmark('V1',lambda:model(x).detach().sum().item(),size,'One actual saved pose; UNKNOWN points from one decision-start snapshot; all9 outputs')
-        benchmark('O3',lambda:gain.labels(pose,points).sum(),size,'Same pose/points; all8 binary sensor labels; union implicit')
+        benchmark('O3',lambda:labels9(gain,pose,points).sum(),size,'Same pose/points; all8 binary sensor labels plus explicit union')
     candidates=rng.uniform(oracle.limits[:,0],oracle.limits[:,1],size=(32,7))
     def neural_workload():
         total=0.
@@ -83,9 +92,10 @@ def batches(tag):
             for start in range(0,len(unknown),1024):
                 p=unknown[start:start+1024];x=torch.as_tensor(np.column_stack((p,np.tile(q,(len(p),1)))),dtype=torch.float32);total+=model(x).detach().sum().item()
         return total
-    benchmark('V1_32xUNKNOWN',neural_workload,32*len(unknown),'32 candidate poses times all workspace UNKNOWN; neural chunks1024, no sampling/filter/signoff cost')
-    benchmark('O3_32xUNKNOWN',lambda:sum(gain.labels(q,unknown).sum()for q in candidates),32*len(unknown),'Same candidates/UNKNOWN; actual EtP O3 chunk256, no route/filter/signoff cost')
-    save(OUT/'SPD/batches29.json',dict(rows=rows,source_tag=tag,core_sha256=sha(OUT/'paper_windows/round29'/(tag+'.zip')),actual_online_batch_histogram=hist,unknown_count=len(unknown),candidates=candidates.tolist(),neural_chunk=1024,O3_chunk=256,neural_labels='Learned frustum/range only, no occlusion',gradient_status='Pending required user clarification; no gradient timing inferred from forward costs'))
+    if not online_only:
+        benchmark('V1_32xUNKNOWN',neural_workload,32*len(unknown),'32 candidate poses times all workspace UNKNOWN; neural chunks1024, no sampling/filter/signoff cost')
+        benchmark('O3_32xUNKNOWN',lambda:sum(labels9(gain,q,unknown).sum()for q in candidates),32*len(unknown),'Same candidates/UNKNOWN; actual EtP O3 chunk256, explicit union, no route/filter/signoff cost')
+    save(OUT/'SPD'/('batches29_online_supplement.json'if online_only else'batches29.json'),dict(rows=rows,source_tag=tag,core_sha256=sha(OUT/'paper_windows/round29'/(tag+'.zip')),actual_online_batch_histogram=hist,original_batch_sha256=sha(original)if online_only else None,unknown_count=len(unknown),candidates=candidates.tolist(),neural_chunk=1024,O3_chunk=256,neural_labels='Learned frustum/range only, no occlusion',gradient_status='Pending required user clarification; no gradient timing inferred from forward costs'))
 
 def measure(layer):
     torch,oracle,Gain,model,runtime=setup();record=json.loads((OUT/'SPD/input_sources29.json').read_text());old={k:v for k,v in np.load(R28/'SPD/inputs.npz').items()}
@@ -101,7 +111,7 @@ def measure(layer):
         tf=fk_transform(runtime.sensor_chains[int(sid)],dict(zip(DEFAULT_JOINT_NAMES,pose)))
         return dict(blocked=any(first_blocker(tf[:3,3],point,current[0])is not None for point in points))
     runtime.external_occlusion_check=external
-    methods=[('V1',lambda j:model(x[j:j+1])),('analytic',lambda j:runtime.model.full_model(x[j:j+1])),('O3',lambda j:gains[int(ids[j])].labels(q[j],p[j:j+1]))]
+    methods=[('V1',lambda j:model(x[j:j+1])),('analytic',lambda j:runtime.model.full_model(x[j:j+1])),('O3',lambda j:labels9(gains[int(ids[j])],q[j],p[j:j+1]))]
     for name,call in methods:
         target=OUT/'SPD/timings29'/(layer+'_'+name+'.npz');target.parent.mkdir(exist_ok=True)
         if target.exists():continue
@@ -117,6 +127,6 @@ def measure(layer):
         save(target.with_suffix('.json'),dict(layer=layer,method=name,pooled=summary(values.ravel()),repetitions=[summary(v)for v in values],start_wall_ns=started,end_wall_ns=time.time_ns(),inputs_sha256=sha(OUT/'SPD'/('inside_frustum.npz'if layer=='inside'else'actual_targets.npz')),times_sha256=sha(target),hardware=dict(cpu=platform.processor(),torch=torch.__version__,threads=torch.get_num_threads(),interop=torch.get_num_interop_threads(),MKL=torch.backends.mkl.is_available())))
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['extract','inside','actual','batch']);p.add_argument('--tag',default='c639eg06023e1');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['extract','inside','actual','batch','online_batch']);p.add_argument('--tag',default='c639eg06023e1');a=p.parse_args()
     with allocation('Round29 SPD '+a.action+' exclusive offline'):
-        extract()if a.action=='extract'else batches(a.tag)if a.action=='batch'else measure(a.action)
+        extract()if a.action=='extract'else batches(a.tag,a.action=='online_batch')if a.action in('batch','online_batch')else measure(a.action)

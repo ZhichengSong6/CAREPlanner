@@ -2,6 +2,7 @@
 import ast,difflib
 from round26_common import *
 CHANGES={
+ 'qualify_records.py':'Offline exact contiguous AV-R ANY-target merge provenance: preserves original failed point flags, current real query predicates and explicit not-one-simultaneous-filter scope. Raw logs and all scientific outcomes unchanged; no all-target visibility claim.',
  'paper_bundle.py':'Round29-only ZIP deflate of NPZ serialized bytes instead of STORE; exact member SHA/readback/recomputed metrics unchanged; prevents EtP snapshot duplication inflating core size.',
  'etp_records.py':'Align offline evidence gate with Round29: R-EtP requires one full exploration; formal windows require it only if goal attempt was blocked; actual within-window completion required. Actor/replay code unchanged.',
  'disk_accounting.py':'Add current decision audit, verified core/minimum packets and compression ledger to quick-scan roots; numeric disk/freshness thresholds unchanged.',
@@ -14,6 +15,10 @@ CHANGES={
  'audit_runtime.py':'Round29 explicit source enrollment and immutable four-build verification.',
 }
 ADDED={
+ 'closeout29.py':'Retained-result eight-way test gate, per-round-only disk interval and separately labeled actual forward timings; no thresholds changed or full-search inference fabricated.',
+ 'native_filter_any_lineage29.py':'Bind exact original ANY-target predecessor to current same-pose/head contiguous target merge; retain negative point statuses and reject contradictory/ambiguous histories; no ray query or raw rewrite.',
+ 'hold_events29.py':'Read original retained native CSV, report last named hold and waiting separately, preserve exact timestamps and reasons; no new decision or rerun.',
+ 'historical_min29.py':'Only explicitly named Round26/27 failed captures after R-GEN/EtP eligibility; exact full1ms/event-stream ZIP byte verification, frozen paper/replay paths and all hardlinks preserved, static postcheck. No general cleanup.',
  'deps29.py':'Append-only parsing of preserved planning-node file/exec traces; actual partial coverage explicit, original Round28 whitelist untouched and no launch gate.',
  'package29.py':'One-command retained-input v2 replay, original historical writers redirected, new core replay and timing equality; no new experiment or original evidence mutation.',
  'etp_summary29.py':'Retained dev-only admission fairness, segmented timing and actual eligibility; rehearsal excluded, original1s timeout and conjunctive failure rule unchanged.',

@@ -22,11 +22,16 @@ def timing_replay(pkg):
         reference=json.loads(pkg.source(Path(row['file']).with_suffix('.json')).read_text())
         if row['pooled']!=reference['pooled']or row['repetitions']!=reference['repetitions']:raise RuntimeError('Recorded timing percentile replay differs')
     pkg.table('query_timing',dict(rows=rows,uniform_limitation='Round28 uniform UNKNOWN:99.75% outside all true sensor frusta',V1_labels='Training FOV/range only, no occlusion',gradient_status='Missing pending user clarification; never inferred from forward times'))
-    batch=OUT/'SPD/batches29.json'
-    if batch.exists():
-        value=json.loads(pkg.source(batch).read_text())
-        pkg.table('batch_timing',value)
-    for path in [OUT/'SPD/plan29.json',OUT/'SPD/implementation_addendum29.json',OUT/'SPD/frustum_input_feasibility_addendum.json',OUT/'SPD/input_sources29.json']:
+    batch_rows=[];batch_sources=[]
+    for batch in [OUT/'SPD/batches29.json',OUT/'SPD/batches29_online_supplement.json']:
+        if not batch.exists():continue
+        value=json.loads(pkg.source(batch).read_text());batch_rows+=value['rows'];batch_sources.append(dict(file=str(batch),sha256=sha(batch),actual_online_batch_histogram=value['actual_online_batch_histogram']))
+    if batch_rows:
+        code='import json,sys;from speed28 import summary;rows=json.loads(sys.argv[1]);print(json.dumps([summary(r["milliseconds"])for r in rows]))'
+        actual=json.loads(subprocess.check_output(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python','-c',code,json.dumps(batch_rows)],env=env,text=True))
+        if actual!=[r['summary']for r in batch_rows]:raise RuntimeError('Batch percentile replay differs')
+        pkg.table('batch_timing',dict(rows=batch_rows,sources=batch_sources,all_retained_timings_included=True))
+    for path in [OUT/'SPD/plan29.json',OUT/'SPD/implementation_addendum29.json',OUT/'SPD/frustum_input_feasibility_addendum.json',OUT/'SPD/input_sources29.json',OUT/'SPD/measurement_implementation_final29.json',OUT/'SPD/online_batch_supplement_prereg.json']:
         if path.exists():pkg.source(path)
 
 def run():
@@ -42,6 +47,8 @@ def run():
     from summary29 import run as gen
     from etp_summary29 import run as etp
     pkg.table('GEN_development',gen());pkg.table('EtP_development',etp())
+    from hold_events29 import run as holds
+    pkg.table('native_hold_wait_evidence',holds())
     from paper_bundle import replay
     retained=[]
     for path in sorted((OUT/'paper_windows/round29').glob('*.zip')):
@@ -57,6 +64,12 @@ def run():
     coverage=[]
     for p in sorted((OUT/'SMOKE/qualified').glob('*.json')):coverage.append(json.loads(pkg.source(p).read_text()))
     pkg.table('deployment_smoke_coverage',coverage)
+    compression=OUT/'minimum_history/summary.json'
+    if compression.exists():
+        value=json.loads(pkg.source(compression).read_text())
+        for row in value['rows']:
+            if sha(pkg.source(row['archive']))!=row['archive_sha256']:raise RuntimeError('Named historical archive changed')
+        pkg.table('named_historical_compression',value)
     missing=['116 test windows: GEN development did not pass the frozen gate','Frozen F0L full-search request-to-result wall time unpublished','Full selection candidate pool and query-to-map binding unpublished','Gradient dimension/units awaiting user clarification']
     save(pkg.folder/'manifest.json',dict(version='v2',one_command='python3 experiments/viscdf_round29/package29.py',available_tables_recomputed=True,inputs=list(pkg.inputs.values()),outputs=pkg.tables,missing=missing,source_sha256=sha(__file__),wall_ns=time.time_ns(),historical_data_not_modified=True))
     print('PAPER_V2',len(pkg.tables),'tables',len(pkg.inputs),'inputs; missing fields explicit',flush=True)

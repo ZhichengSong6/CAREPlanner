@@ -90,10 +90,13 @@ def qualify(tag):
             if not all(type(r.get(k))is bool for k in ('fov_pass','los_pass','final_pass')):errors.append('native FOV/LOS/final filter fields missing')
     from native_filter_lineage import SelectedLineage
     lineage=SelectedLineage(filters)
+    from native_filter_any_lineage29 import AnyTargetLineage
+    any_lineage=AnyTargetLineage(filters)if mode in('AV-R','AV-RG')else None
     selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[];actual_subset_scopes=[];recovered_lineages=[]
     for path in sorted((folder/'viscdf_audit').glob('selected_*.jsonl')):
         for r in read(path):
             lineage_proof=lineage.observe(r)
+            any_proof=any_lineage.observe(r)if any_lineage is not None else None
             if r.get('ros_ns')is None or not lo<=r['ros_ns']<=hi:continue
             selected.append(r);sid=r.get('selection_event');measurement=(r.get('pid'),r.get('measurement_query_sequence'))
             if type(sid)is not str or sid in selection_ids:errors.append('unbound or duplicate selected event')
@@ -110,13 +113,16 @@ def qualify(tag):
                 if recovered is None and lineage_proof is not None:
                     recovered_lineages.append(dict(selection_event=sid,original_binding=binding,recovered=lineage_proof))
                     recovered=lineage_proof
+                if recovered is None and any_proof is not None:
+                    recovered_lineages.append(dict(selection_event=sid,original_binding=binding,recovered=any_proof))
+                    recovered=any_proof
                 if recovered is None:
                     from native_filter_subset import describe
                     actual_scope=describe(r,filters)
                     if actual_scope is None:
                         errors.append('D4 lacks exact native filter receipt '+str(sid));continue
                     actual_subset_scopes.append(dict(selection_event=sid,original_binding=binding,actual_query_scope=actual_scope))
-                elif recovered.get('kind')!='actual_persistent_selected_state_lineage':
+                elif recovered.get('kind')not in('actual_persistent_selected_state_lineage','actual_persistent_ANY_target_scope_lineage'):
                     recovered_covers.append(dict(selection_event=sid,original_binding=binding,recovered=recovered))
             key=(receipt.get('pid'),receipt.get('sequence'))
             if filters.get(key)!=receipt:errors.append('D4 carried filter differs from native producer receipt')
