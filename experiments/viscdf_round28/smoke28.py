@@ -15,6 +15,8 @@ def child(tag):
     save(folder/'smoke_child_return.json',dict(error=error,receipt=str(receipt)if receipt else None,wall_ns=time.time_ns()))
 
 def run(index,attempt=1):
+    if(OUT/'P0/line_stop.json').exists():raise RuntimeError('P0 deployment line stopped by repeated-root-cause rule; no further smoke launches')
+    if(OUT/'contact_stop.json').exists():raise RuntimeError('Contact stop forbids every Gazebo launch')
     os.environ.update(CARE_ROUND25_COHORT='SMOKE',CARE_DEPLOYMENT_SMOKE='true',CARE_FILE_OPEN_AUDIT='true')
     from register_windows import register
     from harness.round25_windows import prepare

@@ -6,6 +6,21 @@ from disk_accounting import reasons
 
 def check(kind,first=False,rehearsal=False):
     row=json.loads((DISK/'live.json').read_text());errors=reasons(row);used=row.get('project_upper_bytes')
+    if(OUT/'P0/line_stop.json').exists():errors.append('Round28 deployment line stopped after repeated freshness failures')
+    if(OUT/'contact_stop.json').exists():errors.append('Contact: every further launch forbidden')
+    contract=OUT/'PREREG/status.json'
+    if kind!='GEN_load_only'and(not contract.exists()or not json.loads(contract.read_text()).get('qualified')):
+        errors.append('Round28 test protocol must be fully frozen before any new task including rehearsals')
+    if kind!='GEN_load_only':
+        from register_windows import register
+        from deployment_identity import fingerprint
+        for profile in register('SMOKE'):
+            proof=OUT/'SMOKE/qualified'/('%s_%02d.json'%(profile['report_stack'],profile['generated_scene_index']))
+            if not proof.exists():errors.append('Missing deployment smoke '+proof.stem);continue
+            receipt=json.loads(proof.read_text())
+            if not receipt.get('qualified')or receipt.get('benchmark_arm_count')!=0 or receipt.get('planner_motion_commands')!=0:
+                errors.append('Unqualified deployment smoke '+proof.stem)
+            elif receipt.get('deployment_identity')!=fingerprint(profile):errors.append('Stale deployment smoke '+proof.stem)
     baseline=OUT/'controller/baseline.json'
     if not baseline.exists():errors.append('stock controller baseline missing before launch')
     elif sha(baseline)!=sha(R25/'controller/baseline.json')or json.loads(baseline.read_text()).get('fingerprint')!=CONTROLLER:
@@ -45,7 +60,6 @@ def check(kind,first=False,rehearsal=False):
         'AV-G':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],'AV-RG':['CB','DA','DA_RUNTIME','AVX_SEMANTICS'],
         'EtP':['CB','DA','DA_RUNTIME','DA_ETP'],
         'GEN_load_only':['GEN_C']}[kind]
-    if kind=='EtP'and not rehearsal:errors.append('EtP formal windows are not authorized in Round26')
     if not rehearsal and kind!='GEN_load_only':required=required+['RH_'+kind]
     for key in required:
         path=OUT/'qualification'/(key+'.json')

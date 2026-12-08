@@ -3,6 +3,7 @@ import ast,difflib
 from round26_common import *
 
 CHANGES={
+ 'check_start_gate.py':'Retain dependency rejection fixtures; replace obsolete Round26 blanketEtP denial with Round28 deployment-stop and contact-stop predicates. Pure temporary fixtures, no actual marker or launch changes.',
  'window_supervisor.py':'Refresh clock after file read; if a clock callback advances during command processing with unread evidence, immediately drain once before applying unchanged200ms threshold. Same every-frame geometry/contact/producer checks.',
  'review_prearm_stop.py':'Independent no-arm review checks every actual 1ms pre/post physical pose against the saved bootstrap map, rather than a single initial pose; no task or safety changes.',
  'round26_common.py':'Round28 authority and historical R26/R27 pointers only; no actor or numeric decision changes.',
@@ -16,6 +17,12 @@ CHANGES={
  'audit_runtime.py':'Explicit inherited/namespace/source classification and four immutable production manifest/source/binary checks.',
 }
 ADDED={
+ 'closeout28.py':'Administrative summary from finished receipts, scoped disk history and package hashes; refuses missing independent smoke evidence and never starts windows. Missing tasks and failed gates remain explicit.',
+ 'dependencies28.py':'Offline reanalysis of actual launch traces includingexec; preserve original post-shutdown hashes and git-backed old helper bytes; append actual paths to retention whitelist. Partial16-profile coverage never qualified.',
+ 'input_geometry28.py':'Descriptive pure FK/FOV check of frozen speed inputs, identifying exact outside-frustum fast-path proportion; no new timed experiment, ray call or inference.',
+ 'failure_rebuild28.py':'Pure vector FK and original packet/csv recompute F0L failure progress, final/best error and hold events; verifies every number against accepted original; no rays, model or simulator.',
+ 'package28.py':'One-command retained-input historical six-table reconstruction plus81-window census/RTF,39 task overlaps, exact timing-array percentiles andEtP replay input/build verification. Missing online experiments remain explicit.',
+ 'speed28.py':'Preregister and measure identical causal saved map/q/UNKNOWN inputs using actual V1, AV-A and auditedEtP O3 APIs; retain every timing and explicitly mark unavailable whole-decision measurements.',
  'check_supervisor_clock.py':'Bounded clock-race fixture includes the actual23.018 to23.279s jump, no-data, no-jump, second-retry and caught-up cases; no Gazebo or native changes.',
  'check_smoke_mode.py':'Actual private observer patch fixture proves successful/failed smoke hooks cannot reach arm after environment sanitization; ordinary task observer has no smoke hook.',
  'check_open_dependencies.py':'Offline syscall fixtures cover resolved relative opens, openat2 flags, resumed opens and failed search paths; no Gazebo or source mutation.',
