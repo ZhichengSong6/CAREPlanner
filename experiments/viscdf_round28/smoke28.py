@@ -33,7 +33,7 @@ def run(index,attempt=1):
     from exclusive_compute import allocation
     began=time.time_ns();trace=folder/'file_opens';trace.mkdir(exist_ok=True);code=None
     with allocation('Round28 deployment smoke, never benchmark arm'):
-        command=['/usr/bin/strace','-ff','-yy','-qq','-ttt','-s','4096','-e','trace=%file,%process','-o',str(trace/'trace'),sys.executable,'-u',str(Path(__file__).resolve()),'--child',tag]
+        command=['/usr/bin/strace','--seccomp-bpf','-ff','-yy','-qq','-ttt','-s','4096','-e','trace=%file,%process','-o',str(trace/'trace'),sys.executable,'-u',str(Path(__file__).resolve()),'--child',tag]
         result=subprocess.run(command,timeout=650);code=result.returncode
     from launch_evidence import assess
     classification=assess(tag,rehearsal=True)
@@ -57,6 +57,7 @@ def run(index,attempt=1):
         mode=row['report_stack'],scene=row['generated_scene_index'],began_wall_ns=began,ended_wall_ns=time.time_ns(),
         counted_start=False,benchmark_arm_count=classification['arm_count'],planner_motion_commands=classification['tracker_original_outputs_total'],
         deployment_identity=identity,dependencies=dependencies,raw_retained=True)
+    receipt['strace_mode']='seccomp-bpf; same complete file/process filter and follow-fork coverage'
     save(folder/'smoke_result.json',receipt)
     with(OUT/'SMOKE/attempts.jsonl').open('a')as f:f.write(json.dumps(receipt)+'\n');f.flush();os.fsync(f.fileno())
     if contact:
