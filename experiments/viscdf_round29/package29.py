@@ -44,7 +44,7 @@ def run():
     pkg.table('historical_verification',json.loads(pkg.source(pkg.folder/'historical/verification.json').read_text()))
     from package28 import offline
     offline(pkg)
-    from summary29 import run as gen
+    from summary29 import development as gen
     from etp_summary29 import run as etp
     pkg.table('GEN_development',gen());pkg.table('EtP_development',etp())
     from hold_events29 import run as holds
@@ -59,6 +59,9 @@ def run():
         retained.append(dict(tag=manifest['tag'],packet_sha256=sha(path),actual=proof['actual_recomputed_fields']))
     pkg.table('round29_retained_replay',dict(rows=retained,all_equal=True))
     timing_replay(pkg)
+    for path in [OUT/'SPD/hardware29.json',OUT/'SPD/actual_targets.npz',OUT/'SPD/inside_frustum.npz',WORKTREE/'experiments/viscdf_round29/speed29.py']:
+        pkg.source(path)
+    pkg.table('query_hardware',json.loads((OUT/'SPD/hardware29.json').read_text()))
     for name,path in [('diagnostic_ladder',OUT/'DR/ladder_conclusion.json'),('test_gate',OUT/'GATE/test.json'),('EtP_replay_inheritance',OUT/'DR/EtP_v13_replay_inheritance.json')]:
         if path.exists():pkg.table(name,json.loads(pkg.source(path).read_text()))
     coverage=[]
