@@ -15,6 +15,7 @@ CHANGES={
  'audit_runtime.py':'Round29 explicit source enrollment and immutable four-build verification.',
 }
 ADDED={
+ 'gradient29.py':'Preregister both real7-joint and full point3+joint7 gradient costs with correct metre/radian steps,14/20 O3 evaluations; offline only, no model/online/main-analysis changes.',
  'closeout29.py':'Retained-result eight-way test gate, per-round-only disk interval and separately labeled actual forward timings; no thresholds changed or full-search inference fabricated.',
  'native_filter_any_lineage29.py':'Bind exact original ANY-target predecessor to current same-pose/head contiguous target merge; retain negative point statuses and reject contradictory/ambiguous histories; no ray query or raw rewrite.',
  'hold_events29.py':'Read original retained native CSV, report last named hold and waiting separately, preserve exact timestamps and reasons; no new decision or rerun.',
