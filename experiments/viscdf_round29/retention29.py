@@ -29,6 +29,8 @@ def normal(tag):
     assert total_audit<=50000000,'Combined audit attachments exceed50MB'
     intent=OUT/'compression29'/(tag+'.json')
     save(intent,dict(tag=tag,wall_ns=time.time_ns(),existing_historical_files_touched=False,core=str(packet),core_bytes=packet.stat().st_size,core_sha256=sha(packet),audit=str(audit),audit_bytes=total_audit,audit_sha256=sha(audit),trace_bundle=None if trace_bundle is None else str(trace_bundle),trace_bundle_sha256=None if trace_bundle is None else sha(trace_bundle),paper_replay_sha256=sha(packet.with_suffix('.replay.json')),status='verified_before_retirement'))
+    from minimum29 import postprint
+    postprint(tag,packet)
     retire(29,tag)
     # Every retirement is followed by a read-only static precheck before launch.
     from static29 import run as static

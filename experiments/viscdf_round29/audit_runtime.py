@@ -2,6 +2,7 @@
 import ast,difflib
 from round26_common import *
 CHANGES={
+ 'disk_accounting.py':'Add current decision audit, verified core/minimum packets and compression ledger to quick-scan roots; numeric disk/freshness thresholds unchanged.',
  'finalize_window.py':'Offline decision snapshot export before raw retirement; original independent geometry, D3/D4 and LOG/RH tests unchanged.',
  'round26_common.py':'New independent Round29 authority and preserved Round28 pointer.',
  'harness/round11_runtime.py':'Enroll round29 in identical prior, guard and scene paths; no scientific constants changed.',
@@ -11,6 +12,9 @@ CHANGES={
  'audit_runtime.py':'Round29 explicit source enrollment and immutable four-build verification.',
 }
 ADDED={
+ 'minimum29.py':'Preserve exact full1ms stream via verified core plus original post-completion traceback/logs; requires error more than5s after physics and Gazebo, otherwise refuses retirement.',
+ 'completion29.py':'Post-collection recognition only for exact optional strict_success print KeyError, native COMPLETE/rc0/valid60s/clean shutdown required; original error retained and independent review remains mandatory.',
+ 'attribution29.py':'Offline measured FK progress, native hold/event evidence and explicit four-way cause; no experiment rerun or planner changes.',
  'pipeline29.py':'Serial fixed-order windows, offline scoring/compression between tasks; stop on any exception or unsuccessful outcome for attribution, no retries.',
  'map_codec29.py':'Lossless full-field byte shuffle and XOR map encoding; every original floating payload SHA checked by readback before replacing a new-round encoding.',
  'wall29.py':'Offline supplementary native-start/cleanup and actual arm/arrival clock timing; no extrapolation or primary timing change.',

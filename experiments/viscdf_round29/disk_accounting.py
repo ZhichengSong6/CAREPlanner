@@ -6,7 +6,8 @@ from runtime_common import ROOT,OUT,DISK,save
 
 def watch(tag,private):
     from pathlib import Path
-    roots=[Path(private),OUT/'windows'/tag,OUT/'windows/timing'/tag,OUT/'contacts'/tag]
+    roots=[Path(private),OUT/'windows'/tag,OUT/'windows/timing'/tag,OUT/'contacts'/tag,
+           OUT/'decision_audit'/tag,OUT/'paper_windows/round29',OUT/'minimum_raw29'/tag,OUT/'compression29']
     row=dict(tag=tag,roots=[str(p) for p in roots],wall_ns=time.time_ns(),
         coverage='Entire private deployment incl output/bags/ZIPs/scratch/logs; round output/D3/D4/emitter/maps; contact/timing; defaultROS/Gazebo logs and monitor own records added by monitor')
     save(DISK/'watch_roots.json',row);return row

@@ -54,7 +54,9 @@ def run(cohort,index,attempt=1):
         a=np.memmap(physics,dtype=[('ns','<i8'),('states','<f8',28),('contacts','<u4')],mode='r')
         if np.any(a['contacts']):
             save(OUT/'contact_stop.json',dict(tag=tag,contact_frames=int(np.count_nonzero(a['contacts'])),wall_ns=time.time_ns()));raise RuntimeError('Contact: all further launches prohibited; immediate report required')
-    if returned['error']:raise RuntimeError('Native task failed; retain evidence and diagnose before any retry: '+returned['error'])
+    if returned['error']:
+        from completion29 import reconcile
+        if not reconcile(tag):raise RuntimeError('Native task failed; retain evidence and diagnose before any retry: '+returned['error'])
     if trace_enabled:
         from file_probe29 import review
         leak=review(tag,armed=True)
