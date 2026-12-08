@@ -81,6 +81,8 @@ def run(tag,closed_review=False):
         if row.get('generated_scene_index')is not None:
             result.update(generated_scene_index=row['generated_scene_index'],generated_category=row['generated_category'],generated_version=row['generated_version'])
         save(folder/'result.json',result)
+        from decision_export29 import run as export_decisions
+        export_decisions(tag)
         maintain(tag)
         finish_qualification(tag)
     return result

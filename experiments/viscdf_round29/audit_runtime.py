@@ -2,6 +2,7 @@
 import ast,difflib
 from round26_common import *
 CHANGES={
+ 'finalize_window.py':'Offline decision snapshot export before raw retirement; original independent geometry, D3/D4 and LOG/RH tests unchanged.',
  'round26_common.py':'New independent Round29 authority and preserved Round28 pointer.',
  'harness/round11_runtime.py':'Enroll round29 in identical prior, guard and scene paths; no scientific constants changed.',
  'harness/round22_runtime.py':'Enroll round29 ready-only smoke branch; no motion or guard behavior changes.',
@@ -10,6 +11,16 @@ CHANGES={
  'audit_runtime.py':'Round29 explicit source enrollment and immutable four-build verification.',
 }
 ADDED={
+ 'pipeline29.py':'Serial fixed-order windows, offline scoring/compression between tasks; stop on any exception or unsuccessful outcome for attribution, no retries.',
+ 'map_codec29.py':'Lossless full-field byte shuffle and XOR map encoding; every original floating payload SHA checked by readback before replacing a new-round encoding.',
+ 'wall29.py':'Offline supplementary native-start/cleanup and actual arm/arrival clock timing; no extrapolation or primary timing change.',
+ 'planner_trace_observer29.py':'Passive procfs identities for planning-node-only traces; same procedure as original010 unarmed probe, no control or ROS inputs.',
+ 'retention29.py':'Only c639 new safe qualified windows, exact paper replay before raw compression, preserved audit attachment and subsequent static precheck. Historical files excluded.',
+ 'file_probe29.py':'Separate original010 unarmed planning-node-only seccomp file/exec trace qualification; no whole-launch, Gazebo or supervisor tracing.',
+ 'decision_export29.py':'Offline exact published D3/D4 and causal map receipt exporter; unpublished search starts/candidate pools explicit unavailable,50MB cap.',
+ 'start29.py':'Round29146/15 limits, unchanged200ms readiness downstream, original stop preservation,16-smoke and immutable-source gates; DEPS not a gate.',
+ 'run_task29.py':'Single frozen registered serial task; host census, emitter-based counts and contact lockout; no retries.',
+ 'static29.py':'Read-only sixteen-profile file, registered controller, scene and exactmask checks; no simulator or file tracing.',
  'smoke29.py':'Untraced ready-only16-profile coverage using L1-proven path, no task starts; independent all1ms verification.',
  'freshness29.py':'Passive RAM-only actual guard-input capture and shutdown flush.',
  'ladder_observe.py':'External read-only one-second process, load and physics-log timing sampler.',
