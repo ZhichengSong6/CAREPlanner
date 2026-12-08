@@ -11,7 +11,7 @@ CHANGED={
  'harness/round11_runtime.py':'Extend existing diagnostic1227 and historical obstacle binding to round26; preserve first native guard failure snapshot before cleanup. Same1s guard condition/pause/raise logic, no numeric flag change.',
  'harness/round22_prearm.py':'Resolve controller/supervisor observer scripts in Round26 namespace; all native freshness/arm/stop rules unchanged.',
  'run_registered_window.py':'Round26 cohort names; remove obsolete brake-CF retention workflow; one window only, no automatic retry.',
- 'finalize_window.py':'Remove brake-CF capture/columns by user instruction; retain physical/optical/DR/LOG review and add actual HOST/RTF evidence.',
+ 'finalize_window.py':'Remove brake-CF capture/columns by user instruction; retain physical/optical/DR/LOG review and add actual HOST/RTF evidence. Store R-GEN qualification separately from RH_F0L and bind its fixed scene04, full scene manifest and result SHA.',
  'qualify_records.py':'Exclude brake research columns, require HOST/RTF fields. Existing emitter/D3/D4/DR checks retained; exact contiguous actual selected-state lineage resolves persistent target-merge filter ambiguity without inventing queries or changing raw predicates.',
 }
 ADDED={
@@ -50,7 +50,7 @@ ADDED={
  'host_control.py':'Explicit SIGSTOP/SIGCONT of identity-bound GEN groups; original coordinator retains lock; Round26 host lease requires all stopped. No RRT restart or arbitrary process kill.',
  'host_metrics.py':'Recorded clock1s-bin RTF and original registered-interval overlap; disclose unavailable tail ticks and unknown historical unregistered work.',
  'host_monitor.py':'External host census, stopped-GEN verification and diagnostic abort on unexpected computation. No decision input modification.',
- 'run26.py':'Install only the SHA-qualified finite prearm node-list stream adapter, recording its invocation; no native source/binary/predicate/timer changes. One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Paper retention after verified result.',
+ 'run26.py':'Install only the SHA-qualified finite prearm node-list stream adapter, recording its invocation; no native source/binary/predicate/timer changes. One fixed window under stopped GEN, producer-based accounting, no valid result retries; a single evidence-bound early facility abort can be replaced once, charged. Require SHA-bound successful scene04 R-GEN before generated development tasks; preserve RH_F0L. Paper retention after verified result.',
  'register_windows.py':'Frozen relative repetition order, fresh F0L batch, exact certified GEN development10 only; require the load-only receipt to bind the unchanged full manifest SHA. EtP not yet eligible.',
  'paper_bundle.py':'<=50MB paper sufficient inputs; exact replay before explicit irreversible retirement, including unneeded inactive private ROS logs. Backfill log-only retirement requires an existing verified packet and preserved original replay source; protect all anomalies and active runtimes. No raw-stream reconstruction claim.',
  'verify_gen.py':'Inherited exact40 native50 scene/artifact/loading binding, Round26 output namespace; reject stale or unbound loading receipts through the frozen full manifest SHA.',

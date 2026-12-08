@@ -7,10 +7,27 @@ def tag_for(row,attempt):
     scene={'baseline':'e','detour_box':'d','nonblocking_box':'n'}[row['scene']]
     return 'c636'+row['group'].lower()+row['case']+scene+str(row['repeat'])+('retry'+str(attempt-1)if attempt>1 else'')
 
+def require_generated_rehearsal(row):
+    if row.get('generated_scene_index')is None or row.get('rehearsal'):return
+    path=OUT/'qualification/RH_GEN.json'
+    if not path.exists():raise RuntimeError('R-GEN qualification is required before a development task')
+    proof=json.loads(path.read_text())
+    if (proof.get('qualified')is not True or proof.get('kind')!='R-GEN' or
+        proof.get('generated_scene_index')!=4 or proof.get('disk_coverage')is not True or
+        proof.get('generated_manifest_sha256')!=row['generated_manifest_sha256']or
+        proof.get('native_manifest_sha256')!=sha(OUT/'c'/row['native_record'])):
+        raise RuntimeError('R-GEN qualification does not bind the current frozen scene/build manifest')
+    folder=OUT/'windows'/proof['tag']
+    for file,key in ((folder/'record_qualification.json','LOG_sha256'),
+                     (OUT/'RH'/(proof['tag']+'_cycles.json'),'cycles_sha256'),
+                     (folder/'result.json','result_sha256')):
+        if not file.exists()or sha(file)!=proof.get(key):raise RuntimeError('R-GEN qualification evidence changed: '+str(file))
+
 def run(cohort,index,attempt):
     from readiness_pipe import install as install_readiness_adapter
     from register_windows import register
     row=register(cohort)[index];tag=tag_for(row,attempt);folder=OUT/'windows'/tag
+    require_generated_rehearsal(row)
     install_readiness_adapter(folder)
     from launch_evidence import counts
     from start_gate import check
