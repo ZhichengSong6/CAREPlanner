@@ -43,7 +43,8 @@ def run():
         counts.setdefault(r['category'],{});counts[r['category']][status]=counts[r['category']].get(status,0)+1
     seal=BASE/'test_search_sealed.zip'
     with zipfile.ZipFile(seal,'w',zipfile.ZIP_DEFLATED)as z:
-        for p in sorted(private.iterdir()):z.write(p,p.name)
+        for p in sorted(private.iterdir()):
+            info=zipfile.ZipInfo(p.name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,p.read_bytes())
     save(BASE/'test_counts.json',dict(counts=counts,sealed_sha256=sha(seal),searched=10,carried_forward_certified=19,test_scenes=29,only_geometry_no_planner=True))
     save(BASE/'completed.json',dict(qualified=True,scenes=13,searches=52,wall_ns=time.time_ns(),all_processes_joined=True))
     print('P1_GEOMETRY_SEARCH_COMPLETE',flush=True)
