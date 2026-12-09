@@ -12,7 +12,7 @@ BASE=OUT/'P3/rejection_truth'
 def register():
     value=dict(priority=['start_rejected','true_collision','voxel_inflation','learned_false_rejection','other'],
        exact_binding=['session','sequence','raw_candidate_stamp_ns','audited_trajectory_stamp_ns'],
-       geometry='Actual Arm.urdf collision meshes; exact FCL near-field and conservative AABB free bounds. Only known occupied GCDF pairs; UNKNOWN VBC has its own explicit other cause.',
+       geometry='Actual Arm.urdf collision meshes; exact FCL near-field and conservative AABB free bounds. Positive collision witnesses use only known occupied GCDF pairs. Free proofs use all scene occupied cubes, a conservative superset of known occupancy. UNKNOWN VBC has its own explicit other cause.',
        zero_tolerance_m=1e-9,free_certificate='Every audited joint-linear interval has nonnegative Lipschitz lower bounds; inconclusive refinement is other, never false rejection.',
        physical_ground='Actual planar ground represented by a20m square box with top z=0, wider than all arm configurations.',
        limitation='True-collision and voxel-inflation node witnesses prove a cause. Free proofs cover the audited piecewise-linear geometry, not physical tracking error or online trajectory feasibility.',
@@ -28,6 +28,9 @@ class Truth:
         self.ids=np.flatnonzero(self.m.owners>0)
         self.handles=(ct.c_void_p*len(self.ids))(*(self.m.parts[j][2]for j in self.ids))
         self.owners=np.ascontiguousarray(self.m.owners[self.ids]);self.boxes=np.ascontiguousarray(boxes,float).reshape(-1,6)
+        from diagnostic_geometry30 import merged_cubes
+        grid_idx,_=self.g.cells(self.boxes[:-1],ground=True)
+        self.all_scene_cubes=merged_cubes(grid_idx)
         self.cache={}
     def distances(self,q,boxes):
         q=np.ascontiguousarray(q,float);boxes=np.ascontiguousarray(boxes,float).reshape(-1,6);key=(q.tobytes(),boxes.tobytes())
@@ -62,7 +65,9 @@ class Truth:
         ds=np.asarray(batch['distance']);bad=sorted(set(batch['occupied_violations'])|set(np.flatnonzero((sources==1)&(ds<float(batch['learned_threshold']))).tolist()))
         if not bad:return 'other',dict(reason='No native occupied predicate violation in exact bound batch')
         if any(steps[j]==0 for j in bad):return 'start_rejected',dict(indices=[j for j in bad if steps[j]==0],reason='Native final occupied guard rejects the audited start itself')
-        known=np.unique(xyz[sources==1],axis=0);cubes=np.c_[known,np.full_like(known,.05)]
+        # Full omniscient represented scene is a conservative superset of the
+        # known occupied subset; use it ONLY for negative/free proofs.
+        cubes=self.all_scene_cubes
         witness=[]
         for j in bad:
             cube=np.r_[xyz[j],[.05,.05,.05]][None];d=self.distances(q[int(steps[j])],cube)
@@ -78,15 +83,15 @@ class Truth:
         if witness and real['proven']:return 'voxel_inflation',dict(cube_witness=witness[0],physical_free_certificate=real)
         represented=self.free_curve(q,cubes)if real['proven']else None
         if real['proven']and represented['proven']and not batch['occupied_violations']:
-            return 'learned_false_rejection',dict(physical_free_certificate=real,known_cubes_free_certificate=represented,learned_bad_indices=bad)
-        return 'other',dict(reason='Primitive occupied bound conservatism or unresolved continuous free proof; not attributed to learning',physical_free_certificate=real,known_cubes_free_certificate=represented,cube_collision_witnesses=witness[:1],native_occupied_bad_indices=batch['occupied_violations'])
+            return 'learned_false_rejection',dict(physical_free_certificate=real,all_scene_cubes_free_certificate=represented,learned_bad_indices=bad)
+        return 'other',dict(reason='Primitive occupied bound conservatism or unresolved continuous free proof; not attributed to learning',physical_free_certificate=real,all_scene_cubes_free_certificate=represented,cube_collision_witnesses=witness[:1],native_occupied_bad_indices=batch['occupied_violations'])
 def run(tag):
     register();scene=next(s for s in json.loads((R29/'GEN/final_manifest.json').read_text())['scenes']if s['index']==TAGS[tag])
     boxes=[[*b['center_m'],*b['size_m']]for b in scene['obstacles']]+[[0,0,-.5,20,20,1]]
     truth=Truth(boxes);capture=ROOT/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/cdf_model_ab'/(tag+'_rejections.jsonl')
     batches={}
     for line in capture.open():
-        b=json.loads(line);d=b['diagnostic'];key=(str(d['transfer_key'][0]),str(d['transfer_key'][1]),str(d['raw_candidate_stamp_ns']),str(b['batch_stamp_ns']))
+        b=json.loads(line);assert hashlib.sha256(json.dumps(b['curve'],sort_keys=True,separators=(',',':')).encode()).hexdigest()==b['curve_sha256'];assert b['curve']['stamp_ns']==b['batch_stamp_ns'];d=b['diagnostic'];key=(str(d['transfer_key'][0]),str(d['transfer_key'][1]),str(d['raw_candidate_stamp_ns']),str(b['batch_stamp_ns']))
         assert key not in batches;batches[key]=b
     if tag.startswith('c639'):c=Core(tag)
     else:
