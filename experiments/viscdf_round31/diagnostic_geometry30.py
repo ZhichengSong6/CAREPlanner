@@ -42,7 +42,7 @@ class Geometry:
             with self.torch.inference_mode():v=self.cdf.model(self.torch.from_numpy(x)).numpy().ravel()
             learned=float(v.min())
         witness=None if not len(raw)else dict(cell_xyz_m=xyz[int(raw.argmin())].tolist(),primitive_index=int(owner[int(raw.argmin())]),center_clearance_m=float(raw.min()))
-        return dict(occupied_volume_clearance_m=minimum,learned_min=learned,selected_pairs=len(selected),accepted=minimum>=0 and(learned is None or learned>=0),witness=witness)
+        return dict(occupied_volume_clearance_m=minimum,learned_min=learned,selected_pairs=len(selected),accepted=minimum>=0 and(learned is None or learned>=.01),learned_safety_margin_model_units=.01,learned_signed_margin=None if learned is None else learned-.01,witness=witness)
     def mesh_clearance(self,q,boxes):
         """Exact FCL on moving collision meshes; fixed mounting base exempt."""
         m=self.mesh;indices=np.flatnonzero(m.owners>0);handles=(ct.c_void_p*len(indices))(*(m.parts[j][2]for j in indices));body=np.ascontiguousarray(m.body(q)[indices]);owners=np.ascontiguousarray(m.owners[indices]);b=np.ascontiguousarray(boxes,float).reshape(-1,6)

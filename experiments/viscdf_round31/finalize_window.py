@@ -3,6 +3,10 @@ import json,sys
 from runtime_common import *
 from exclusive_compute import allocation
 
+def rehearsal_motion_required(row):
+    diagnostic=(row.get('report_group')=='DIAG'and row.get('user_stack')=='F0L-diag'and row.get('rehearsal')in('DIAG','DIAG_EQ'))
+    return not diagnostic and row.get('rehearsal')!='R-EtP'
+
 def finish_qualification(tag,verify_retained_inputs=False):
     """Resume derived LOG/RH review without executing or rescoring a task."""
     folder=OUT/'windows'/tag
@@ -20,10 +24,11 @@ def finish_qualification(tag,verify_retained_inputs=False):
     if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))
     if row.get('rehearsal'):
         classification=json.loads((folder/'launch_classification.json').read_text());cycles(tag);disk=coverage(tag)
-        motion_ok=row.get('rehearsal')=='R-EtP'or classification['planner_motion_commands_after_arm']>0
+        motion_required=rehearsal_motion_required(row)
+        motion_ok=not motion_required or classification['planner_motion_commands_after_arm']>0
         qualified=classification['arm_count']==1 and motion_ok and result['valid']and result['safety_pass']and record['qualified']and disk['passed']
-        key='RH_'+mode
-        receipt=dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False,motion_required=row.get('rehearsal')!='R-EtP')
+        key=('DIAG_RECORD_'+tag)if row.get('report_group')=='DIAG'else'RH_'+mode
+        receipt=dict(qualified=qualified,tag=tag,kind=row['rehearsal'],native_manifest_sha256=prepared['native_manifest_sha256'],LOG_sha256=sha(folder/'record_qualification.json'),cycles_sha256=sha(OUT/'RH'/f'{tag}_cycles.json'),disk_coverage=disk['passed'],formal_arrival_rate_eligible=False,motion_required=motion_required)
         if row['rehearsal']=='R-GEN':
             if row.get('generated_scene_index')!=4:raise RuntimeError('R-GEN must use the fixed development scene04')
             key='RH_GEN';receipt.update(generated_scene_index=4,generated_manifest_sha256=row['generated_manifest_sha256'],result_sha256=sha(folder/'result.json'))

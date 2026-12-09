@@ -60,7 +60,9 @@ def normal(tag):
             for p in traces:
                 if __import__('hashlib').sha256(z.read(p.name)).hexdigest()!=sha(p):raise RuntimeError('Planning file trace archive differs')
     total_audit=sum(p.stat().st_size for p in audit.parent.iterdir()if p.is_file())
-    assert total_audit<=50000000,'Combined audit attachments exceed50MB'
+    diagnostic_proof=audit.parent/'full_maps_preservation.json'
+    limit=200000000 if diagnostic_proof.exists()and json.loads(diagnostic_proof.read_text()).get('qualified')and json.loads(diagnostic_proof.read_text()).get('diagnostic_scope')else 50000000
+    assert total_audit<=limit,'Combined audit attachments exceed their registered diagnostic/normal cap'
     intent=OUT/'compression29'/(tag+'.json')
     save(intent,dict(tag=tag,wall_ns=time.time_ns(),existing_historical_files_touched=False,core=str(packet),core_bytes=packet.stat().st_size,core_sha256=sha(packet),audit=str(audit),audit_bytes=total_audit,audit_sha256=sha(audit),trace_bundle=None if trace_bundle is None else str(trace_bundle),trace_bundle_sha256=None if trace_bundle is None else sha(trace_bundle),paper_replay_sha256=sha(packet.with_suffix('.replay.json')),status='verified_before_retirement'))
     from minimum29 import postprint
