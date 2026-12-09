@@ -92,7 +92,7 @@ def qualify(tag):
     lineage=SelectedLineage(filters)
     from native_filter_any_lineage29 import AnyTargetLineage
     any_lineage=AnyTargetLineage(filters)if mode in('AV-R','AV-RG')else None
-    selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[];actual_subset_scopes=[];recovered_lineages=[];joint_head_scopes=[]
+    selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[];actual_subset_scopes=[];recovered_lineages=[];joint_head_scopes=[];actual_filter_histories=[]
     for path in sorted((folder/'viscdf_audit').glob('selected_*.jsonl')):
         for r in read(path):
             lineage_proof=lineage.observe(r)
@@ -125,6 +125,10 @@ def qualify(tag):
                             actual_union=describe_union(r,query_rows)
                             if actual_union is not None:
                                 joint_head_scopes.append(actual_union);continue
+                            from native_filter_subset import actual_history
+                            history=actual_history(r,filters)
+                            if history is not None:
+                                actual_filter_histories.append(history);continue
                         errors.append('D4 lacks exact native filter receipt '+str(sid));continue
                     actual_subset_scopes.append(dict(selection_event=sid,original_binding=binding,actual_query_scope=actual_scope))
                 elif recovered.get('kind')not in('actual_persistent_selected_state_lineage','actual_persistent_ANY_target_scope_lineage'):
@@ -220,6 +224,7 @@ def qualify(tag):
         recovered_native_filter_covers=recovered_covers,
         recovered_native_filter_lineages=recovered_lineages,
         native_joint_head_fallback_scopes=joint_head_scopes,
+        actual_native_filter_histories=actual_filter_histories,
         actual_candidate_subset_filter_scopes=actual_subset_scopes,
         filter_scope_rule='The three Boolean fields describe original actual candidate-query inputs. Additional retained targets never rechecked at that pose are explicitly not_rechecked, never declared accepted. Raw rows and first task results remain unchanged.',
         interpretation='Zero selected rows/targets in AV-N is an explicitly observed empty dataset, not missing data. Unarrived D4 optical outcomes are typed not_arrived, never guessed true/false.')

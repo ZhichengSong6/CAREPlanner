@@ -85,6 +85,10 @@ def D4(folder,oracle,world,destination,eligible):
     selected=[r for r in selected if r.get('ros_ns') is not None and lo<=r['ros_ns']<=hi]
     selected.sort(key=lambda r:r['ros_ns']);rows=[]
     union_queries={}
+    native_filters={}
+    for file in(folder/'viscdf_audit').glob('filters_*.jsonl'):
+        for line in file.open():
+            query=json.loads(line);native_filters[(query['pid'],query['sequence'])]=query
     if any(r.get('selected_sensor')==-1 and r.get('analytical_filters')is None for r in selected):
         for file in(folder/'viscdf_audit').glob('queries_*.jsonl'):
             for line in file.open():
@@ -102,6 +106,9 @@ def D4(folder,oracle,world,destination,eligible):
             if row.get('selected_sensor')==-1 and row.get('analytical_filters')is None:
                 from native_union_scope31 import describe
                 record['analytical_filter_scope']=describe(row,union_queries)or dict(status='unresolved_missing_receipt')
+            elif not row.get('filter_binding',{}).get('valid'):
+                from native_filter_subset import actual_history
+                record['analytical_filter_scope']=actual_history(row,native_filters)or dict(status='unresolved_missing_receipt')
             if at is not None:
                 p=np.array(row['points']);actual_q=poses[at];lab=scene_labels(oracle,np.repeat(actual_q[None],len(p),axis=0),p,world)
                 ids3=np.rint((p-np.array([-.95,-.95,0.]))/.05).astype(int)
