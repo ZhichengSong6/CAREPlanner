@@ -60,6 +60,17 @@ def run():
     for p in sorted((OUT/'P1/D5').glob('c639*.json')):source(p)
     for p in sorted((R29/'paper_windows/round29').glob('*.zip')):source(p)
     source(STUDY/'viscdf_round26/paper_windows/round26/c636fl015n2.zip')
+    scene_manifest=source(R29/'GEN/final_manifest.json')
+    for s in json.loads(scene_manifest.read_text())['scenes']:
+        source(s['native50_path_file']);source(Path(s['native50_path_file']).parent/'result.json')
+    frozen=ROOT/'.runtime_tmp/viscdf_round25/AVX_final/tree'
+    import xml.etree.ElementTree as ET
+    for name in('Arm.urdf','Arm_with_self_filter_collision.urdf'):
+        urdf=source(frozen/'src/arm_description/urdf'/name)
+        for mesh in ET.parse(urdf).getroot().findall('.//collision/geometry/mesh'):
+            filename=mesh.get('filename');prefix='package://arm_description/';assert filename.startswith(prefix)
+            source(frozen/'src/arm_description'/filename[len(prefix):])
+    for p in (ROOT/'.runtime_tmp/viscdf_round30/D1/d1_geometry.so',ROOT/'.runtime_tmp/c629_build/frozen_recovered/libtrajectory_risk_evaluator.so',ROOT/'.runtime_tmp/c639g06023e1/baseline/fixed/runtime/src/care_collision_cdf/checkpoints/cdf_25mm_v2/model.pt',WORKTREE/'experiments/viscdf_round24/generate_scenes.py',WORKTREE/'experiments/viscdf_round24/scene_geometry.cpp',WORKTREE/'experiments/viscdf_round25/generate_native50.py',Path(__file__).with_name('gen_prior_check.py'),Path(__file__).with_name('a1_oracle.py'),Path(__file__).with_name('a1_mesh.cpp'),OUT/'DR/D1_certificate_composition_scope.json',OUT/'checks/native_String_JSON_roundtrip.json'):source(p)
     for name,p in [('cleanup',OUT/'DK/cleanup_closed.json'),('P0_stop',OUT/'P0/line_stop.json'),('offline_regressions',OUT/'checks/offline_regressions.json'),('amendment_draft',OUT/'P7/test_amendment_draft.json')]:table(name,json.loads(source(p).read_text()))
     # Stage status is evidence of the P0 stop, not synthetic F1 metrics.
     missing=['P0 live16 selfchecks/static/prelaunch rehearsal not executed after audit-entrypoint failure','D1 retained-witness checks:3 developer and10 test geometries unresolved; no illegal endpoint proved and no scene excluded; independent fullFCL attempt preserved, no extra search budget used','Exact per-rejected audited executable/final GCDF batches missing:1325 occupied/mixed identities unresolved;1 UNKNOWN VBC rejection directly classified','F0L-diag/P2 windows not permitted under P0 stop','F1/F1prime builds and validation not done','Rebuilt controls, AV-O3 and EtP1 not done','dev-B not generated under P0 stop; shared-start/pair interpretation pending','F1 full-decision timing unavailable','No test windows; amendment is not effective','Resident monitor daemon interruption109.583s violates heartbeat4s requirement']
