@@ -1,7 +1,7 @@
 """Run actual gates on isolated retained fixtures before freezing gate source."""
 import argparse,subprocess,sys,shutil
 from common31 import *
-GATES=['common31.py','common30.py','round26_common.py','audit31.py','gate31.py','register_windows.py','static29.py','start29.py','host_control.py','host_monitor.py','dedup31.py','readiness_pipe.py','check_readiness_pipe.py','freshness29.py','harness/round25_windows.py','harness/round22_prearm.py','run_task29.py','smoke29.py','p0_driver31.py']
+GATES=['paths31.json','paths_config31.py','common31.py','common30.py','round26_common.py','audit31.py','gate31.py','register_windows.py','static29.py','start29.py','host_control.py','host_monitor.py','dedup31.py','readiness_pipe.py','check_readiness_pipe.py','freshness29.py','harness/round25_windows.py','harness/round22_prearm.py','run_task29.py','smoke29.py','p0_driver31.py']
 def paper36():
     p=R30/'PKG/v3/manifest.json';m=json.loads(p.read_text());assert len(m['outputs'])==36
     for r in m['inputs']+m['outputs']:
@@ -28,13 +28,14 @@ def fixture():
     for p in(R29/'SMOKE/qualified').glob('*.json'):
         r=json.loads(p.read_text());q=f/'SMOKE/qualified'/p.name;q.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,q)
         old=R29/'windows'/r['tag']/'prepared.json';new=f/'windows'/r['tag']/'prepared.json';new.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(old,new)
+    live_static=OUT/'PREFLT/latest_static.json';before_static=sha(live_static)if live_static.exists()else None
     old_static,old_registration=static29.OUT,registration.OUT
     try:
         static29.OUT=f;registration.OUT=f
         # Actual retained qualified private runtimes, no simulated live result.
         actual=static29.run();assert actual['qualified']and len(actual['rows'])==16
     finally:static29.OUT=old_static;registration.OUT=old_registration
-    assert not(OUT/'PREFLT/latest_static.json').exists(),'Fixture must not create live qualification'
+    assert(sha(live_static)if live_static.exists()else None)==before_static,'Fixture must not alter live qualification'
     from check_supervisor_clock import run as clock_test
     clock_test()
     from check_readiness_pipe import run as readiness_test

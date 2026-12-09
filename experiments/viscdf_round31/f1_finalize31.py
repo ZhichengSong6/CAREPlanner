@@ -93,6 +93,9 @@ def run(tag,closed_review=False):
         finish_qualification(tag)
     return result
 
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('f1_finalize31',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
     if '--resume-qualification'in sys.argv:

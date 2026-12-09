@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from paths_config31 import LEGACY_CHECKOUT
 import shlex
 import shutil
 import subprocess
@@ -440,7 +441,7 @@ def install_science(workspace, runtime, tree, row, native):
         # An older, otherwise intact 611 deployment cannot import the 612
         # reviewer when this source is left at its pre-P0 revision.
         rel = Path("src/egocentric_arm_planner/scripts/handoff_schedule.py")
-        checkout = Path('/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612')
+        checkout = LEGACY_CHECKOUT
         source = subprocess.check_output(["git", "show", "b52b998:" + str(rel)], cwd=checkout)
         put(runtime, rel, source, (tree / rel).stat().st_mode)
         changes.append(rel)
@@ -525,7 +526,7 @@ def install_science(workspace, runtime, tree, row, native):
             raise ValueError("Released phase-E prior selection changed")
         put(runtime, ENTRY, src.replace(a, b).encode(), 0o755)
         changes.append(ENTRY)
-    gate_source = Path('/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612') / GATE if row.get('prearm_accumulation') else stock / GATE
+    gate_source = LEGACY_CHECKOUT / GATE if row.get('prearm_accumulation') else stock / GATE
     gate = patch_gate(gate_source.read_text())
     put(runtime, GATE, gate.encode(), 0o755)
     helper = GATE.with_name("round11_known_ground.py")
@@ -596,7 +597,7 @@ def install_science(workspace, runtime, tree, row, native):
         body=body.replace(anchor,"            from round13_cross_ready import await_cross_perception\n            await_cross_perception()\n"+anchor)
         put(runtime,end,body.encode(),0o755);changes.append(end)
         helper=Path('scripts/round13_cross_ready.py')
-        put(runtime,helper,(Path('/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612')/helper).read_bytes(),0o755)
+        put(runtime,helper,(LEGACY_CHECKOUT/helper).read_bytes(),0o755)
         changes.append(helper)
     if row.get('round') in (22,23,24,25,26,27,28,29,31):
         from round22_runtime import install_goal_observer

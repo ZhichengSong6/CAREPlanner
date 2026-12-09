@@ -1,11 +1,7 @@
 """Round31 authority. Importing never launches a process or clears a stop."""
 import hashlib,json,os,time
 from pathlib import Path
-ROOT=Path('/home/zhicheng/Project/CAREPlanner')
-WORKTREE=Path(__file__).resolve().parents[2]
-STUDY=ROOT/'outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff'
-OUT=STUDY/'viscdf_round31';R30=STUDY/'viscdf_round30';R29=STUDY/'viscdf_round29';R28=STUDY/'viscdf_round28'
-TMP=ROOT/'.runtime_tmp/viscdf_round31'
+from paths_config31 import ROOT,WORKTREE,STUDY,OUT,TMP,R30,R29,R28,CONDA_PYTHON,SYSTEM_PYTHON,LEGACY_CHECKOUT,TRACE_METHOD_PROOF
 def sha(path):
     h=hashlib.sha256()
     with Path(path).open('rb')as f:

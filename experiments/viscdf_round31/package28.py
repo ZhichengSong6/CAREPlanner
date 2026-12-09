@@ -85,7 +85,7 @@ def current(pkg):
         ' from pathlib import Path\n'
         ' rows.append(dict(method=Path(name).stem,pooled=summary(a.ravel()),repetitions=[summary(v)for v in a]))\n'
         'print(json.dumps(dict(numpy=np.__version__,python=sys.executable,rows=rows)))')
-    output=subprocess.check_output([str(Path('/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python')),'-c',code,json.dumps(files)],text=True)
+    output=subprocess.check_output([str(Path(str(CONDA_PYTHON))),'-c',code,json.dumps(files)],text=True)
     percentile_environment=json.loads(output);speeds=percentile_environment['rows']
     measurement=json.loads(pkg.source(OUT/'SPD/results.json').read_text())
     for row in speeds:

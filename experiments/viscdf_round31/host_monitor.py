@@ -68,6 +68,9 @@ def summarize(folder,require_live=True):
         max_census_gap_s=max(gaps,default=0.),first_wall_ns=rows[0]['wall_ns'],last_wall_ns=rows[-1]['wall_ns'],
         scope='Continuous identified GEN group stop and all-host project/numerical Python census. Foreground window tree and mandatory disk/safety/recording supervision are permitted; desktop/OS services are not classified as research calculations.')
 
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('host_monitor',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('folder');p.add_argument('owner',type=int);a=p.parse_args();run(a.folder,a.owner)
 

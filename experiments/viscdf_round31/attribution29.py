@@ -29,6 +29,9 @@ def confirm(tag,category,explanation):
     if category not in CATEGORIES or len(explanation)<20:raise RuntimeError('Explicit evidence-based four-way reason required')
     cause=dict(tag=tag,checked=True,primary=category,primary_name=CATEGORIES[category],explanation=explanation,facility_failure=category=='facility',evidence=evidence,valid_result_is_final=True,experiment_retry_forbidden=True,postcollection_issue=(OUT/'aux_deviations'/(tag+'.json')).exists())
     immutable(OUT/'failure_causes'/(tag+'.json'),cause);print('ATTRIBUTION_CONFIRMED',tag,CATEGORIES[category],evidence['last_progress_1mm_s'],flush=True)
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('attribution29',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('tag');p.add_argument('--category',choices=list(CATEGORIES));p.add_argument('--explanation');a=p.parse_args()
     if a.category:confirm(a.tag,a.category,a.explanation)

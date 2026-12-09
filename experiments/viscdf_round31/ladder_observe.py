@@ -32,5 +32,8 @@ def sample(folder,child_pid):
             import json
             stream.write(json.dumps(record)+'\n');stream.flush();previous=current;previous_wall=now;time.sleep(1.)
 
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('ladder_observe',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('folder');p.add_argument('child_pid',type=int);a=p.parse_args();sample(a.folder,a.child_pid)

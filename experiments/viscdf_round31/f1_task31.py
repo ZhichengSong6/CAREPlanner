@@ -5,7 +5,7 @@ from round26_common import *
 def trace_qualification():
     """Reuse the explicitly permitted Round29 method proof, never invent a new probe."""
     from common31 import R29,sha
-    proof=R29/'NOLEAK/low_overhead_probe.json'
+    proof=TRACE_METHOD_PROOF
     assert sha(proof)=='b6f6c6dbb4892bb0da206372d8e677b472d24f252da01f57e60161e5c4defe0f'
     tracer=Path(__file__).with_name('file_probe29.py')
     original=WORKTREE/'experiments/viscdf_round29/file_probe29.py'
@@ -28,7 +28,7 @@ def check_f1(prepared):
         rh=json.loads((OUT/'qualification/RH_F1.json').read_text());assert rh['qualified']and rh['native_manifest_sha256']==prepared['native_manifest_sha256']
     return check(prepared)
 
-def run(cohort,index,attempt=1):
+def run(cohort,index,attempt=1,dry_run=False):
     from f1_deploy31 import setup
     setup(cohort)
     os.environ.update(CARE_ROUND25_COHORT=cohort,CARE_FILE_OPEN_AUDIT='false')
@@ -46,10 +46,25 @@ def run(cohort,index,attempt=1):
         probe=trace_qualification()
         if not probe['qualified']:raise RuntimeError('Planner-only tracing not qualified on known original010')
         from file_probe29 import patch_private
-        patch_private(prepared)
+        trace_patch=folder/'planner_only_trace_patch.json'
+        if trace_patch.exists():
+            from common31 import sha
+            prior=json.loads(trace_patch.read_text())
+            assert prior['seccomp_bpf']and prior['syscalls']=='%file,execve'and not prior['Gazebo_traced']and not prior['supervisor_traced']
+            assert prior['changes']and all(sha(r['file'])==r['new_sha256']for r in prior['changes']),'Previously installed planner trace patch changed'
+        else:patch_private(prepared)
     from disk_accounting import watch,wait_ready
     watch(tag,Path(prepared['folder']));wait_ready()
     gate=check_f1(prepared)
+    if dry_run:
+        from infrastructure_check31 import verify
+        return verify(prepared,row)
+    from paths_config31 import CONFIG_FILE
+    from common31 import sha
+    reviewed=json.loads((OUT/'DA/runtime_review.json').read_text())
+    sources={r['file']:r['sha256']for r in reviewed['rows']}
+    proofs=[json.loads(p.read_text())for p in(OUT/'F1/checks/full_chain').glob('*.json')]
+    assert{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in proofs if r['qualified']and r['native_manifest_sha256']==prepared['native_manifest_sha256']and r['path_config_sha256']==sha(CONFIG_FILE)and r.get('auxiliary_sources')==sources}),'Current auxiliary version needs two-CWD full-chain dry run before launch'
     entry=dict(tag=tag,index=index,cohort=cohort,attempt=attempt,wall_ns=time.time_ns(),rehearsal=row.get('rehearsal',False),disk=gate['disk'])
     from host_control import allocation
     with allocation('Round29 serial frozen task window; no other computation'):
@@ -95,4 +110,4 @@ def run(cohort,index,attempt=1):
 
 if __name__=='__main__':
     sys.path[:0]=[str(Path(__file__).parent/'harness'),str(WORKTREE/'experiments/viscdf_round22/harness')]
-    p=argparse.ArgumentParser();p.add_argument('cohort');p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.cohort,a.index,a.attempt)
+    p=argparse.ArgumentParser();p.add_argument('cohort');p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);p.add_argument('--dry-run',action='store_true');a=p.parse_args();run(a.cohort,a.index,a.attempt,a.dry_run)

@@ -2,7 +2,7 @@
 import concurrent.futures,subprocess,sys,zipfile
 from common31 import *
 from host_control import process,gz_processes
-PYTHON='/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python'
+PYTHON=str(CONDA_PYTHON)
 HERE=Path(__file__).resolve().parent
 BASE=OUT/'P1/search'
 def run():

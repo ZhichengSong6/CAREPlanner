@@ -15,4 +15,7 @@ def run(tag):
             except(OSError,ValueError,KeyError):pass
         time.sleep(.5)
     save(folder/'planner_trace_processes.json',dict(actors=list(seen.values()),from_exec_by_private_launch_prefix=True))
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('planner_trace_observer29',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':run(__import__('sys').argv[1])

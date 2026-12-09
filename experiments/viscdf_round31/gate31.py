@@ -14,10 +14,20 @@ def check(record):
     row=json.loads(Path(record['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text())['rows'][record['index']];c=counts();disk=json.loads((STUDY/'viscdf_round23/disk_v2/live.json').read_text())
     def good(p):return p.exists()and json.loads(p.read_text()).get('qualified')is True
     smoke=True
-    for profile in register('SMOKE'):
-        p=OUT/'SMOKE/qualified'/('%s_%02d.json'%(profile['report_stack'],profile['generated_scene_index']))
-        if not good(p):smoke=False;continue
-        if json.loads(p.read_text())['deployment_identity']!=fingerprint(profile):smoke=False
+    if row.get('f1_features'):
+        p=OUT/'F1/deployment_qualified.json'
+        smoke=good(p)
+        if smoke:
+            proof=json.loads(p.read_text())
+            smoke=proof['native_manifest_sha256']==record['native_manifest_sha256']and{r['index']for r in proof['rows']}==set(range(16))and all(r['qualified']for r in proof['rows'])
+            for item in proof['rows']:
+                actual=OUT/'F1/SMOKE'/(str(item['index'])+'.json')
+                smoke=smoke and good(actual)and json.loads(actual.read_text())['native_manifest_sha256']==record['native_manifest_sha256']
+    else:
+        for profile in register('SMOKE'):
+            p=OUT/'SMOKE/qualified'/('%s_%02d.json'%(profile['report_stack'],profile['generated_scene_index']))
+            if not good(p):smoke=False;continue
+            if json.loads(p.read_text())['deployment_identity']!=fingerprint(profile):smoke=False
     auxiliary=good(OUT/'AUX/qualified.json')
     if auxiliary:
         for r in json.loads((OUT/'AUX/frozen_gates.json').read_text())['files']:

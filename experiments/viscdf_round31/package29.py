@@ -16,7 +16,7 @@ def timing_replay(pkg):
     # Preserve exact percentile interpolation in the original deployment NumPy.
     code='import json,sys,numpy as np;from speed28 import summary;out=[]\nfor p in json.loads(sys.argv[1]):\n with np.load(p)as z:a=z["milliseconds"].copy()\n out.append(dict(file=p,pooled=summary(a.ravel()),repetitions=[summary(v)for v in a]))\nprint(json.dumps(out))'
     env=dict(os.environ,PYTHONPATH=str(Path(__file__).parent))
-    output=subprocess.check_output(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python','-c',code,json.dumps([str(p)for p in files])],env=env,text=True)
+    output=subprocess.check_output([str(CONDA_PYTHON),'-c',code,json.dumps([str(p)for p in files])],env=env,text=True)
     rows=json.loads(output)
     for row in rows:
         reference=json.loads(pkg.source(Path(row['file']).with_suffix('.json')).read_text())
@@ -28,7 +28,7 @@ def timing_replay(pkg):
         value=json.loads(pkg.source(batch).read_text());batch_rows+=value['rows'];batch_sources.append(dict(file=str(batch),sha256=sha(batch),actual_online_batch_histogram=value['actual_online_batch_histogram']))
     if batch_rows:
         code='import json,sys;from speed28 import summary;rows=json.loads(sys.argv[1]);print(json.dumps([summary(r["milliseconds"])for r in rows]))'
-        actual=json.loads(subprocess.check_output(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python','-c',code,json.dumps(batch_rows)],env=env,text=True))
+        actual=json.loads(subprocess.check_output([str(CONDA_PYTHON),'-c',code,json.dumps(batch_rows)],env=env,text=True))
         if actual!=[r['summary']for r in batch_rows]:raise RuntimeError('Batch percentile replay differs')
         pkg.table('batch_timing',dict(rows=batch_rows,sources=batch_sources,all_retained_timings_included=True))
     for path in [OUT/'SPD/plan29.json',OUT/'SPD/implementation_addendum29.json',OUT/'SPD/frustum_input_feasibility_addendum.json',OUT/'SPD/input_sources29.json',OUT/'SPD/measurement_implementation_final29.json',OUT/'SPD/online_batch_supplement_prereg.json']:
@@ -40,7 +40,7 @@ def timing_replay(pkg):
         f=pkg.source(row['raw_file']);files.append(str(f))
         if sha(f)!=row['raw_sha256']or row['start_wall_ns']<=json.loads(plan.read_text())['wall_ns']:raise RuntimeError('Gradient timing provenance differs')
     code='import json,sys,numpy as np;from speed28 import summary;out=[]\nfor p in json.loads(sys.argv[1]):\n with np.load(p)as z:a=z["milliseconds"].copy();g=z["gradients"].copy()\n assert a.shape==(5,2000) and np.isfinite(a).all() and np.isfinite(g).all()\n out.append(dict(summary=summary(a.ravel()),repetitions=[summary(v)for v in a],nonzero_fraction=float(np.any(g!=0,axis=2).mean())))\nprint(json.dumps(out))'
-    actual=json.loads(subprocess.check_output(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python','-c',code,json.dumps(files)],env=env,text=True))
+    actual=json.loads(subprocess.check_output([str(CONDA_PYTHON),'-c',code,json.dumps(files)],env=env,text=True))
     for got,want in zip(actual,gradient['rows']):
         if any(got[k]!=want[k]for k in('summary','repetitions','nonzero_fraction')):raise RuntimeError('Gradient raw-data replay differs')
     pkg.table('gradient_timing',gradient)

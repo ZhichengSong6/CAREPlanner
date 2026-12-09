@@ -1,13 +1,7 @@
 """Round30 authority and paths; imports never launch research work."""
 import hashlib,json,os,time
 from pathlib import Path
-ROOT=Path('/home/zhicheng/Project/CAREPlanner')
-WORKTREE=Path(__file__).resolve().parents[2]
-STUDY=ROOT/'outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff'
-OUT=STUDY/'viscdf_round31'
-R29=STUDY/'viscdf_round29'
-R28=STUDY/'viscdf_round28'
-TMP=ROOT/'.runtime_tmp/viscdf_round31'
+from paths_config31 import ROOT,WORKTREE,STUDY,OUT,R29,R28,TMP,CONDA_PYTHON,SYSTEM_PYTHON,LEGACY_CHECKOUT
 def sha(path):
     h=hashlib.sha256()
     with Path(path).open('rb')as f:

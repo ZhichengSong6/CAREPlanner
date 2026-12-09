@@ -27,7 +27,7 @@ def run():
         p=Path(__file__).with_name(script);source(p);subprocess.run([sys.executable,str(p)],cwd=WORKTREE,check=True)
     # Fresh numeric certificate verification in an isolated writer namespace.
     recheck=folder/'D1_certificate_recheck'/str(time.time_ns());env=dict(os.environ,MKL_NUM_THREADS='2',OMP_NUM_THREADS='2',OPENBLAS_NUM_THREADS='2',TMPDIR=str(TMP),LD_LIBRARY_PATH=str(ROOT/'devel/lib')+':/opt/ros/noetic/lib:/opt/ros/noetic/lib/x86_64-linux-gnu')
-    subprocess.run(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python',str(Path(__file__).with_name('d1_reuse30.py')),'--recheck-directory',str(recheck)],cwd=WORKTREE,env=env,check=True)
+    subprocess.run([str(CONDA_PYTHON),str(Path(__file__).with_name('d1_reuse30.py')),'--recheck-directory',str(recheck)],cwd=WORKTREE,env=env,check=True)
     d1=OUT/'P1/D1/certificate_reuse';numeric_keys=('index','case','split','category','status','source_certificate_sha256','native50_source_sha256','metric_node_min_m','metric_continuous_lower_m','floor_layer_continuous_lower_m','learned_min','evaluated_knots','reason')
     verified=[]
     for p in sorted(d1.glob('*/*.json')):

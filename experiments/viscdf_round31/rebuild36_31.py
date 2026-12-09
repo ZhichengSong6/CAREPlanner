@@ -25,7 +25,7 @@ def run():
     v2()
     env=dict(os.environ,PYTHONPATH=':'.join([str(WORKTREE/'experiments/viscdf_round30'),str(WORKTREE/'experiments/viscdf_round29'),str(WORKTREE/'experiments/viscdf_round24'),str(WORKTREE/'experiments/viscdf_round23'),'/opt/ros/noetic/lib/python3/dist-packages',str(ROOT/'devel/lib/python3/dist-packages')]),MKL_NUM_THREADS='2',OMP_NUM_THREADS='2',OPENBLAS_NUM_THREADS='2',LD_LIBRARY_PATH=str(ROOT/'devel/lib')+':/opt/ros/noetic/lib:/opt/ros/noetic/lib/x86_64-linux-gnu',TMPDIR=str(TMP),TMP=str(TMP),TEMP=str(TMP))
     subprocess.run(['/usr/bin/python3','-u','-c',DERIVE,str(DEST)],cwd=WORKTREE,env=env,check=True)
-    numeric=DEST/'certificate_check';subprocess.run(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python','-u',str(WORKTREE/'experiments/viscdf_round30/d1_reuse30.py'),'--recheck-directory',str(numeric)],cwd=WORKTREE,env=env,check=True)
+    numeric=DEST/'certificate_check';subprocess.run([str(CONDA_PYTHON),'-u',str(WORKTREE/'experiments/viscdf_round30/d1_reuse30.py'),'--recheck-directory',str(numeric)],cwd=WORKTREE,env=env,check=True)
     d1=R30/'P1/D1/certificate_reuse';keys=('index','case','split','category','status','source_certificate_sha256','native50_source_sha256','metric_node_min_m','metric_continuous_lower_m','floor_layer_continuous_lower_m','learned_min','evaluated_knots','reason');verified=[]
     for parent in('development','sealed_test'):
         for p in sorted((d1/parent).glob('*.json')):

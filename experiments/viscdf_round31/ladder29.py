@@ -3,12 +3,15 @@ import argparse,importlib.util,subprocess,sys
 import numpy as np
 from round26_common import *
 
-def child(tag):
+def child(tag,dry_run=False):
     folder=OUT/'windows'/tag;record=json.loads((folder/'prepared.json').read_text());os.environ.update(record['environment'])
     if os.environ.get('CARE_FILE_OPEN_AUDIT')!='false':raise RuntimeError('All ladder file tracing must be disabled')
     base=ROOT/'experiments/unknown_task_lookahead_20261117';sys.path[:0]=[str(base/'revisions/terminal_brake_followup'),str(base)]
     spec=importlib.util.spec_from_file_location('common',base/'common.py');m=importlib.util.module_from_spec(spec);sys.modules['common']=m;spec.loader.exec_module(m)
     import run_realtime_timing_diagnostic as runtime
+    if dry_run:
+        assert callable(runtime.launch_diagnostic)
+        return
     error=None;receipt=None
     try:receipt=runtime.launch_diagnostic(Path(record['folder']),record['window'],record['changes'])
     except Exception as exc:error=repr(exc)
@@ -70,6 +73,9 @@ def run(level):
     if contacts:save(OUT/'contact_stop.json',dict(level=level,tag=tag,contacts=contacts,wall_ns=time.time_ns()))
     print('LADDER',level,'passed',passed,'arm',classification['arm_count'],'motion',classification['tracker_original_outputs_total'],'contact',contacts,'backlog',result['supervisor_backlog_sim_s'],flush=True)
 
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('ladder29',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     sys.path[:0]=[str(Path(__file__).resolve().parent/'harness'),str(WORKTREE/'experiments/viscdf_round22/harness')]
     p=argparse.ArgumentParser();p.add_argument('level',nargs='?',type=int);p.add_argument('--child');a=p.parse_args()

@@ -41,7 +41,7 @@ def collect(folder):
         p=Path(name);row['logical_names']=sorted(row['logical_names']);row['process_traces']=sorted(row['process_traces'])
         generated=(str(p).startswith(str(OUT)+'/')or any(x in p.parts for x in('logs','scratch','receipts','runs','evidence','versions','__pycache__'))
             or (str(p).startswith(str(private)+'/')and ('outputs'in p.parts or p.suffix in('.bag','.active','.zip')))
-            or str(p).startswith(('/home/zhicheng/.ros/','/home/zhicheng/.gazebo/')))
+            or str(p).startswith((str(ROOT.parents[1]/'.ros')+'/',str(ROOT.parents[1]/'.gazebo')+'/')))
         if str(p).startswith(('/proc/','/sys/','/dev/')):role='virtual_or_device'
         elif generated or row['opened_write']:role='produced_runtime_evidence'
         else:role='deployment_input'

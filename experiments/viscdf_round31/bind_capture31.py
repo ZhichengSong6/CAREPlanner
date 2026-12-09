@@ -12,4 +12,7 @@ def bind(tag):
     assert records>0 and thresholds=={.01}
     value=dict(qualified=True,tag=tag,source=str(source),source_sha256=before,retained_file=str(target),retained_sha256=sha(target),records=records,pairs=pairs,malformed_native_batches=malformed,learned_threshold_model_units=.01,occupied_hard_margin_m=0.,native_environment_record_sha256=sha(private/'baseline/runs'/(tag+'.json')),binding='Exact native actual_environment names the producer file; trajectory/batch audited stamp and payload hash validated. No timestamp-nearest substitution.',production_logging_already_enabled_in_F0L=True,adapter_source_sha256=sha(__file__))
     save(OUT/'P3/capture_bindings'/(tag+'.json'),value);print('FINAL_GCDF_CAPTURE_BOUND',tag,records,pairs,flush=True);return value
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('bind_capture31',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':bind(__import__('sys').argv[1])

@@ -2,21 +2,7 @@
 import os, json, time, hashlib
 from pathlib import Path
 
-ROOT = Path('/home/zhicheng/Project/CAREPlanner')
-WORKTREE = Path(__file__).resolve().parents[2]
-STUDY = ROOT/'outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff'
-OUT = STUDY/'viscdf_round31'
-R25 = STUDY/'viscdf_round25'
-R26 = STUDY/'viscdf_round26'
-R27 = STUDY/'viscdf_round27'
-R28 = STUDY/'viscdf_round28'
-R29 = STUDY/'viscdf_round29'
-R24 = STUDY/'viscdf_round24'
-R23 = STUDY/'viscdf_round23'
-R22 = STUDY/'viscdf_round22'
-TMP = ROOT/'.runtime_tmp/viscdf_round31'
-F0_SOURCE = ROOT/'.runtime_tmp/c629_build/phase_e_exact/tree'
-FROZEN_AVX = ROOT/'.runtime_tmp/viscdf_round25/AVX_final/tree'
+from paths_config31 import ROOT,WORKTREE,STUDY,OUT,R25,R26,R27,R28,R29,R24,R23,R22,TMP,F0_SOURCE,FROZEN_AVX,CONDA_PYTHON,SYSTEM_PYTHON,LEGACY_CHECKOUT,TRACE_METHOD_PROOF
 DISK = R23/'disk_v2'
 CONTROLLER = 'eb5c9ab81f15e46b4464e00e53ab278527ca4ac928937d2fb01bf8ba11df6edd'
 JOINTS = ['joint1','joint2','joint3','joint4','wrist_joint1','wrist_joint2','wrist_joint3']

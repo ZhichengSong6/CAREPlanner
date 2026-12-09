@@ -57,7 +57,9 @@ def run(phase,index):
         try:command('f1_task31.py',cohort,index)
         except BaseException as exc:
             stop=dict(wall_ns=time.time_ns(),tag=tag,phase=phase,reason=repr(exc),F1_related_starts_stopped=True,offline_work_allowed=True,automatic_retry=False)
-            save(OUT/'F1/deployment_line_stop.json',stop);append(OUT/'DR/exceptions.jsonl',dict(stop,kind='B',check='F1_launch_or_rehearsal',scope='F1 P6/P7; exact cause review required'))
+            policy=json.loads((OUT/'DR/infrastructure_policy.json').read_text())
+            stop.update(policy_file=str(OUT/'DR/infrastructure_policy.json'),infrastructure_stage_release_cap=policy['infrastructure_stage_release_cap'],six_mandatory_user_stop_conditions_must_be_reviewed=True)
+            save(OUT/'F1/deployment_line_stop.json',stop);append(OUT/'DR/exceptions.jsonl',dict(stop,kind='Stage hold pending infrastructure/six-condition evidence review',check='F1_launch_or_rehearsal',scope='Only this F1 stage; infrastructure repair can self-release under current user policy'))
             raise
         # All following work is post-close analysis. Failures here are auxiliary
         # review failures, never fabricated task failures or a reason to rerun.

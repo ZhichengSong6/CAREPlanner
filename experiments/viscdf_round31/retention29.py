@@ -77,6 +77,9 @@ def normal(tag):
     audit()
     r=json.loads(intent.read_text());r.update(status='completed',ended_wall_ns=time.time_ns(),static_precheck_sha256=sha(OUT/'PREFLT/latest_static.json'));save(intent,r)
     print('ROUND29_COMPRESSION_PASS',tag,'core_MB',packet.stat().st_size/1e6,'audit_MB',total_audit/1e6,flush=True)
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('retention29',__import__('sys').argv[1:]);raise SystemExit(0)
 if __name__=='__main__':
     args=__import__('sys').argv
     keep_failed_rehearsal(args[1])if len(args)>2 and args[2]=='--keep-failed-rehearsal'else resume_postcheck(args[1])if len(args)>2 and args[2]=='--resume-postcheck'else normal(args[1])

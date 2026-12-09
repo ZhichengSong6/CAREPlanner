@@ -89,7 +89,7 @@ def run():
             if code:raise RuntimeError('dev-B generator auxiliary error; see preserved log')
             candidate=BASE/'candidates'/('%02d_%03d'%(slot,ordinal))
             if(candidate/'physical_scene.json').exists():
-                code=launch('certify',slot,ordinal,'/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python')
+                code=launch('certify',slot,ordinal,str(CONDA_PYTHON))
                 if code=='budget':return
                 if code:raise RuntimeError('dev-B certificate auxiliary error; see preserved log')
             # Invalid task-only reference cannot improve by changing layout seeds.
