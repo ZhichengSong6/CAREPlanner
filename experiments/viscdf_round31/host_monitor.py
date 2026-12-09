@@ -43,7 +43,7 @@ def owned_schedulers(rows,owner,reviewed=None):
         allowed.add(parent['pid']);ancestor=bypid.get(parent['ppid'])
         if ancestor:
             a=argv(ancestor);driver=base/'f1prime_driver31.py'
-            if len(a)>=2 and Path(a[1]).resolve()==driver and set(a[2:]).issubset({'--resume-disk-pause','--resume-qualified-rehearsal'})and reviewed.get(driver.name)==sha(driver):allowed.add(ancestor['pid'])
+            if len(a)>=2 and Path(a[1]).resolve()==driver and set(a[2:]).issubset({'--resume-disk-pause','--resume-qualified-rehearsal','--resume-remaining-formal','--check-remaining-formal'})and reviewed.get(driver.name)==sha(driver):allowed.add(ancestor['pid'])
     return allowed
 
 def permitted_processes(rows,owner,known):

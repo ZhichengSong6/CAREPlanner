@@ -53,6 +53,8 @@ def run(resume_disk=False,check_only=False):
     command('f1_phase31.py','prime-rehearsal')
     for index in range(19):
         command('f1_phase31.py','prime-dev','--index',index)
+        command('extra_retention31.py','--apply')
+        command('static29.py')
         save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
     save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=1,formal_windows=19,devB_results_not_used_to_change_build=True))
     print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
@@ -65,9 +67,44 @@ def resume_qualified_rehearsal():
     command('f1_phase31.py','prime-rehearsal','--attempt',2)
     for index in range(19):
         command('f1_phase31.py','prime-dev','--index',index)
+        command('extra_retention31.py','--apply')
+        command('static29.py')
+        save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
+    save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=2,formal_windows=19,devB_results_not_used_to_change_build=True))
+    print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
+
+def remaining_formal(check_only=False):
+    from f1_deploy31 import setup
+    from f1_phase31 import native_tag_helper
+    from register_windows import register
+    setup('F1_PRIME_DEV');rows=register('F1_PRIME_DEV');tag_for=native_tag_helper()
+    active=json.loads((OUT/'F1/active_build.json').read_text());assert active['sha256']=='12bd2613a6314aa8d2003ddb3c772a54ca8c438f732c3f3cf68a8412c72ceed3'
+    start=0
+    for index,row in enumerate(rows):
+        tag=tag_for(row,1);receipt=OUT/'F1/closed_reviews'/(tag+'.json')
+        if not receipt.exists():break
+        value=json.loads(receipt.read_text());assert value['qualified']and value['native_manifest_sha256']==active['sha256'];start+=1
+    assert 0<start<19
+    for row in rows[start:]:
+        tag=tag_for(row,1);assert not(OUT/'windows'/tag/'result.json').exists(),'Never rerun an existing result'
+    from disk_accounting import wait_ready
+    disk=wait_ready();assert disk['project_upper_bytes']+14e9<=100e9
+    if check_only:
+        label='project'if os.getcwd()==str(ROOT)else'worktree';assert os.getcwd()in(str(ROOT),str(WORKTREE))
+        save(OUT/'F1prime/checks'/('remaining_formal_'+label+'.json'),dict(qualified=True,cwd=os.getcwd(),driver_sha256=sha(__file__),native_manifest_sha256=active['sha256'],next_index=start,completed_formal_windows_preserved=start,no_simulation_or_arm=True,wall_ns=time.time_ns()))
+        print('F1PRIME_REMAINING_FORMAL_OFFLINE_PASS',os.getcwd(),start,flush=True);return
+    proofs=[json.loads((OUT/'F1prime/checks'/('remaining_formal_'+label+'.json')).read_text())for label in('project','worktree')]
+    assert {p['cwd']for p in proofs}=={str(ROOT),str(WORKTREE)}and all(p['qualified']and p['driver_sha256']==sha(__file__)and p['next_index']==start and p['native_manifest_sha256']==active['sha256']for p in proofs)
+    assert not(OUT/'F1/deployment_line_stop.json').exists()and not(OUT/'contact_stop.json').exists()and not(OUT/'online_stop.json').exists()
+    base=OUT/'F1prime/qualification_run';receipt=base/('remaining_from_%02d.json'%start);assert not receipt.exists()
+    save(receipt,dict(wall_ns=time.time_ns(),next_index=start,previous_results_not_repeated=True,native_manifest_sha256=active['sha256']))
+    for index in range(start,19):
+        command('f1_phase31.py','prime-dev','--index',index)
+        command('extra_retention31.py','--apply')
+        command('static29.py')
         save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
     save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=2,formal_windows=19,devB_results_not_used_to_change_build=True))
     print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--resume-disk-pause',action='store_true');p.add_argument('--check-disk-resume',action='store_true');p.add_argument('--resume-qualified-rehearsal',action='store_true');a=p.parse_args();resume_qualified_rehearsal()if a.resume_qualified_rehearsal else run(a.resume_disk_pause or a.check_disk_resume,a.check_disk_resume)
+    p=argparse.ArgumentParser();p.add_argument('--resume-disk-pause',action='store_true');p.add_argument('--check-disk-resume',action='store_true');p.add_argument('--resume-qualified-rehearsal',action='store_true');p.add_argument('--resume-remaining-formal',action='store_true');p.add_argument('--check-remaining-formal',action='store_true');a=p.parse_args();remaining_formal(a.check_remaining_formal)if(a.resume_remaining_formal or a.check_remaining_formal)else resume_qualified_rehearsal()if a.resume_qualified_rehearsal else run(a.resume_disk_pause or a.check_disk_resume,a.check_disk_resume)
