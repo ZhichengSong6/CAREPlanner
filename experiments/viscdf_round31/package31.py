@@ -54,6 +54,14 @@ def run(rebuild=True):
     for r in native['binaries'].values():assert sha(source(r['file']))==r['sha256']
     read(OUT/'F1/compiled.json')
     for p in sorted((OUT/'F1/checks').glob('*.json')):source(p)
+    releases=[]
+    for p in sorted((OUT/'F1/release_runs').glob('*/completed.json')):
+        releases.append(dict(release_id=p.parent.name,completion=read(p)))
+    stop=OUT/'F1/deployment_line_stop.json'
+    table('F1_deployment',dict(completed_selfcheck_blocks=releases,current_stop=read(stop)if stop.exists()else None,
+        approval=read(OUT/'DR/F1_user_reopen.json'),
+        latest_auxiliary_repair=read(OUT/'DR/F1_missing_trace_receipt_repair.json')if(OUT/'DR/F1_missing_trace_receipt_repair.json').exists()else None,
+        selfchecks_are_not_arrival_or_NOLEAK_evidence=True))
     validations=[]
     for p in sorted((OUT/'windows').glob('*/result.json')):
         r=read(p)
@@ -65,6 +73,7 @@ def run(rebuild=True):
     from draft31 import run as draft
     draft();table('test_amendment_draft',read(OUT/'P9/test_amendment_draft.json'))
     missing=[]
+    if stop.exists():missing.append('F1 deployment line stopped; explicit user approval required before any further F1 launch')
     if not validations:missing.append('F1 formal dev-A/old9/dev-B results and acceptance unavailable')
     for key,expected in [('controls','P7/controls_qualification.json'),('EtP1','P7/EtP1_credibility.json')]:
         p=OUT/expected
