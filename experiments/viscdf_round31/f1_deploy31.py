@@ -71,6 +71,18 @@ def setup(cohort):
         folder=OUT/'windows'/Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name
         save(folder/'effective_controls.json',env)
     round22_runtime.install=install
+    previous_goal=round22_runtime.install_goal_observer
+    def goal_observer(runtime,row):
+        changes=previous_goal(runtime,row)
+        if row.get('f1_features')and row.get('deployment_smoke')is True:
+            assert row['report_group']=='F1_SMOKE'and row['user_stack']=='F1'
+            from round11_runtime import put
+            relative=Path('scripts/wait_for_phase_d_goal.py');p=runtime/relative
+            text=p.read_text();anchor='from smoke_mode import finish'
+            assert text.count(anchor)==1
+            put(runtime,relative,text.replace(anchor,'from f1_smoke_mode31 import finish').encode(),p.stat().st_mode)
+        return changes
+    round22_runtime.install_goal_observer=goal_observer
 
 def prepare(cohort,index,attempt):
     setup(cohort)

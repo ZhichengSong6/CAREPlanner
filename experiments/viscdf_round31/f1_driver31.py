@@ -15,11 +15,13 @@ def smokes():
     with pause('F1 actual16 ready-only deployment self-checks'):
         for index in range(16):
             completed=OUT/'F1/SMOKE'/(str(index)+'.json')
+            if completed.exists() and json.loads(completed.read_text())['qualified']:continue
             if completed.exists():
-                assert json.loads(completed.read_text())['qualified'];continue
-            # Retain the pre-simulator auxiliary failure as attempt1; only
-            # its corrected attempt2 was authorized by completed A regressions.
-            attempt=2 if index==0 else 1
+                approval=json.loads((OUT/'DR/F1_user_reopen.json').read_text())
+                assert approval['approved'] and approval['failed_smoke_sha256']==sha(completed)
+            # The genuine deployment failure remains preserved as attempt2.
+            # Corrected attempt3 needs explicit user reopening plus two-cwd proof.
+            attempt=3 if index==0 else 1
             command('f1_smoke31.py','run','--index',index,'--attempt',attempt)
             save(OUT/'F1/deployment_progress.json',dict(completed=index+1,total=16,wall_ns=time.time_ns()))
         command('f1_smoke31.py','static')
