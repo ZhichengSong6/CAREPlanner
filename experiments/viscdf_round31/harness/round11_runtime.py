@@ -161,7 +161,7 @@ def effective_controls(row, runtime, certificate=None, c5_flags=None):
 
 
 def source_mode(workspace, row):
-    if (row.get('round') in (13,15,22,23,24,25,26,27,28,29) or (row.get('round')==19 and row.get('pipeline')=='phase_e')) and row.get('diagnostic_prior'):
+    if (row.get('round') in (13,15,22,23,24,25,26,27,28,29,31) or (row.get('round')==19 and row.get('pipeline')=='phase_e')) and row.get('diagnostic_prior'):
         return 'round12_1227_postarm'
     if row.get('cross_current_map'):
         return 'common_291'
@@ -212,10 +212,10 @@ def install_registration(workspace, folder, window, row):
         study = (
             workspace / "outputs/r1_full48_repaired_20261110/baseline/fixed/scenes.json"
         )
-        if row.get('round') in (22,23,24,25,26,27,28,29) and not study.exists() and not Path(str(study)+'.gz').exists():
+        if row.get('round') in (22,23,24,25,26,27,28,29,31) and not study.exists() and not Path(str(study)+'.gz').exists():
             study=workspace/'outputs/r1_full48_preparation_20261109/baseline/fixed/scenes.json'
         original = json_file(study)[0]["configurations"][row["scene"]]
-        if row.get('round') in (22,23,24,25,26,27,28,29):
+        if row.get('round') in (22,23,24,25,26,27,28,29,31):
             expected={'detour_box':'5f1ee4dd3ffd52ce46699eadd42b1100ff228df88c07d90cd0d6b9849d1421fa',
                       'nonblocking_box':'c422d45bd725c82592bfdc26e6363abb961c5db32fb2b4f4050f5abebaf7c60c'}
             if original['world_sha256']!=expected[row['scene']]:raise RuntimeError('Historical development scene changed')
@@ -226,7 +226,7 @@ def install_registration(workspace, folder, window, row):
         release = workspace / ".runtime_tmp/c621_phasee_release"
         shutil.copy2(release / "run.py", setup)
         shutil.copy2(release / "fixed/run_study.py", runtime.parent / "run_study.py")
-        if row.get('round')==29:
+        if row.get('round')in(29,31):
             from guard_owner_observation import instrument
             owner=runtime.parent/'run_study.py'
             body=instrument(owner.read_text());temporary=owner.with_suffix('.round26')
@@ -299,7 +299,7 @@ def install_registration(workspace, folder, window, row):
     if row.get('round') == 19:
         from round19_runtime import install as install_round19
         install_round19(workspace,runtime,row,controls)
-    if row.get('round') in (22,23,24,25,26,27,28,29):
+    if row.get('round') in (22,23,24,25,26,27,28,29,31):
         from round22_runtime import install as install_round22
         install_round22(workspace,runtime,row,controls)
     if row["stage"] == "d":
@@ -598,7 +598,7 @@ def install_science(workspace, runtime, tree, row, native):
         helper=Path('scripts/round13_cross_ready.py')
         put(runtime,helper,(Path('/home/zhicheng/Project/CAREPlanner/.worktrees/online-planner-612')/helper).read_bytes(),0o755)
         changes.append(helper)
-    if row.get('round') in (22,23,24,25,26,27,28,29):
+    if row.get('round') in (22,23,24,25,26,27,28,29,31):
         from round22_runtime import install_goal_observer
         changes.extend(install_goal_observer(runtime,row))
     importer = Path(__file__).with_name("round11_preflight_import.py")
