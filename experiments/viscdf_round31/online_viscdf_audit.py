@@ -84,6 +84,11 @@ def D4(folder,oracle,world,destination,eligible):
     clock=json.loads((OUT/'windows/timing'/folder.name/'task_clock.json').read_text());lo=clock['arm_clock_ns'];hi=lo+60_000_000_000
     selected=[r for r in selected if r.get('ros_ns') is not None and lo<=r['ros_ns']<=hi]
     selected.sort(key=lambda r:r['ros_ns']);rows=[]
+    union_queries={}
+    if any(r.get('selected_sensor')==-1 and r.get('analytical_filters')is None for r in selected):
+        for file in(folder/'viscdf_audit').glob('queries_*.jsonl'):
+            for line in file.open():
+                query=json.loads(line);union_queries[(query['pid'],query['sequence'])]=query
     if selected:
         from round19_snapshots import backing,blob
         with np.load(folder/'physical_distances.npz') as z:times=z['t_ns'].copy();poses=z['q'].copy()
@@ -94,6 +99,9 @@ def D4(folder,oracle,world,destination,eligible):
             at=first_arrival(times,poses,row['q'],row['ros_ns'],end,joint_mask=row.get('q_vis_joint_mask'))
             record=dict(selected=row,arrived=at is not None,arrival_sim_ns=None if at is None else int(times[at]),
                         arrival_criterion='Recorded native visibility joint mask within0.05rad before its next selection; schema1 without mask uses all7. Optical truth uses full actual measured q.')
+            if row.get('selected_sensor')==-1 and row.get('analytical_filters')is None:
+                from native_union_scope31 import describe
+                record['analytical_filter_scope']=describe(row,union_queries)or dict(status='unresolved_missing_receipt')
             if at is not None:
                 p=np.array(row['points']);actual_q=poses[at];lab=scene_labels(oracle,np.repeat(actual_q[None],len(p),axis=0),p,world)
                 ids3=np.rint((p-np.array([-.95,-.95,0.]))/.05).astype(int)
