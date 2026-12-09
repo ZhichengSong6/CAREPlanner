@@ -1,5 +1,5 @@
 """Serial scene batches, four preregistered method/seed workers per scene."""
-import concurrent.futures,subprocess,sys
+import concurrent.futures,subprocess,sys,zipfile
 from common31 import *
 from host_control import process,gz_processes
 PYTHON='/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python'
