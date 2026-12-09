@@ -7,7 +7,7 @@ TAGS={
  'c639g06023e1':6,'c639g19026e1':19,'c639g26028e1':26,
  'c639g39026e1':39,'c639avr023e1':6,'c639avrg023e1':6,
  'c641dg06023e1':6,'c641dg19026e1':19,'c641dg26028e1':26,
- 'c641dg39026e1':39}
+ 'c641dg39026e1':39,'c641dgold015n1':None}
 BASE=OUT/'P3/rejection_truth'
 def register():
     value=dict(priority=['start_rejected','true_collision','voxel_inflation','learned_false_rejection','other'],
@@ -87,8 +87,22 @@ class Truth:
             return 'learned_false_rejection',dict(physical_free_certificate=real,all_scene_cubes_free_certificate=represented,learned_bad_indices=bad)
         return 'other',dict(reason='Primitive occupied bound conservatism or unresolved continuous free proof; not attributed to learning',physical_free_certificate=real,all_scene_cubes_free_certificate=represented,cube_collision_witnesses=witness[:1],native_occupied_bad_indices=batch['occupied_violations'])
 def run(tag):
-    register();scene=next(s for s in json.loads((R29/'GEN/final_manifest.json').read_text())['scenes']if s['index']==TAGS[tag])
-    boxes=[[*b['center_m'],*b['size_m']]for b in scene['obstacles']]+[[0,0,-.5,20,20,1]]
+    register();scratch()
+    if TAGS[tag]is None:
+        import xml.etree.ElementTree as ET
+        observer=json.loads((OUT/'windows'/tag/'world_observer.json').read_text())
+        world=Path(observer['source_world']);boxes=[]
+        for model in ET.parse(world).findall('.//world/model'):
+            shape=model.find('link/collision/geometry/box/size')
+            if shape is None:raise RuntimeError('Unsupported diagnostic world geometry')
+            pose=np.fromstring(model.findtext('pose','0 0 0 0 0 0'),sep=' ')
+            if np.any(abs(pose[3:])>1e-12):raise RuntimeError('Rotated world box needs explicit oracle')
+            boxes.append([*pose[:3],*np.fromstring(shape.text,sep=' ')])
+    else:
+        scene=next(s for s in json.loads((R29/'GEN/final_manifest.json').read_text())['scenes']if s['index']==TAGS[tag])
+        world=Path(scene['world_file']);assert sha(world)==scene['scene_sha256']
+        boxes=[[*b['center_m'],*b['size_m']]for b in scene['obstacles']]
+    boxes+=[[0,0,-.5,20,20,1]]
     truth=Truth(boxes);capture=ROOT/'.runtime_tmp'/tag/'baseline/fixed/runtime/outputs/cdf_model_ab'/(tag+'_rejections.jsonl')
     batches={}
     for line in capture.open():
@@ -111,7 +125,7 @@ def run(tag):
         else:kind,evidence=truth.classify(batch)
         row=dict(evidence_id=tag+':'+':'.join(str(x)for x in identity),identity=list(identity),classification=kind,evidence=evidence,batch_curve_sha256=None if batch is None else batch['curve_sha256']);rows.append(row)
         append(BASE/(tag+'.progress.jsonl'),dict(completed=len(rows),classification=kind,wall_ns=time.time_ns()))
-    summary=dict(tag=tag,rejections=len(rows),counts=dict(collections.Counter(r['classification']for r in rows)),capture_sha256=sha(capture),rules_sha256=sha(BASE/'rules.json'),online_input=False)
+    summary=dict(tag=tag,rejections=len(rows),counts=dict(collections.Counter(r['classification']for r in rows)),capture_sha256=sha(capture),rules_sha256=sha(BASE/'rules.json'),world_file=str(world),world_sha256=sha(world),online_input=False)
     save(BASE/(tag+'.json'),dict(summary=summary,rows=rows));c.close();print('EXACT_REJECTION_TRUTH',tag,summary['counts'],flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('tag',nargs='?');p.add_argument('--register',action='store_true');a=p.parse_args();register()if a.register else run(a.tag)
