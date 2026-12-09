@@ -48,7 +48,8 @@ def fixture():
 def freeze():
     rows=[json.loads(p.read_text())for p in(OUT/'AUX/fixture_runs').glob('*.json')]
     if not{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in rows if r['qualified']}):raise RuntimeError('Both cwd fixtures must complete')
-    files=[dict(file=str(Path(__file__).parent/p),sha256=sha(Path(__file__).parent/p))for p in GATES]
+    from paths_config31 import HERE
+    files=[dict(file=str(HERE/p),sha256=sha(HERE/p))for p in GATES]
     save(OUT/'AUX/frozen_gates.json',dict(wall_ns=time.time_ns(),files=files,fixture_runs=rows));save(OUT/'AUX/qualified.json',dict(qualified=True,wall_ns=time.time_ns(),freeze_sha256=sha(OUT/'AUX/frozen_gates.json')));print('AUX_FROZEN',len(files),flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','freeze','paper']);a=p.parse_args();{'fixture':fixture,'freeze':freeze,'paper':paper36}[a.action]()
