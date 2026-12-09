@@ -33,6 +33,7 @@ ADDED={
  'check_offline30.py':'Regression checks reproduce absolute-entrypoint/cwd P0 bug, exact voxel-union mask holes and terminal-print-only AST; no deployment retry.',
  'package30.py':'One-command original-v2 redirected recomputation and historical D2-D5 derivation; retained geometry certificate aggregation, test details sealed, missing online work explicit.',
  'closeout30.py':'Final evidence/retention/SHA audit and round-scoped resident-monitor timeline; no launches, no cleanup and no test release.',
+ 'd1_reuse30.py':'Compose supplied immutable native50 physical certificate with exact voxel-union subset and fresh nativeGCDF/floor proofs; no new path search, preserve independent attempts, test details sealed.',
 }
 def run():
     base=Path(__file__).resolve().parent;rows=[];unknown=[];tracked=set()

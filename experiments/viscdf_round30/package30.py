@@ -25,17 +25,32 @@ def run():
         table('v2/'+r['name'],json.loads(p.read_text()))
     for script in('d2_records30.py','d3_d4_30.py','d5_etp30.py'):
         p=Path(__file__).with_name(script);source(p);subprocess.run([sys.executable,str(p)],cwd=WORKTREE,check=True)
+    # Fresh numeric certificate verification in an isolated writer namespace.
+    recheck=folder/'D1_certificate_recheck'/str(time.time_ns());env=dict(os.environ,MKL_NUM_THREADS='2',OMP_NUM_THREADS='2',OPENBLAS_NUM_THREADS='2',TMPDIR=str(TMP),LD_LIBRARY_PATH=str(ROOT/'devel/lib')+':/opt/ros/noetic/lib:/opt/ros/noetic/lib/x86_64-linux-gnu')
+    subprocess.run(['/home/zhicheng/miniconda3/envs/ncdf_l4c/bin/python',str(Path(__file__).with_name('d1_reuse30.py')),'--recheck-directory',str(recheck)],cwd=WORKTREE,env=env,check=True)
+    d1=OUT/'P1/D1/certificate_reuse';numeric_keys=('index','case','split','category','status','source_certificate_sha256','native50_source_sha256','metric_node_min_m','metric_continuous_lower_m','floor_layer_continuous_lower_m','learned_min','evaluated_knots','reason')
+    verified=[]
+    for p in sorted(d1.glob('*/*.json')):
+        if p.parent.name not in('development','sealed_test'):continue
+        a=json.loads(p.read_text());b=json.loads((recheck/p.relative_to(d1)).read_text())
+        if any(a[k]!=b[k]for k in numeric_keys):raise RuntimeError('D1 certificate recomputation differs')
+        verified.append(dict(split=a['split'],scientific_fields_equal=True))
+    assert len(verified)==39
+    table('D1_certificate_recompute',dict(total=39,all_scientific_fields_equal=True,scope='Exact re-evaluation of retained witnesses and certificate-composition checks; no new path search; no per-test details released.'))
     dev=[]
-    for p in sorted((OUT/'P1/D1/development').glob('*_path.json')):
-        r=json.loads(source(p).read_text());endpoint=p.with_name(p.name.replace('_path','_endpoints'));r['endpoints']=json.loads(source(endpoint).read_text())['checks'];dev.append(r)
-        witness=p.with_name(p.name.replace('_path.json','_witness.npz'))
+    for p in sorted((d1/'development').glob('*.json')):
+        r=json.loads(source(p).read_text());endpoint=OUT/'P1/D1/development'/(p.stem+'_endpoints.json');r['endpoints']=json.loads(source(endpoint).read_text())['checks'];dev.append(r)
+        witness=p.with_suffix('.npz')
         if witness.exists():source(witness)
+        source(r['source_certificate_path']);source(Path(r['source_certificate_path']).parent/'result.json')
     if len(dev)!=10:raise RuntimeError('D1 development geometry incomplete')
-    table('D1_development',dict(rows=dev,geometry_measurements_not_repeated=True,continuous_learned_sign_not_claimed=True))
-    seal=source(OUT/'P1/D1/test_geometry_sealed.zip');counts={}
+    table('D1_development',dict(rows=dev,geometry_certificate_rechecked=True,continuous_learned_sign_not_claimed=True,unresolved_does_not_prove_infeasibility=True))
+    old_attempts=[json.loads(source(p).read_text())for p in sorted((OUT/'P1/D1/development').glob('*_path.json'))]
+    table('D1_independent_fullFCL_attempts',dict(rows=old_attempts,terminated_checkpoint=json.loads(source(OUT/'DR/D1_independent_attempt_checkpoint.json').read_text()),original_results_not_overwritten=True))
+    seal=source(d1/'test_geometry_sealed.zip');counts={}
     with zipfile.ZipFile(seal)as z:
         for n in z.namelist():
-            if not n.endswith('_path.json'):continue
+            if not n.endswith('.json'):continue
             r=json.loads(z.read(n));counts.setdefault(r['category'],{});counts[r['category']][r['status']]=counts[r['category']].get(r['status'],0)+1
     if sum(sum(v.values())for v in counts.values())!=29:raise RuntimeError('D1 test geometry count incomplete')
     table('D1_test_category_counts',dict(counts=counts,sealed_sha256=sha(seal),per_scene_details_not_released=True))
@@ -47,11 +62,11 @@ def run():
     source(STUDY/'viscdf_round26/paper_windows/round26/c636fl015n2.zip')
     for name,p in [('cleanup',OUT/'DK/cleanup_closed.json'),('P0_stop',OUT/'P0/line_stop.json'),('offline_regressions',OUT/'checks/offline_regressions.json'),('amendment_draft',OUT/'P7/test_amendment_draft.json')]:table(name,json.loads(source(p).read_text()))
     # Stage status is evidence of the P0 stop, not synthetic F1 metrics.
-    missing=['P0 live16 selfchecks/static/prelaunch rehearsal not executed after audit-entrypoint failure','Exact per-rejected audited executable/final GCDF batches missing: D2 remains unresolved','F0L-diag/P2 windows not permitted under P0 stop','F1/F1prime builds and validation not done','Rebuilt controls, AV-O3 and EtP1 not done','dev-B not generated under P0 stop; shared-start/pair interpretation pending','F1 full-decision timing unavailable','No test windows; amendment is not effective','Resident monitor daemon interruption109.583s violates heartbeat4s requirement']
+    missing=['P0 live16 selfchecks/static/prelaunch rehearsal not executed after audit-entrypoint failure','D1 retained-witness checks:3 developer and10 test geometries unresolved; no illegal endpoint proved and no scene excluded; independent fullFCL attempt preserved, no extra search budget used','Exact per-rejected audited executable/final GCDF batches missing:1325 occupied/mixed identities unresolved;1 UNKNOWN VBC rejection directly classified','F0L-diag/P2 windows not permitted under P0 stop','F1/F1prime builds and validation not done','Rebuilt controls, AV-O3 and EtP1 not done','dev-B not generated under P0 stop; shared-start/pair interpretation pending','F1 full-decision timing unavailable','No test windows; amendment is not effective','Resident monitor daemon interruption109.583s violates heartbeat4s requirement']
     table('completion',dict(branch='P0 stopped: offline diagnosis and P7 only',formal=0,nonformal=0,new_online_results=False,missing=missing))
     for p in sorted(Path(__file__).parent.glob('*30.py')):source(p)
     source(Path(__file__).with_name('d1_geometry30.cpp'))
-    for p in (OUT/'P1/D1/registration.json',OUT/'P1/D1/path_scope.json',OUT/'P1/D1/geometry_build.json',OUT/'P1/D5/registration.json',OUT/'DA/runtime_review.json',OUT/'DR/disk_cleanup_target.json',OUT/'DR/P0_line_stop_scope.json',OUT/'DR/daemon_recovery.json'):source(p)
-    manifest=dict(version='v3',one_command='python3 experiments/viscdf_round30/package30.py',tables_recomputed=True,original_v2_table_SHA_matches=23,D1_scope='Retained geometry measurements/certificates are inputs; table aggregation and sealed category counts recomputed. No search rerun and no continuous learned-sign claim.',D2_D5_scope='Re-derived from immutable historical native core/physics records; unresolved stays explicit.',inputs=list(inputs.values()),outputs=tables,missing=missing,source_sha256=sha(__file__),wall_ns=time.time_ns(),P0_stop_unchanged=True,no_test_run=True)
+    for p in (OUT/'P1/D1/registration.json',OUT/'P1/D1/path_scope.json',OUT/'P1/D1/geometry_build.json',d1/'registration.json',OUT/'P1/D5/registration.json',OUT/'DA/runtime_review.json',OUT/'DR/disk_cleanup_target.json',OUT/'DR/P0_line_stop_scope.json',OUT/'DR/daemon_recovery.json',OUT/'DR/D5_record_enrichment.json',OUT/'DR/D5_preregistered_source.py',OUT/'DR/D1_composition_preregistered_source.py',OUT/'DR/D1_composition_IO_fix.json'):source(p)
+    manifest=dict(version='v3',one_command='python3 experiments/viscdf_round30/package30.py',tables_recomputed=True,original_v2_table_SHA_matches=23,D1_scope='Retained physical certificates composed with freshly re-evaluated GCDF/floor checks; all39 scientific records equal. No search rerun and no continuous learned-sign claim.',D2_D5_scope='Re-derived from immutable historical native core/physics records; unresolved stays explicit.',inputs=list(inputs.values()),outputs=tables,missing=missing,source_sha256=sha(__file__),wall_ns=time.time_ns(),P0_stop_unchanged=True,no_test_run=True)
     save(folder/'manifest.json',manifest);print('PAPER_V3',len(tables),'tables',len(inputs),'inputs',sha(folder/'manifest.json'),flush=True)
 if __name__=='__main__':run()

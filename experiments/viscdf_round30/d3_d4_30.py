@@ -13,7 +13,9 @@ def run():
     planner=FROZEN/'src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp';continuity=FROZEN/'src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py';acquisition=FROZEN/'src/care_visibility_cdf/scripts/vbc_blocker_aware_acquisition_impl.py';vbc=FROZEN/'src/care_confidence_map/src/trajectory_vbc_selector_temporal_cluster_node.cpp'
     c=Core('c639g19026e1');r=c.json('window/result.json');lo=r['clock']['arm_clock_ns'];hi=lo+60_000_000_000;events=c.messages('native/local_planner_summary.csv',lo,hi)
     holds=[dict(sim_s=(t-lo)*1e-9,fields=f)for t,f,_ in events if f.get('event')=='primitive_observation_start_blocked_hold']
-    scene19=dict(tag=c.tag,minimum_distance_mm=r['d_min_m']*1000,native_start_holds=holds,conclusion='起点20mm门槛锁住有直接证据，但本窗原生起点距离约9.799mm，已低于执行10mm；不能把它当作单纯10–20mm死结，也不能据此放行起点豁免。',exact20mm_band_example=False,core_sha256=sha(c.path));c.close()
+    vbc=[f for _,f,_ in c.messages('native/candidate_admission_status.csv',lo,hi)if f.get('admission_stage')=='terminal'and f.get('safety_gate')=='vbc'and f.get('result')=='unsafe']
+    evidence=json.loads(vbc[0]['vbc_evidence'])if len(vbc)==1 else None
+    scene19=dict(tag=c.tag,minimum_distance_mm=r['d_min_m']*1000,native_start_holds=holds,native_VBC_witness=evidence,conclusion='起点20mm门槛锁住有直接证据，但本窗原生起点距离约9.799mm，已低于执行10mm；不能把它当作单纯10–20mm死结，也不能据此放行起点豁免。',exact20mm_band_example=False,core_sha256=sha(c.path));c.close()
     old=STUDY/'viscdf_round26/paper_windows/round26/c636fl015n2.zip'
     with zipfile.ZipFile(old)as z:
         result=json.loads(z.read('window/result.json'));begin=result['clock']['arm_clock_ns'];ev=old_messages(z,'native/local_planner_summary.csv',begin,begin+60_000_000_000)

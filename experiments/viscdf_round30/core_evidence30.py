@@ -11,10 +11,14 @@ class Core:
     def messages(self,name,lo=None,hi=None):
         if name not in self.z.namelist():return[]
         rows=[]
-        for r in csv.DictReader(io.StringIO(self.read(name).decode())):
-            t=int(r['%time'])
+        # rostopic's String CSV has an unquoted payload containing JSON commas.
+        # A general CSV parser consumes quotes inside that payload. Split only
+        # the first time delimiter so embedded native evidence stays byte-exact.
+        for line in self.read(name).decode().splitlines()[1:]:
+            if not line.strip():continue
+            stamp,text=line.split(',',1);t=int(stamp)
             if(lo is not None and t<lo)or(hi is not None and t>hi):continue
-            text=','.join([r.get('field.data','')]+r.get(None,[]));fields=dict(re.findall(r'([A-Za-z0-9_]+)=([^\s]+)',text))
+            fields=dict(re.findall(r'([A-Za-z0-9_]+)=([^\s]+)',text))
             rows.append((t,fields,text))
         return rows
     def close(self):self.z.close()

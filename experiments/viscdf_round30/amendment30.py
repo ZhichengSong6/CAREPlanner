@@ -2,7 +2,7 @@
 from common30 import *
 ORDER=STUDY/'viscdf_round28/PREREG/test_order.json'
 def run():
-    d1=OUT/'P1/D1/test_counts.json';cleanup=json.loads((OUT/'DK/cleanup_closed.json').read_text());budget=json.loads((OUT/'DR/disk_cleanup_target.json').read_text())
+    d1=OUT/'P1/D1/certificate_reuse/test_counts.json';cleanup=json.loads((OUT/'DK/cleanup_closed.json').read_text());budget=json.loads((OUT/'DR/disk_cleanup_target.json').read_text())
     # The original registration is an input by SHA; no original writer is used.
     old=[dict(meaning='original116-window order',file=str(ORDER),sha256='14891501332182c1d1d2f5fa1a69a25417da64d3cd0c6369cc7c3188d470cbaf'),dict(meaning='original analysis protocol',file=str(R28/'PREREG/analysis_contract.json'),sha256='e5c57129108b25af247f85d66d4ae2982bcbfb1bc8edfdc22c352911bf9083a4')]
     for r in old:assert sha(r['file'])==r['sha256']

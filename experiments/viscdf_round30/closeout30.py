@@ -2,7 +2,7 @@
 import datetime
 from common30 import *
 def run():
-    d1=json.loads((OUT/'P1/D1/test_counts.json').read_text());dev=json.loads((OUT/'P1/D1/development_paths.json').read_text())['rows'];pkg=json.loads((OUT/'PKG/v3/manifest.json').read_text())
+    d1=json.loads((OUT/'P1/D1/certificate_reuse/test_counts.json').read_text());dev=json.loads((OUT/'P1/D1/certificate_reuse/development.json').read_text())['rows'];pkg=json.loads((OUT/'PKG/v3/manifest.json').read_text())
     assert len(dev)==10 and sum(sum(v.values())for v in d1['counts'].values())==29
     for r in pkg['inputs']+pkg['outputs']:
         if sha(r['file'])!=r['sha256']:raise RuntimeError('v3 retained input/output changed '+r['file'])
