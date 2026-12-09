@@ -73,6 +73,8 @@ def run(cohort,index,attempt=1):
         from file_probe29 import review
         leak=review(tag,armed=True)
         if not leak['qualified']:raise RuntimeError('Armed planning-node NOLEAK proof failed')
+        from f1_no_leak31 import review as full_truth_review
+        full_truth_review(tag)
     print('TASK_RETURNED',tag,classification['category'],flush=True)
     return tag
 
