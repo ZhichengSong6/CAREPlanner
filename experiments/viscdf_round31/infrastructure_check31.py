@@ -3,6 +3,7 @@ import importlib,inspect,sys,tempfile
 from common31 import *
 
 FUNCTIONS={
+ 'finalize_window':('run',lambda a:((a[0],),dict(closed_review='--closed-review'in a))),
  'f1_finalize31':('run',lambda a:((a[0],),dict(closed_review='--closed-review'in a))),
  'bind_capture31':('bind',lambda a:((a[0],),{})),
  'attribution29':('inspect',lambda a:((a[0],),{})),
@@ -20,6 +21,7 @@ def entry(name,arguments):
     # scoring loops that require physics/ROS data not produced until a window.
     dependencies={
       'f1_finalize31':['window_score','online_viscdf_audit','rehearsal_qualification','window_storage','qualify_records','decision_export29'],
+      'finalize_window':['window_score','online_viscdf_audit','rehearsal_qualification','window_storage','qualify_records','decision_export29'],
       'bind_capture31':[], 'attribution29':[],
       'retention29':['wall29','paper_bundle','minimum29','static29','audit_runtime'],
       'host_monitor':['host_control'], 'ladder29':[],
@@ -39,7 +41,7 @@ def verify(prepared,row):
     from p0_driver31 import environment
     import subprocess
     folder=OUT/'windows'/prepared['tag'];private=Path(prepared['folder']);runtime=private/'baseline/fixed/runtime'
-    native=json.loads((OUT/'F1/active_build.json').read_text());manifest=Path(native['manifest']);identity=json.loads(manifest.read_text())
+    manifest=OUT/'c'/row['native_record'];assert sha(manifest)==prepared['native_manifest_sha256'];identity=json.loads(manifest.read_text())
     files=[CONFIG_FILE,SYSTEM_PYTHON,CONDA_PYTHON,TRACE_METHOD_PROOF,manifest,Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE'])]
     files.extend(Path(v['file'])for v in identity['binaries'].values())
     files.extend(Path(identity['source_tree'])/p for p in identity['changed_sources'])
@@ -54,9 +56,10 @@ def verify(prepared,row):
     tag=prepared['tag'];commands=[
        ('ladder29',['--child',tag]),('ladder_observe',[str(folder),str(os.getpid())]),
        ('host_monitor',[str(folder),str(os.getpid())]),('planner_trace_observer29',[tag]),
-       ('f1_finalize31',[tag,'--closed-review']),('bind_capture31',[tag]),
+       ('f1_finalize31'if row.get('f1_features')else'finalize_window',[tag,'--closed-review']),('bind_capture31',[tag]),
        ('attribution29',[tag]),('retention29',[tag])]
     evidence=[]
+    gpu=subprocess.run([str(CONDA_PYTHON),'-c','import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'],cwd=os.getcwd(),capture_output=True,text=True,check=True)
     for name,args in commands:
         script=HERE/(name+'.py');assert script.is_file()
         env=environment();env['PYTHONPATH']=env['PYTHONPATH']+':'+str(LEGACY_CHECKOUT/'scripts')+':'+str(LEGACY_CHECKOUT/'experiments/online_handoff_612')+':'+str(ROOT/'experiments/unknown_task_lookahead_20261117')+':'+str(ROOT/'experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup')
@@ -65,7 +68,7 @@ def verify(prepared,row):
         assert result.returncode==0,'Actual auxiliary entry failed: '+name+' '+result.stderr
     reviewed=json.loads((OUT/'DA/runtime_review.json').read_text())
     receipt=dict(qualified=True,wall_ns=time.time_ns(),cwd=os.getcwd(),tag=tag,native_manifest_sha256=sha(manifest),path_config_sha256=sha(CONFIG_FILE),auxiliary_sources={r['file']:r['sha256']for r in reviewed['rows']},input_files=[dict(file=str(p),sha256=sha(p))for p in files],output_directories=[writable(p)for p in destinations],actual_entry_calls=evidence,
-        scope='Actual registry/prepare/readiness installation/planner trace patch/launch gates exercised. Each auxiliary entry imported and validated real argument binding; post-window numerical scoring is deferred until its real producer data exist.',Gazebo_started=False,arm_count=0,motion_count=0,counts_as_start=False)
+        production_GPU_preflight=gpu.stdout.strip(),scope='Actual registry/prepare/readiness installation/planner trace patch/launch gates and production CUDA preflight exercised. Each auxiliary entry imported and validated real argument binding; post-window numerical scoring is deferred until its real producer data exist.',Gazebo_started=False,arm_count=0,motion_count=0,counts_as_start=False)
     path=OUT/'F1/checks/full_chain'/('run_'+str(receipt['wall_ns'])+'.json');save(path,receipt)
     print('F1_FULL_CHAIN_DRYRUN_PASS',os.getcwd(),tag,flush=True)
     return receipt

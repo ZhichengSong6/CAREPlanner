@@ -2,7 +2,7 @@
 import argparse,subprocess,sys
 from round26_common import *
 
-def run(cohort,index,attempt=1):
+def run(cohort,index,attempt=1,dry_run=False):
     os.environ.update(CARE_ROUND25_COHORT=cohort,CARE_FILE_OPEN_AUDIT='false')
     from register_windows import register
     from harness.round25_windows import prepare
@@ -23,6 +23,9 @@ def run(cohort,index,attempt=1):
     watch(tag,Path(prepared['folder']));wait_ready()
     from start29 import check
     gate=check(prepared)
+    if dry_run:
+        from infrastructure_check31 import verify
+        return verify(prepared,row)
     entry=dict(tag=tag,index=index,cohort=cohort,attempt=attempt,wall_ns=time.time_ns(),rehearsal=row.get('rehearsal',False),disk=gate['disk'])
     from host_control import allocation
     with allocation('Round29 serial frozen task window; no other computation'):
@@ -66,4 +69,4 @@ def run(cohort,index,attempt=1):
 
 if __name__=='__main__':
     sys.path[:0]=[str(Path(__file__).parent/'harness'),str(WORKTREE/'experiments/viscdf_round22/harness')]
-    p=argparse.ArgumentParser();p.add_argument('cohort');p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.cohort,a.index,a.attempt)
+    p=argparse.ArgumentParser();p.add_argument('cohort');p.add_argument('index',type=int);p.add_argument('--attempt',type=int,default=1);p.add_argument('--dry-run',action='store_true');a=p.parse_args();run(a.cohort,a.index,a.attempt,a.dry_run)

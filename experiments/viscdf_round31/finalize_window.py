@@ -94,6 +94,9 @@ def run(tag,closed_review=False):
     return result
 
 if __name__=='__main__':
+    if '--infrastructure-check'in sys.argv:
+        from infrastructure_check31 import entry
+        entry('finalize_window',sys.argv[1:]);sys.exit(0)
     sys.path.extend([str(ROOT/'.worktrees/online-planner-612/scripts'),str(ROOT/'.worktrees/online-planner-612/experiments/online_handoff_612')])
     if '--resume-qualification'in sys.argv:
         with allocation('offline resumed immutable-input qualification'):finish_qualification(sys.argv[1],True)

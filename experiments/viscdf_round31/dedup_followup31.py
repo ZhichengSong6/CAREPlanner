@@ -1,5 +1,5 @@
 """Registered reversible consolidation plus mandatory full P0 revalidation."""
-import argparse,shutil
+import argparse,shutil,subprocess
 from common31 import *
 HERE=Path(__file__).resolve().parent
 FOLDER=OUT/'DK/hardlinks_followup_1'
@@ -26,8 +26,12 @@ def check():
         for r in group['entries']:
             p=Path(r['path']);assert under(p,TMP.parent)and not under(p,TMP)and not p.is_symlink()
             st=p.stat();assert(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)==(r['dev'],r['inode'],r['size'],r['mtime_ns'])
+    # A no-arm smoke does not enter the production CUDA shell preflight.
+    # Check the real production interpreter in the same host execution context
+    # before touching link topology or spending another actual launch.
+    gpu=subprocess.run([str(CONDA_PYTHON),'-c',"import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"],cwd=os.getcwd(),check=True,capture_output=True,text=True)
     attempt=next_attempt();label='project'if os.getcwd()==str(ROOT)else'worktree';assert os.getcwd()in(str(ROOT),str(WORKTREE))
-    save(FOLDER/('precheck_'+label+'.json'),dict(qualified=True,cwd=os.getcwd(),source_sha256=sha(__file__),plan_sha256=sha(FOLDER/'plan.json'),groups=len(plan['groups']),next_attempt=attempt,no_simulation_or_arm=True,wall_ns=time.time_ns()))
+    save(FOLDER/('precheck_'+label+'.json'),dict(qualified=True,cwd=os.getcwd(),source_sha256=sha(__file__),plan_sha256=sha(FOLDER/'plan.json'),groups=len(plan['groups']),next_attempt=attempt,no_simulation_or_arm=True,production_CUDA_preflight=True,GPU=gpu.stdout.strip(),wall_ns=time.time_ns()))
     print('FOLLOWUP_DEDUP_PREFLIGHT_PASS',os.getcwd(),attempt,flush=True)
     return attempt
 
@@ -37,7 +41,7 @@ def run():
     from dedup31 import apply,restore
     from audit31 import frozen
     proofs=[json.loads((FOLDER/('precheck_'+label+'.json')).read_text())for label in('project','worktree')]
-    assert{p['cwd']for p in proofs}=={str(ROOT),str(WORKTREE)}and all(p['qualified']and p['source_sha256']==sha(__file__)and p['plan_sha256']==sha(FOLDER/'plan.json')for p in proofs)
+    assert{p['cwd']for p in proofs}=={str(ROOT),str(WORKTREE)}and all(p['qualified']and p['production_CUDA_preflight']and p['source_sha256']==sha(__file__)and p['plan_sha256']==sha(FOLDER/'plan.json')for p in proofs)
     attempt=next_attempt();assert all(p['next_attempt']==attempt for p in proofs)
     assert not(FOLDER/'applied.json').exists()
     before=json.loads((STUDY/'viscdf_round23/disk_v2/live.json').read_text())['project_upper_bytes']
@@ -64,4 +68,7 @@ def run():
         save(FOLDER/'qualified.json',dict(qualified=True,wall_ns=time.time_ns(),attempt=attempt,selfchecks=16,static_and_original36_SHA_passed=True,scene04_rehearsal=tag,P0_qualification_sha256=sha(OUT/'P0/qualified.json'),F1prime_static_sha256=sha(OUT/'F1/deployment_qualified.json'),restoration_manifest_sha256=sha(FOLDER/'restoration_manifest.json'),all_frozen_byte_fingerprints_unchanged=True))
     print('FOLLOWUP_DEDUP_AND_REQUIRED_REVALIDATION_PASS',flush=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');a=p.parse_args();check()if a.check else run()
+    p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');p.add_argument('--transaction',default='hardlinks_followup_1');a=p.parse_args()
+    assert a.transaction.startswith('hardlinks_followup_')and a.transaction[len('hardlinks_followup_'):].isdigit()
+    FOLDER=OUT/'DK'/a.transaction
+    check()if a.check else run()
