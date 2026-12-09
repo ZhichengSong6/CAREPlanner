@@ -3165,7 +3165,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             final_hold = (self._final_recovery_enabled and
                           fields.get('final_vbc_hold') == '1')
             f1_exhausted=(os.environ.get('CARE_F1_EXHAUSTION_RECOVERY','false')=='true' and
-                fields.get('event')=='repair_candidate_replacement_exhausted_hold')
+                fields.get('event')in('repair_candidate_replacement_exhausted_hold',
+                    'repair_qp_candidate_exhausted_hold'))
             final_hold=final_hold or f1_exhausted
             if f1_exhausted:
                 from f1_decision_audit import record

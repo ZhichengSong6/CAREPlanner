@@ -65,7 +65,7 @@ def setup(cohort):
     previous=round22_runtime.install
     def install(root,runtime,row,controls):
         previous(root,runtime,row,controls)
-        assert row.get('f1_features')and row['native_record']in('native_F1_scope2.json','native_F1_pyfix_scope2.json')
+        assert row.get('f1_features')and row['native_record']in('native_F1_scope2.json','native_F1_pyfix_scope2.json','native_F1prime_scope2.json')
         env=controls['environment'];env.update({flag:'true'for flag in FLAGS})
         # Flags are bound before the enclosing immutable effective-controls file.
         folder=OUT/'windows'/Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name

@@ -7,6 +7,8 @@ def resolve(phase,index):
     if type(index)is not int:raise ValueError('Index must be an integer')
     if phase=='rehearsal'and index==0:return 'F1_REHEARSAL'
     if phase=='dev'and 0<=index<19:return 'F1_DEV'
+    if phase=='prime-rehearsal'and index==0:return 'F1_PRIME_REHEARSAL'
+    if phase=='prime-dev'and 0<=index<19:return 'F1_PRIME_DEV'
     raise ValueError('Only the authorized04 rehearsal and19 dev-A/old-task rows are supported')
 
 def command(script,*args):
@@ -46,20 +48,21 @@ def close_receipt(phase,index):
     print('F1_WINDOW_CLOSED',tag,'reached',result['reached'],'arrival',result['arrival_sim_s'],flush=True)
     return value
 
-def fixture():
+def fixture(prime=False):
+    rehearsal_cohort='F1_PRIME_REHEARSAL'if prime else'F1_REHEARSAL'
     assert resolve('rehearsal',0)=='F1_REHEARSAL'and resolve('dev',18)=='F1_DEV'
     for phase,index in [('TEST',0),('dev',19),('dev',-1),('rehearsal',1),('dev',True)]:
         try:resolve(phase,index)
         except ValueError:pass
         else:raise AssertionError('Unauthorized row accepted')
     from f1_deploy31 import setup,prepare
-    setup('F1_REHEARSAL')
+    setup(rehearsal_cohort)
     tag_helper=native_tag_helper()
     from register_windows import register
-    base_tag=tag_helper(register('F1_REHEARSAL')[0],1)
+    base_tag=tag_helper(register(rehearsal_cohort)[0],1)
     # Never prepare again over a completed scientific window.
     attempt=2 if(OUT/'compression29'/(base_tag+'.json')).exists()else 1
-    record=prepare('F1_REHEARSAL',0,attempt)
+    record=prepare(rehearsal_cohort,0,attempt)
     active=json.loads((OUT/'F1/active_build.json').read_text());deployed=json.loads((OUT/'F1/deployment_qualified.json').read_text())
     assert active['sha256']==record['native_manifest_sha256']==deployed['native_manifest_sha256']
     assert deployed['qualified']and len(deployed['rows'])==16
@@ -73,7 +76,7 @@ def run(phase,index):
     cohort=resolve(phase,index)
     assert not(OUT/'P0/line_stop.json').exists()and not(OUT/'F1/deployment_line_stop.json').exists()and not(OUT/'contact_stop.json').exists()
     evidence=[json.loads(p.read_text())for p in(OUT/'F1/checks').glob('phase_fixture_*.json')]
-    assert{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in evidence if r['qualified']and r['source_sha256']==sha(__file__)})
+    assert{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in evidence if r['qualified']and r['source_sha256']==sha(__file__)and r['native_manifest_sha256']==json.loads((OUT/'F1/active_build.json').read_text())['sha256']})
     from f1_deploy31 import setup
     setup(cohort)
     from register_windows import register
@@ -104,5 +107,5 @@ def run(phase,index):
         command('retention29.py',tag)
     close_receipt(phase,index)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev','resume-closed']);p.add_argument('--phase',choices=['rehearsal','dev'],default='rehearsal');p.add_argument('--index',type=int,default=0);a=p.parse_args()
-    fixture()if a.action=='fixture'else close_receipt(a.phase,a.index)if a.action=='resume-closed'else run(a.action,a.index)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev','prime-rehearsal','prime-dev','resume-closed']);p.add_argument('--phase',choices=['rehearsal','dev','prime-rehearsal','prime-dev'],default='rehearsal');p.add_argument('--index',type=int,default=0);p.add_argument('--prime',action='store_true');a=p.parse_args()
+    fixture(a.prime)if a.action=='fixture'else close_receipt(a.phase,a.index)if a.action=='resume-closed'else run(a.action,a.index)

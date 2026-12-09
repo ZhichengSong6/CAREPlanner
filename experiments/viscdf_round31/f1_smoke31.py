@@ -3,12 +3,12 @@ import argparse,subprocess,sys
 from common31 import *
 HERE=Path(__file__).resolve().parent
 
-def run(index,attempt=1):
+def run(index,attempt=1,cohort='F1_SMOKE'):
     from f1_deploy31 import setup,prepare
-    setup('F1_SMOKE')
+    setup(cohort)
     if(OUT/'P0/line_stop.json').exists()or(OUT/'contact_stop.json').exists():raise RuntimeError('Deployment/contact stop')
     assert json.loads((OUT/'P0/qualified.json').read_text())['qualified']
-    record=prepare('F1_SMOKE',index,attempt);tag=record['tag'];folder=OUT/'windows'/tag
+    record=prepare(cohort,index,attempt);tag=record['tag'];folder=OUT/'windows'/tag
     if(folder/'smoke_started.json').exists():raise RuntimeError('Never reuse a live smoke')
     from disk_accounting import watch,wait_ready
     watch(tag,Path(record['folder']));disk=wait_ready();assert disk['project_upper_bytes']+14e9<=100e9
@@ -27,16 +27,16 @@ def run(index,attempt=1):
     independent=json.loads((folder/'prearm_independent_review.json').read_text())
     checks=dict(child_completed=code==0,real_ready_receipt=(folder/'smoke_ready.json').exists(),arm_zero=c['arm_count']==0,motion_zero=c['tracker_original_outputs_total']==0,native_cleanup=inner.exists()and not json.loads(inner.read_text()).get('cleanup',{}).get('remaining',['unknown']),independent_safe=independent['safety_conditions_absent_in_observed_interval'])
     from register_windows import register
-    row=register('F1_SMOKE')[index]
+    row=register(cohort)[index]
     result=dict(qualified=all(checks.values()),checks=checks,tag=tag,index=index,scene=row['generated_scene_index'],profile_family=row['profile_family'],user_stack='F1',native_manifest_sha256=record['native_manifest_sha256'],began_wall_ns=began,ended_wall_ns=time.time_ns(),counted_start=False,benchmark_arm_count=c['arm_count'],planner_motion_commands=c['tracker_original_outputs_total'])
     save(folder/'smoke_result.json',result);save(OUT/'F1/SMOKE'/(str(index)+'.json'),result)
     if independent['contacts']:save(OUT/'contact_stop.json',dict(tag=tag,contacts=independent['contacts'],wall_ns=time.time_ns()))
     if not result['qualified']:raise RuntimeError('Actual F1 smoke failed '+str(checks))
     print('F1_SMOKE_PASS',index,tag,flush=True);return result
 
-def static():
+def static(cohort='F1_SMOKE'):
     from f1_deploy31 import setup
-    setup('F1_SMOKE')
+    setup(cohort)
     from harness.round25_windows import registered_deployment
     from xml.etree import ElementTree as ET
     _,rows=registered_deployment();results=[]
@@ -61,4 +61,4 @@ def static():
     result=dict(qualified=len(results)==16,rows=results,wall_ns=time.time_ns(),native_manifest_sha256=json.loads((OUT/'F1/active_build.json').read_text())['sha256'])
     save(OUT/'F1/deployment_qualified.json',result);print('F1_STATIC16_PASS',flush=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['run','static']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.index,a.attempt)if a.action=='run'else static()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['run','static']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);p.add_argument('--cohort',choices=['F1_SMOKE','F1_PRIME_SMOKE'],default='F1_SMOKE');a=p.parse_args();run(a.index,a.attempt,a.cohort)if a.action=='run'else static(a.cohort)

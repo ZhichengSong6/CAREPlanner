@@ -40,7 +40,8 @@ def run():
     # The actual Boolean gcdf_safe assignment and occupied metric function remain exact.
     def safe_assignment(tree):return next(v for v in ast.walk(find(tree,'_final_gcdf_batch_cb'))if isinstance(v,ast.Assign)and any(isinstance(t,ast.Name)and t.id=='gcdf_safe'for t in v.targets))
     assert ast.dump(safe_assignment(original_ast))==ast.dump(safe_assignment(new_ast))
-    assert (F/'src/care_visibility_cdf/scripts/vbc_blocker_aware_acquisition_impl.py').read_text().count("fields.get('event')=='repair_candidate_replacement_exhausted_hold'")==1
+    events=ast.parse((F/'src/care_visibility_cdf/scripts/vbc_blocker_aware_acquisition_impl.py').read_text())
+    assert sum(isinstance(n,ast.Tuple)and [v.value for v in n.elts if isinstance(v,ast.Constant)]==['repair_candidate_replacement_exhausted_hold','repair_qp_candidate_exhausted_hold']for n in ast.walk(events))==1
     for p in F.rglob('*.py'):ast.parse(p.read_text())
     result=dict(qualified=True,wall_ns=time.time_ns(),cwd=os.getcwd(),checks=['26 native-cell neighbors','known occupied never used as view targets','seen cells excluded','out-of-map excluded','clock faults fail closed','logging returns exact object without mutation','search-query context restored','native gcdf_safe Boolean unchanged','exhaustion reuses existing bounded identity recovery'],source_sha256=sha(__file__),overlay={str(p.relative_to(F)):sha(p)for p in F.rglob('*')if p.is_file()and'__pycache__'not in p.parts})
     save(OUT/'F1/checks'/('policy_'+str(time.time_ns())+'.json'),result);print('F1_POLICY_CHECKS_PASS',os.getcwd(),flush=True)

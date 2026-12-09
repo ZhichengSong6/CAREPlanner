@@ -6,7 +6,7 @@ from round26_common import OUT,ROOT,sha,save
 def is_smoke_row(row):
     return (row.get('deployment_smoke')is True and row.get('report_group')=='F1_SMOKE'
         and row.get('user_stack')=='F1'and row.get('f1_features')is True
-        and row.get('native_record')in('native_F1_scope2.json','native_F1_pyfix_scope2.json'))
+        and row.get('native_record')in('native_F1_scope2.json','native_F1_pyfix_scope2.json','native_F1prime_scope2.json'))
 
 def finish(args):
     import round22_prearm
