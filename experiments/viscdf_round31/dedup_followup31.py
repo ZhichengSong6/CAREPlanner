@@ -41,6 +41,7 @@ def run():
     from devb_pause31 import pause
     from dedup31 import apply,restore
     from audit31 import frozen
+    assert not(OUT/'P0/line_stop.json').exists(),'P0 is stopped; offline fixes do not authorize another recovery attempt'
     proofs=[json.loads((FOLDER/('precheck_'+label+'.json')).read_text())for label in('project','worktree')]
     assert{p['cwd']for p in proofs}=={str(ROOT),str(WORKTREE)}and all(p['qualified']and p['production_CUDA_preflight']and p['source_sha256']==sha(__file__)and p['plan_sha256']==sha(FOLDER/'plan.json')for p in proofs)
     attempt=next_attempt();assert all(p['next_attempt']==attempt for p in proofs)
@@ -60,7 +61,7 @@ def run():
                 subprocess.run([str(SYSTEM_PYTHON),'-u',str(HERE/'run_task29.py'),'CLEAN','0','--attempt',str(attempt),'--dry-run'],cwd=cwd,env=environment(),check=True)
             reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
             proofs=[dict(file=str(p),sha256=sha(p),**json.loads(p.read_text()))for p in(OUT/'F1/checks/full_chain').glob('*.json')]
-            proofs=[p for p in proofs if p['qualified']and p['auxiliary_sources']==reviewed and p['native_manifest_sha256']==sha(OUT/'c/native_F0L_scope2.json')]
+            proofs=[p for p in proofs if p.get('qualified')is True and p.get('auxiliary_sources')==reviewed and p.get('native_manifest_sha256')==sha(OUT/'c/native_F0L_scope2.json')]
             assert{str(ROOT),str(WORKTREE)}.issubset({p['cwd']for p in proofs})
             pending=OUT/'DR/P0_retention_recovery_pending.json';release=OUT/'DR/P0_retention_recovery_release.json'
             if pending.exists()and not release.exists():

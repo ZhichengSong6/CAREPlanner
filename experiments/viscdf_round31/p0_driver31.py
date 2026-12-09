@@ -32,7 +32,7 @@ def validation(attempt):
         request=json.loads(pending.read_text());assert request['self_release_number']==3 and request['six_mandatory_stop_conditions_present']is False
         reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
         proofs=[dict(file=str(p),sha256=sha(p),**json.loads(p.read_text()))for p in(OUT/'F1/checks/full_chain').glob('*.json')]
-        proofs=[p for p in proofs if p['qualified']and p['auxiliary_sources']==reviewed and p['native_manifest_sha256']==sha(OUT/'c/native_F0L_scope2.json')and p.get('production_GPU_preflight')]
+        proofs=[p for p in proofs if p.get('qualified')is True and p.get('auxiliary_sources')==reviewed and p.get('native_manifest_sha256')==sha(OUT/'c/native_F0L_scope2.json')and p.get('production_GPU_preflight')]
         assert{str(ROOT),str(WORKTREE)}.issubset({p['cwd']for p in proofs})
         value=dict(qualified=True,wall_ns=time.time_ns(),stage='Rehearsal',canonical_stage='rehearsal',auto_release_number=3,stage_auto_release_cap=3,reason='Production CUDA unavailable in prior invocation context before simulation',repair_commit=request['repair_commit'],planning_build_changed=False,frozen_builds_changed=False,two_cwd_actual_regressions=request['two_cwd_regressions'],full_chain_both_CWD=proofs,six_mandatory_user_stop_conditions_present=False,failed_tag='c641pc019e1retry5',failed_arm_count=0,failed_motion_count=0,whole16_revalidation_complete=True,whole_rehearsal_attempt=attempt,result='Allow one complete04 rehearsal in verified host CUDA context; another rehearsal-stage failure exhausts this stage')
         save(release,value);append(OUT/'DR/self_releases.jsonl',value)
