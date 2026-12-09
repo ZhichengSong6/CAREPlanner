@@ -29,7 +29,8 @@ def check():
     # A no-arm smoke does not enter the production CUDA shell preflight.
     # Check the real production interpreter in the same host execution context
     # before touching link topology or spending another actual launch.
-    gpu=subprocess.run([str(CONDA_PYTHON),'-c',"import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"],cwd=os.getcwd(),check=True,capture_output=True,text=True)
+    from paths_config31 import PRODUCTION_GPU_PYTHON
+    gpu=subprocess.run([str(PRODUCTION_GPU_PYTHON),'-c',"import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"],cwd=os.getcwd(),check=True,capture_output=True,text=True)
     attempt=next_attempt();label='project'if os.getcwd()==str(ROOT)else'worktree';assert os.getcwd()in(str(ROOT),str(WORKTREE))
     save(FOLDER/('precheck_'+label+'.json'),dict(qualified=True,cwd=os.getcwd(),source_sha256=sha(__file__),plan_sha256=sha(FOLDER/'plan.json'),groups=len(plan['groups']),next_attempt=attempt,no_simulation_or_arm=True,production_CUDA_preflight=True,GPU=gpu.stdout.strip(),wall_ns=time.time_ns()))
     print('FOLLOWUP_DEDUP_PREFLIGHT_PASS',os.getcwd(),attempt,flush=True)

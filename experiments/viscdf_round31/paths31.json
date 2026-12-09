@@ -6,6 +6,7 @@
   "f0_source": ".runtime_tmp/c629_build/phase_e_exact/tree",
   "frozen_avx": ".runtime_tmp/viscdf_round25/AVX_final/tree",
   "conda_python": "../../miniconda3/envs/ncdf_l4c/bin/python",
+  "production_gpu_python": "../../miniconda3/envs/viscdf/bin/python",
   "system_python": "/usr/bin/python3",
   "ros_python": "/opt/ros/noetic/lib/python3/dist-packages",
   "local_python": "devel/lib/python3/dist-packages",

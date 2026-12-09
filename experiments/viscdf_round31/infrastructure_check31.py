@@ -37,7 +37,7 @@ def writable(directory):
 
 def verify(prepared,row):
     """Called after actual preparation/trace installation/gate, before any launch."""
-    from paths_config31 import HERE,CONFIG_FILE,SYSTEM_PYTHON,CONDA_PYTHON,TRACE_METHOD_PROOF
+    from paths_config31 import HERE,CONFIG_FILE,SYSTEM_PYTHON,CONDA_PYTHON,TRACE_METHOD_PROOF,PRODUCTION_GPU_PYTHON
     from p0_driver31 import environment
     import subprocess
     folder=OUT/'windows'/prepared['tag'];private=Path(prepared['folder']);runtime=private/'baseline/fixed/runtime'
@@ -59,7 +59,7 @@ def verify(prepared,row):
        ('f1_finalize31'if row.get('f1_features')else'finalize_window',[tag,'--closed-review']),('bind_capture31',[tag]),
        ('attribution29',[tag]),('retention29',[tag])]
     evidence=[]
-    gpu=subprocess.run([str(CONDA_PYTHON),'-c','import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'],cwd=os.getcwd(),capture_output=True,text=True,check=True)
+    gpu=subprocess.run([str(PRODUCTION_GPU_PYTHON),'-c','import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'],cwd=os.getcwd(),capture_output=True,text=True,check=True)
     for name,args in commands:
         script=HERE/(name+'.py');assert script.is_file()
         env=environment();env['PYTHONPATH']=env['PYTHONPATH']+':'+str(LEGACY_CHECKOUT/'scripts')+':'+str(LEGACY_CHECKOUT/'experiments/online_handoff_612')+':'+str(ROOT/'experiments/unknown_task_lookahead_20261117')+':'+str(ROOT/'experiments/unknown_task_lookahead_20261117/revisions/terminal_brake_followup')
