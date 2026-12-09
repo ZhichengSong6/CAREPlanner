@@ -20,6 +20,32 @@ def native_tag_helper():
     from run_round11_b import tag_for
     return tag_for
 
+def close_receipt(phase,index):
+    """Resume only the derived receipt, including after verified raw retirement."""
+    import hashlib,zipfile
+    from f1_deploy31 import setup
+    cohort=resolve(phase,index);setup(cohort)
+    from register_windows import register
+    row=register(cohort)[index];tag=native_tag_helper()(row,1);folder=OUT/'windows'/tag
+    compression=json.loads((OUT/'compression29'/(tag+'.json')).read_text())
+    assert compression['status']=='completed'
+    def retained(name):
+        local=folder/name
+        if local.exists():return local.read_bytes()
+        packet=Path(compression['core']);assert sha(packet)==compression['core_sha256']
+        with zipfile.ZipFile(packet)as z:return z.read('window/'+name)
+    result_bytes=retained('result.json');result=json.loads(result_bytes);prepared=json.loads(retained('prepared.json'))
+    value=dict(qualified=True,tag=tag,phase=phase,index=index,native_manifest_sha256=prepared['native_manifest_sha256'],result_sha256=hashlib.sha256(result_bytes).hexdigest(),wall_ns=time.time_ns(),closed_analysis_only=True,no_window_or_retirement_repeated=True)
+    if row.get('planning_file_trace'):
+        raw=retained('F1_NOLEAK.json');leak=json.loads(raw);assert leak['qualified']
+        target=OUT/'F1/NOLEAK'/(tag+'.json');target.parent.mkdir(parents=True,exist_ok=True)
+        if target.exists():assert target.read_bytes()==raw
+        else:target.write_bytes(raw)
+        value['NOLEAK_sha256']=sha(target)
+    save(OUT/'F1/closed_reviews'/(tag+'.json'),value)
+    print('F1_WINDOW_CLOSED',tag,'reached',result['reached'],'arrival',result['arrival_sim_s'],flush=True)
+    return value
+
 def fixture():
     assert resolve('rehearsal',0)=='F1_REHEARSAL'and resolve('dev',18)=='F1_DEV'
     for phase,index in [('TEST',0),('dev',19),('dev',-1),('rehearsal',1),('dev',True)]:
@@ -28,8 +54,12 @@ def fixture():
         else:raise AssertionError('Unauthorized row accepted')
     from f1_deploy31 import setup,prepare
     setup('F1_REHEARSAL')
-    native_tag_helper()
-    record=prepare('F1_REHEARSAL',0,1)
+    tag_helper=native_tag_helper()
+    from register_windows import register
+    base_tag=tag_helper(register('F1_REHEARSAL')[0],1)
+    # Never prepare again over a completed scientific window.
+    attempt=2 if(OUT/'compression29'/(base_tag+'.json')).exists()else 1
+    record=prepare('F1_REHEARSAL',0,attempt)
     active=json.loads((OUT/'F1/active_build.json').read_text());deployed=json.loads((OUT/'F1/deployment_qualified.json').read_text())
     assert active['sha256']==record['native_manifest_sha256']==deployed['native_manifest_sha256']
     assert deployed['qualified']and len(deployed['rows'])==16
@@ -72,10 +102,7 @@ def run(phase,index):
             explanation='Last additional1mm goal progress at %.3fs; exact native hold/candidate events and1ms physical states retained.'%last
             command('attribution29.py',tag,'--category',category,'--explanation',explanation)
         command('retention29.py',tag)
-    value=dict(qualified=True,tag=tag,phase=phase,index=index,native_manifest_sha256=json.loads((folder/'prepared.json').read_text())['native_manifest_sha256'],result_sha256=sha(folder/'result.json'),wall_ns=time.time_ns())
-    if row['planning_file_trace']if 'planning_file_trace'in row else False:
-        leak=json.loads((folder/'F1_NOLEAK.json').read_text());assert leak['qualified'];value['NOLEAK_sha256']=sha(folder/'F1_NOLEAK.json')
-    save(OUT/'F1/closed_reviews'/(tag+'.json'),value)
-    print('F1_WINDOW_CLOSED',tag,'reached',result['reached'],'arrival',result['arrival_sim_s'],flush=True)
+    close_receipt(phase,index)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev']);p.add_argument('--index',type=int,default=0);a=p.parse_args();fixture()if a.action=='fixture'else run(a.action,a.index)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev','resume-closed']);p.add_argument('--phase',choices=['rehearsal','dev'],default='rehearsal');p.add_argument('--index',type=int,default=0);a=p.parse_args()
+    fixture()if a.action=='fixture'else close_receipt(a.phase,a.index)if a.action=='resume-closed'else run(a.action,a.index)
