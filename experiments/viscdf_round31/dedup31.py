@@ -8,6 +8,11 @@ import argparse,collections,stat,shutil
 from common31 import *
 BASE=ROOT/'.runtime_tmp'
 EXT={'.pt','.pth','.stl','.STL','.dae','.obj','.zip','.npz','.a','.so'}
+MIRROR_TEXT={'.py','.cpp','.h','.hpp','.yaml','.yml','.launch','.urdf','.world','.xml','.sh','.cmake','.msg','.srv'}
+def closed_mirror_text(p,closed):
+    try:r=p.relative_to(BASE)
+    except ValueError:return False
+    return(len(r.parts)>5 and r.parts[0]in closed and r.parts[1:4]==('baseline','fixed','runtime')and r.parts[4]in('src','scripts')and p.suffix in MIRROR_TEXT and '__pycache__'not in p.parts)
 def candidate(p,s):
     if p.suffix in EXT or '.so.'in p.name:return True
     if s.st_mode&0o111:
@@ -15,7 +20,7 @@ def candidate(p,s):
             with p.open('rb')as f:return f.read(4)==b'\x7fELF'
         except OSError:return False
     return False
-def dry(root=BASE,destination=None,fixture=False):
+def dry(root=BASE,destination=None,fixture=False,closed_texts=False):
     root=Path(root).resolve();assert under(root,BASE)
     dest=Path(destination)if destination else OUT/'DK/hardlinks';dest.mkdir(parents=True,exist_ok=True)
     inodes=collections.defaultdict(list);metadata={};scanned=0
@@ -27,11 +32,23 @@ def dry(root=BASE,destination=None,fixture=False):
             except FileNotFoundError:continue
             if not stat.S_ISREG(s.st_mode):continue
             key=(s.st_dev,s.st_ino);inodes[key].append(p);metadata[key]=s;scanned+=1
-    size_groups=collections.defaultdict(list);excluded_external=0
+    closed=set()
+    if closed_texts:
+        assert not fixture and root==BASE
+        for p in(OUT/'smoke_retention').glob('c641*/completed.json'):
+            if json.loads(p.read_text())['qualified']:closed.add(p.parent.name)
+        for p in(OUT/'compression29').glob('c641*.json'):
+            r=json.loads(p.read_text());result=OUT/'windows'/p.stem/'result.json'
+            if r.get('status')=='completed'and result.exists():
+                v=json.loads(result.read_text())
+                if v.get('valid')and v.get('safety_pass'):closed.add(p.stem)
+    size_groups=collections.defaultdict(list);excluded_external=0;eligible_closed_text_paths=0
     for key,paths in inodes.items():
         s=metadata[key]
         if s.st_nlink!=len(paths):excluded_external+=1;continue
-        if s.st_uid!=os.getuid()or(not fixture and(s.st_size<65536 or not candidate(paths[0],s))):continue
+        mirror=bool(closed_texts and all(closed_mirror_text(p,closed)for p in paths))
+        if s.st_uid!=os.getuid()or(not fixture and not((s.st_size>=65536 and candidate(paths[0],s))or(s.st_size>=4096 and mirror))):continue
+        if mirror:eligible_closed_text_paths+=len(paths)
         size_groups[(s.st_dev,s.st_size,stat.S_IMODE(s.st_mode)&~0o222,s.st_uid,s.st_gid)].append(key)
     groups=[]
     for group,keys in size_groups.items():
@@ -46,7 +63,7 @@ def dry(root=BASE,destination=None,fixture=False):
                 for p in inodes[key]:entries.append(dict(path=str(p),dev=s.st_dev,inode=s.st_ino,size=s.st_size,mode=stat.S_IMODE(s.st_mode),uid=s.st_uid,gid=s.st_gid,atime_ns=s.st_atime_ns,mtime_ns=s.st_mtime_ns,nlink=s.st_nlink))
             canonical=entries[0]['path'];freed=sum(metadata[k].st_blocks*512 for k in duplicates[1:])
             groups.append(dict(sha256=h,size=group[1],readonly_mode=group[2],canonical=canonical,entries=entries,unique_inodes_before=len(duplicates),estimated_released_bytes=freed))
-    value=dict(wall_ns=time.time_ns(),root=str(root),fixture=fixture,source_sha256=sha(__file__),scanned_regular_paths=scanned,excluded_external_alias_inodes=excluded_external,groups=groups,estimated_released_bytes=sum(g['estimated_released_bytes']for g in groups),scope='Only exact content duplicates; immutable artifact classes>=64KB; inodes fully contained in runtime tree; mutable state/logs and Round31 work excluded; no content retirement')
+    value=dict(wall_ns=time.time_ns(),root=str(root),fixture=fixture,source_sha256=sha(__file__),scanned_regular_paths=scanned,excluded_external_alias_inodes=excluded_external,closed_texts=closed_texts,eligible_closed_text_paths=eligible_closed_text_paths,closed_deployment_tags=sorted(closed),groups=groups,estimated_released_bytes=sum(g['estimated_released_bytes']for g in groups),scope='Only exact content duplicates; immutable artifacts>=64KB plus optionally>=4KB source/config mirrors only inside already closed retained Round31 deployments. Active/unused deployments, mutable state/logs and current Round31 work excluded; every inode fully contained in runtime; all paths and original bytes retained, read-only, reversible.')
     save(dest/'plan.json',value);save(dest/'plan_SHA.json',dict(sha256=sha(dest/'plan.json')))
     print('HARDLINK_DRY',len(groups),value['estimated_released_bytes']/1e9,flush=True);return value
 def apply(dest=None):
