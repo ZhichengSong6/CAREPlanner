@@ -2,6 +2,20 @@
 import argparse,subprocess,sys
 from round26_common import *
 
+def trace_qualification():
+    """Reuse the explicitly permitted Round29 method proof, never invent a new probe."""
+    from common31 import R29,sha
+    proof=R29/'NOLEAK/low_overhead_probe.json'
+    assert sha(proof)=='b6f6c6dbb4892bb0da206372d8e677b472d24f252da01f57e60161e5c4defe0f'
+    tracer=Path(__file__).with_name('file_probe29.py')
+    original=WORKTREE/'experiments/viscdf_round29/file_probe29.py'
+    assert sha(tracer)==sha(original)=='0da662bce564599618e7ff747ced6aeb6a440299b29042534dd1de34626e87e8'
+    value=json.loads(proof.read_text())
+    assert value['qualified']and value['mandatory_native_and_waypoint_traced']and value['readiness_passed']
+    assert not value['forbidden']and value['actual_guard_checks']and all(r['passed']for r in value['actual_guard_checks'])
+    save(OUT/'F1/checks/inherited_trace_method.json',dict(qualified=True,source=str(proof),source_sha256=sha(proof),tracer_sha256=sha(tracer),scope='Historical method qualification only; new armed F1 NOLEAK remains mandatory',wall_ns=time.time_ns()))
+    return value
+
 def check_f1(prepared):
     if(OUT/'F1/deployment_line_stop.json').exists():raise RuntimeError('F1 deployment line stopped')
     from common31 import sha
@@ -29,7 +43,7 @@ def run(cohort,index,attempt=1):
     assert prepared['environment']['CARE_FILE_OPEN_AUDIT']=='false'
     trace_enabled=bool(row.get('planning_file_trace'))
     if trace_enabled:
-        probe=json.loads((OUT/'NOLEAK/low_overhead_probe.json').read_text())
+        probe=trace_qualification()
         if not probe['qualified']:raise RuntimeError('Planner-only tracing not qualified on known original010')
         from file_probe29 import patch_private
         patch_private(prepared)
