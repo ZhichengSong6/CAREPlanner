@@ -7,6 +7,8 @@ CHANGES={
  'start29.py':'Round30 70/25 quotas, unconditional test prohibition, post-cleanup verification gate; original200ms downstream guard unchanged.',
  'harness/round25_windows.py':'Only install proved optional terminal print correction in this new private launcher.',
  'audit_runtime.py':'Delegate auxiliary classification to this Round30-specific audit; no production/runtime policy.',
+ 'retention29.py':'Only new c640 windows and round30 packet roots; original byte-verification, caps, replay and static checks unchanged.',
+ 'paper_bundle.py':'Continue proven Round29 exact-byte NPZ deflate for Round30 core packets; no input sampling, loss or metric changes.',
 }
 ADDED={
  'common30.py':'Round30 independent paths and atomic evidence serialization.',
@@ -15,6 +17,9 @@ ADDED={
  'postprint30.py':'Private optional-print null lookup; AST proof that non-print statements are unchanged.',
  'audit30.py':'Complete auxiliary diff/source audit and immutable production SHA verification.',
  'cleanup30.py':'P0 only inventoried cache retirement and byte-exact native-ZIP duplicate removal in named anomalies; protected paths and science streams retained.',
+ 'recheck_v2_30.py':'Run original v2 algorithms with all writers redirected; compare every23 output SHA and all1361 original inputs, no simulation or old evidence rewrite.',
+ 'finish_cleanup30.py':'P0 c/d only: reference-audited unused ELF builds and pre26 non-paper raw, protected paths/aliases retained; immutable per-file retirement ledger, stop at target.',
+ 'p0_validate30.py':'Exactly16 no-arm smokes, static check, original-v2 redirected recomputation, then one cleanup rehearsal; any failure prohibits further launches and deletion.',
 }
 def run():
     base=Path(__file__).parent;rows=[];unknown=[];tracked=set()

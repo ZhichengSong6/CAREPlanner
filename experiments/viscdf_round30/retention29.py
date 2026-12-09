@@ -11,7 +11,7 @@ def keep_failed_rehearsal(tag):
     from wall29 import run as wall
     wall(tag)
     from paper_bundle import prepare,replay
-    packet=prepare(29,tag);proof=replay(29,tag)
+    packet=prepare(30,tag);proof=replay(30,tag)
     if not proof['passed']:raise RuntimeError('Failed rehearsal retained-core replay differs')
     manifest=folder/'minimum_raw_manifest.json';raw=json.loads(manifest.read_text())
     for item in raw['files']:
@@ -26,7 +26,7 @@ def keep_failed_rehearsal(tag):
 
 def resume_postcheck(tag):
     intent=OUT/'compression29'/(tag+'.json');r=json.loads(intent.read_text())
-    retired=json.loads((OUT/'paper_retirement/round29'/(tag+'.json')).read_text())
+    retired=json.loads((OUT/'paper_retirement/round30'/(tag+'.json')).read_text())
     proof=json.loads(Path(r['core']).with_suffix('.replay.json').read_text())
     if not retired['completed']or not proof['passed']or sha(r['core'])!=r['core_sha256']or retired['package_sha256']!=r['core_sha256']:raise RuntimeError('Cannot resume without completed exact verified retirement')
     from static29 import run as static
@@ -37,7 +37,7 @@ def resume_postcheck(tag):
     print('COMPRESSION_POSTCHECK_RESUMED',tag,flush=True)
 
 def normal(tag):
-    if not tag.startswith('c639'):raise RuntimeError('Historical files forbidden in Round29 normal-window compression')
+    if not tag.startswith('c640'):raise RuntimeError('Only new Round30 raw may enter rolling retention')
     folder=OUT/'windows'/tag;prepared=json.loads((folder/'prepared.json').read_text())
     if Path(prepared['folder'])!=ROOT/'.runtime_tmp'/tag:raise RuntimeError('Unexpected private data scope')
     result=json.loads((folder/'result.json').read_text())
@@ -47,7 +47,7 @@ def normal(tag):
     from decision_export29 import run
     if not(folder/'decision_export.json').exists():run(tag)
     from paper_bundle import prepare,replay,retire
-    packet=prepare(29,tag);proof=replay(29,tag)
+    packet=prepare(30,tag);proof=replay(30,tag)
     assert proof['passed'] and packet.stat().st_size<=50000000
     audit=OUT/'decision_audit'/tag/'published_decision_payloads.json.gz'
     traces=[p for p in(folder/'file_opens').glob('*')if p.is_file()and not p.is_symlink()]
@@ -65,7 +65,7 @@ def normal(tag):
     save(intent,dict(tag=tag,wall_ns=time.time_ns(),existing_historical_files_touched=False,core=str(packet),core_bytes=packet.stat().st_size,core_sha256=sha(packet),audit=str(audit),audit_bytes=total_audit,audit_sha256=sha(audit),trace_bundle=None if trace_bundle is None else str(trace_bundle),trace_bundle_sha256=None if trace_bundle is None else sha(trace_bundle),paper_replay_sha256=sha(packet.with_suffix('.replay.json')),status='verified_before_retirement'))
     from minimum29 import postprint
     postprint(tag,packet)
-    retire(29,tag)
+    retire(30,tag)
     # Every retirement is followed by a read-only static precheck before launch.
     from static29 import run as static
     static()

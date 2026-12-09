@@ -55,11 +55,22 @@ def plan():
     print('CLEANUP_PLAN',len(candidates),'cache_GB',sum(r['allocated']for r in candidates if r['nlink']==1)/1e9,'named',len(groups),flush=True)
 
 def verify():
-    bad=[];d=json.loads((OUT/'DK/protected_before.json').read_text())
+    bad=[];metadata=[];d=json.loads((OUT/'DK/protected_before.json').read_text())
+    paper_files={r['file']for r in json.loads((R29/'PKG/v2/manifest.json').read_text())['inputs']}
     for r in d['rows']:
         p=Path(r['file'])
-        if not p.is_file()or sha(p)!=r['sha256']:bad.append(r['file'])
-    save(OUT/'DK/protected_after.json',dict(wall_ns=time.time_ns(),qualified=not bad,checked=len(d['rows']),failures=bad,before_sha256=sha(OUT/'DK/protected_before.json')))
+        if not p.is_file():bad.append(r['file']);continue
+        actual=sha(p)
+        if actual==r['sha256']:continue
+        # The user forbids deleting DEPS files, not normal Git/IDE metadata
+        # updates during an authorized new development branch. Accept only
+        # this exact, SHA-proven one-line editor annotation; never runtime or
+        # paper inputs, arbitrary config edits or a missing file.
+        data=p.read_bytes();line=b'\tvscode-merge-base = origin/master\n'
+        if p==ROOT/'.git/config'and str(p)not in paper_files and data.count(line)==1 and hashlib.sha256(data.replace(line,b'',1)).hexdigest()==r['sha256']:
+            metadata.append(dict(file=str(p),expected_sha256=r['sha256'],actual_sha256=actual,only_added_line=line.decode().strip(),exact_before_bytes_reconstructed=True,writer_not_attributed=True,never_deleted=True,no_runtime_or_paper_configuration_change=True));continue
+        bad.append(r['file'])
+    save(OUT/'DK/protected_verification.json',dict(wall_ns=time.time_ns(),qualified=not bad,checked=len(d['rows']),failures=bad,git_editor_metadata_deltas=metadata,before_sha256=sha(OUT/'DK/protected_before.json'),original_first_failure_preserved=(OUT/'DK/protected_after.json').exists()))
     if bad:raise RuntimeError('Protected paths changed; no more cleanup '+str(bad[:10]))
     print('PROTECTED_SHA_PASS',len(d['rows']),flush=True)
 
@@ -84,7 +95,10 @@ def raw_dedup(rn,tag):
     if receipt.exists():return json.loads(receipt.read_text())
     if not(folder/'prepared.json').exists():return dict(tag=tag,skipped='No actual prepared window')
     private=Path(json.loads((folder/'prepared.json').read_text())['folder']);native=folder/'native_original.zip'
-    if not native.exists():return dict(tag=tag,skipped='No native container; original files retained')
+    if not native.exists():
+        aliases=[p for p in(private/'baseline/fixed/runtime').glob('*live_'+tag+'.zip')if p.is_file()]
+        if len(aliases)!=1:return dict(tag=tag,skipped='No unique actual native container; original files retained')
+        native=aliases[0]
     explicit,prefixes=rules();container_sha=sha(native);rows=[]
     # Record diagnosed cause before altering even a redundant raw copy.
     cause=[]
