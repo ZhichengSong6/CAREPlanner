@@ -20,11 +20,24 @@ ADDED={
  'recheck_v2_30.py':'Run original v2 algorithms with all writers redirected; compare every23 output SHA and all1361 original inputs, no simulation or old evidence rewrite.',
  'finish_cleanup30.py':'P0 c/d only: reference-audited unused ELF builds and pre26 non-paper raw, protected paths/aliases retained; immutable per-file retirement ledger, stop at target.',
  'p0_validate30.py':'Exactly16 no-arm smokes, static check, original-v2 redirected recomputation, then one cleanup rehearsal; any failure prohibits further launches and deletion.',
+ 'd1_geometry30.cpp':'Offline frozen GCDF primitive FK and center-distance ABI, exact21-shape ignored-link contract, no ROS initialization or model changes.',
+ 'build_d1_30.py':'Build isolated offline geometry ABI against the SHA-bound immutable production risk library; no production artifact overwritten.',
+ 'diagnostic_geometry30.py':'Offline pure frozen primitive/learned-CDF and exact-FCL comparisons, known-map cells and exact22-mask; no online authority.',
+ 'd1_endpoints30.py':'Registered geometry-only endpoint checks; developer details public, test scene details sealed and not used for design.',
+ 'd1_paths30.py':'Registered original-generator geometry-only path witness search; exact continuous metric/FCL and explicit discrete learned-sign scope, sealed test results.',
+ 'core_evidence30.py':'Read-only immutable historical core CSV/JSON/physics evidence without rewriting old files.',
+ 'd2_records30.py':'Unique terminal rejection identities and actual native gates; absent exact audited path/batch retained as unresolved, no guessed causes.',
+ 'd3_d4_30.py':'Read-only source/record evidence for fixed-start20mm gate, replacement-exhaustion and UNKNOWN-only observation triggers.',
+ 'd5_etp30.py':'Preregistered disjoint1ms simulation-time partition of historical EtP journals and physics; overlaps and counterfactual limits explicit.',
+ 'amendment30.py':'Non-effective user-review-only test amendment draft; original frozen order/protocol never written or executed; category-only sealed geometry counts.',
+ 'check_offline30.py':'Regression checks reproduce absolute-entrypoint/cwd P0 bug, exact voxel-union mask holes and terminal-print-only AST; no deployment retry.',
+ 'package30.py':'One-command original-v2 redirected recomputation and historical D2-D5 derivation; retained geometry certificate aggregation, test details sealed, missing online work explicit.',
+ 'closeout30.py':'Final evidence/retention/SHA audit and round-scoped resident-monitor timeline; no launches, no cleanup and no test release.',
 }
 def run():
-    base=Path(__file__).parent;rows=[];unknown=[];tracked=set()
+    base=Path(__file__).resolve().parent;rows=[];unknown=[];tracked=set()
     for r in json.loads((OUT/'bootstrap30.json').read_text())['records']:
-        p=Path(r['source']);q=Path(r['destination']);rel=str(q.relative_to(base));tracked.add(rel)
+        p=Path(r['source']).resolve();q=(WORKTREE/Path(r['destination'])).resolve();rel=str(q.relative_to(base));tracked.add(rel)
         assert sha(p)==r['parent_sha256']
         a=p.read_text().replace('viscdf_round29','viscdf_round30');b=q.read_text()
         category='Namespace-only inherited helper'if a==b else CHANGES.get(rel)
