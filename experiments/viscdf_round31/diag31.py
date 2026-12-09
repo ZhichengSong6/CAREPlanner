@@ -29,14 +29,26 @@ def register():
     if p.exists():assert json.loads(p.read_text())==payload
     else:save(p,payload)
     save(OUT/'P3/diagnostic_build.json',dict(native_manifest_sha256=sha(manifest),original_F0L_manifest_sha256=sha(original),production_source_changes=0,production_binary_changes=0,only_passive_logging_settings=['CARE_CAPTURE_ALL_FINAL_BATCHES','CARE_REJECTION_EVIDENCE_FILE'],V1_unchanged=True,all_safety_guards_unchanged=True));print('DIAG_REGISTERED_IDENTICAL_ACTORS',sha(manifest),flush=True)
-def run(index):
+def setup(index,attempt=1):
+    os.environ['CARE_ROUND25_COHORT']='DIAG'
     from register_windows import register as enrollment
     from harness.round25_windows import prepare
     from run_round11_b import tag_for
-    rows=enrollment('DIAG');row=rows[index];tag=tag_for(row,1);dest=OUT/'decision_audit'/tag;dest.mkdir(parents=True,exist_ok=True)
+    rows=enrollment('DIAG');row=rows[index];tag=tag_for(row,attempt);dest=OUT/'decision_audit'/tag;dest.mkdir(parents=True,exist_ok=True)
     output=dest/'final_gcdf_evidence.jsonl';os.environ.update(CARE_CAPTURE_ALL_FINAL_BATCHES='true',CARE_REJECTION_EVIDENCE_FILE=str(output))
-    save(OUT/'P3/capture_settings'/(tag+'.json'),dict(tag=tag,index=index,capture_all_final_batches=True,evidence_file=str(output),model='V1',production_manifest_sha256=sha(OUT/'c/native_F0L_diag.json'),formal_result_eligible=False))
+    save(OUT/'P3/capture_settings'/(tag+'.json'),dict(tag=tag,index=index,capture_all_final_batches=True,evidence_file=str(output),model='V1',production_manifest_sha256=sha(OUT/'c/native_F0L_diag.json'),coordinator_sha256=sha(__file__),formal_result_eligible=False))
+    return tag
+def prepare_only(index,attempt):
+    tag=setup(index,attempt)
+    from readiness_pipe import install
+    install(OUT/'windows'/tag)
+    from harness.round25_windows import prepare
+    record=prepare(index,attempt);env=dict(record['environment'],**record['changes']);assert env['CARE_CAPTURE_ALL_FINAL_BATCHES']=='true';assert env['CARE_REJECTION_EVIDENCE_FILE']==str(OUT/'decision_audit'/tag/'final_gcdf_evidence.jsonl')
+    assert env['CARE_ROUND25_COHORT']=='DIAG'
+    save(OUT/'checks/diag_phase_prepare'/('check_'+str(time.time_ns())+'.json'),dict(qualified=True,cwd=os.getcwd(),tag=tag,coordinator_sha256=sha(__file__),prepared_native_sha256=record['native_manifest_sha256'],passive_logging_enabled=True,no_simulation=True));print('DIAG_OFFLINE_PREPARE_PASS',os.getcwd(),tag,flush=True)
+def run(index):
+    setup(index)
     from run_task29 import run as launch
     return launch('DIAG',index)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','register','run']);p.add_argument('--index',type=int);a=p.parse_args();fixture()if a.action=='fixture'else register()if a.action=='register'else run(a.index)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','register','prepare-only','run']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();fixture()if a.action=='fixture'else register()if a.action=='register'else prepare_only(a.index,a.attempt)if a.action=='prepare-only'else run(a.index)
