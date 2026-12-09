@@ -13,13 +13,22 @@ def command(script,*args):
     from p0_driver31 import environment
     subprocess.run(['/usr/bin/python3','-u',str(HERE/script),*[str(a)for a in args]],cwd=WORKTREE,env=environment(),check=True)
 
+def native_tag_helper():
+    # The retained harness initializes the legacy protocol module paths.
+    # Importing tag_for first bypasses that required initialization.
+    from harness import round25_windows
+    from run_round11_b import tag_for
+    return tag_for
+
 def fixture():
     assert resolve('rehearsal',0)=='F1_REHEARSAL'and resolve('dev',18)=='F1_DEV'
     for phase,index in [('TEST',0),('dev',19),('dev',-1),('rehearsal',1),('dev',True)]:
         try:resolve(phase,index)
         except ValueError:pass
         else:raise AssertionError('Unauthorized row accepted')
-    from f1_deploy31 import prepare
+    from f1_deploy31 import setup,prepare
+    setup('F1_REHEARSAL')
+    native_tag_helper()
     record=prepare('F1_REHEARSAL',0,1)
     active=json.loads((OUT/'F1/active_build.json').read_text());deployed=json.loads((OUT/'F1/deployment_qualified.json').read_text())
     assert active['sha256']==record['native_manifest_sha256']==deployed['native_manifest_sha256']
@@ -38,7 +47,7 @@ def run(phase,index):
     from f1_deploy31 import setup
     setup(cohort)
     from register_windows import register
-    from run_round11_b import tag_for
+    tag_for=native_tag_helper()
     row=register(cohort)[index];tag=tag_for(row,1);folder=OUT/'windows'/tag
     if(folder/'result.json').exists():raise RuntimeError('A completed first result may not be rerun')
     from audit31 import run as audit
