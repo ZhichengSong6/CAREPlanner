@@ -1,0 +1,70 @@
+"""One F1 rehearsal/evaluation only, with explicit gates and no automatic retry."""
+import argparse,subprocess,sys
+from common31 import *
+HERE=Path(__file__).resolve().parent
+
+def resolve(phase,index):
+    if type(index)is not int:raise ValueError('Index must be an integer')
+    if phase=='rehearsal'and index==0:return 'F1_REHEARSAL'
+    if phase=='dev'and 0<=index<19:return 'F1_DEV'
+    raise ValueError('Only the authorized04 rehearsal and19 dev-A/old-task rows are supported')
+
+def command(script,*args):
+    from p0_driver31 import environment
+    subprocess.run(['/usr/bin/python3','-u',str(HERE/script),*[str(a)for a in args]],cwd=WORKTREE,env=environment(),check=True)
+
+def fixture():
+    assert resolve('rehearsal',0)=='F1_REHEARSAL'and resolve('dev',18)=='F1_DEV'
+    for phase,index in [('TEST',0),('dev',19),('dev',-1),('rehearsal',1),('dev',True)]:
+        try:resolve(phase,index)
+        except ValueError:pass
+        else:raise AssertionError('Unauthorized row accepted')
+    from f1_deploy31 import prepare
+    record=prepare('F1_REHEARSAL',0,1)
+    active=json.loads((OUT/'F1/active_build.json').read_text());deployed=json.loads((OUT/'F1/deployment_qualified.json').read_text())
+    assert active['sha256']==record['native_manifest_sha256']==deployed['native_manifest_sha256']
+    assert deployed['qualified']and len(deployed['rows'])==16
+    registration=json.loads(Path(record['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registration['rows'][0]
+    assert row['generated_scene_index']==4 and row['rehearsal']=='R-F1'and row['planning_file_trace']
+    assert record['environment']['CARE_FILE_OPEN_AUDIT']=='false'
+    save(OUT/'F1/checks'/('phase_fixture_'+str(time.time_ns())+'.json'),dict(qualified=True,cwd=os.getcwd(),wall_ns=time.time_ns(),source_sha256=sha(__file__),native_manifest_sha256=active['sha256'],tag=record['tag'],negative_phase_cases=5,actual_private_preparation=True,no_simulation=True,no_arm=True))
+    print('F1_PHASE_OFFLINE_FIXTURE_PASS',os.getcwd(),flush=True)
+
+def run(phase,index):
+    cohort=resolve(phase,index)
+    assert not(OUT/'P0/line_stop.json').exists()and not(OUT/'F1/deployment_line_stop.json').exists()and not(OUT/'contact_stop.json').exists()
+    evidence=[json.loads(p.read_text())for p in(OUT/'F1/checks').glob('phase_fixture_*.json')]
+    assert{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in evidence if r['qualified']and r['source_sha256']==sha(__file__)})
+    from f1_deploy31 import setup
+    setup(cohort)
+    from register_windows import register
+    from run_round11_b import tag_for
+    row=register(cohort)[index];tag=tag_for(row,1);folder=OUT/'windows'/tag
+    if(folder/'result.json').exists():raise RuntimeError('A completed first result may not be rerun')
+    from audit31 import run as audit
+    audit()
+    from devb_pause31 import pause
+    with pause('F1 '+phase+' window; original generator budget preserved'):
+        try:command('f1_task31.py',cohort,index)
+        except BaseException as exc:
+            stop=dict(wall_ns=time.time_ns(),tag=tag,phase=phase,reason=repr(exc),F1_related_starts_stopped=True,offline_work_allowed=True,automatic_retry=False)
+            save(OUT/'F1/deployment_line_stop.json',stop);append(OUT/'DR/exceptions.jsonl',dict(stop,kind='B',check='F1_launch_or_rehearsal',scope='F1 P6/P7; exact cause review required'))
+            raise
+        # All following work is post-close analysis. Failures here are auxiliary
+        # review failures, never fabricated task failures or a reason to rerun.
+        command('f1_finalize31.py',tag,'--closed-review')
+        command('bind_capture31.py',tag)
+        result=json.loads((folder/'result.json').read_text())
+        if not result['reached']:
+            from attribution29 import inspect
+            evidence=inspect(tag);last=evidence['last_progress_1mm_s'];category='still_progressing'if last>=55 else'no_progress'
+            explanation='Last additional1mm goal progress at %.3fs; exact native hold/candidate events and1ms physical states retained.'%last
+            command('attribution29.py',tag,'--category',category,'--explanation',explanation)
+        command('retention29.py',tag)
+    value=dict(qualified=True,tag=tag,phase=phase,index=index,native_manifest_sha256=json.loads((folder/'prepared.json').read_text())['native_manifest_sha256'],result_sha256=sha(folder/'result.json'),wall_ns=time.time_ns())
+    if row['planning_file_trace']if 'planning_file_trace'in row else False:
+        leak=json.loads((folder/'F1_NOLEAK.json').read_text());assert leak['qualified'];value['NOLEAK_sha256']=sha(folder/'F1_NOLEAK.json')
+    save(OUT/'F1/closed_reviews'/(tag+'.json'),value)
+    print('F1_WINDOW_CLOSED',tag,'reached',result['reached'],'arrival',result['arrival_sim_s'],flush=True)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev']);p.add_argument('--index',type=int,default=0);a=p.parse_args();fixture()if a.action=='fixture'else run(a.action,a.index)
