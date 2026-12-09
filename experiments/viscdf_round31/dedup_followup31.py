@@ -37,7 +37,7 @@ def check():
     return attempt
 
 def run():
-    from p0_driver31 import validation,command
+    from p0_driver31 import validation,command,environment
     from devb_pause31 import pause
     from dedup31 import apply,restore
     from audit31 import frozen
@@ -53,6 +53,20 @@ def run():
     with pause('Authorized followup immutable hardlink consolidation and all16 P0 revalidations; generator budget preserved'):
         apply(FOLDER);frozen()
         try:
+            # The previous reserve refusal happened before the last selfcheck
+            # began. Validate the repaired infrastructure before restarting
+            # the complete actual16 stage, with no weakened live gate.
+            for cwd in(ROOT,WORKTREE):
+                subprocess.run([str(SYSTEM_PYTHON),'-u',str(HERE/'run_task29.py'),'CLEAN','0','--attempt',str(attempt),'--dry-run'],cwd=cwd,env=environment(),check=True)
+            pending=OUT/'DR/P0_retention_recovery_pending.json';release=OUT/'DR/P0_retention_recovery_release.json'
+            if pending.exists()and not release.exists():
+                request=json.loads(pending.read_text());assert request['auto_release_number']==1
+                reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
+                proofs=[dict(file=str(p),sha256=sha(p),**json.loads(p.read_text()))for p in(OUT/'F1/checks/full_chain').glob('*.json')]
+                proofs=[p for p in proofs if p['qualified']and p['auxiliary_sources']==reviewed and p['native_manifest_sha256']==sha(OUT/'c/native_F0L_scope2.json')]
+                assert{str(ROOT),str(WORKTREE)}.issubset({p['cwd']for p in proofs})
+                value=dict(qualified=True,wall_ns=time.time_ns(),canonical_stage='P0_serial_selfcheck_retention',stage='Selfcheck batch retention',auto_release_number=1,stage_auto_release_cap=3,reason='Capacity refused last no-arm configuration before launch; defer-all archival schedule was wrong',repair_commit=request['repair_commit'],two_cwd_regressions=request['two_cwd_regressions'],full_chain_both_CWD=proofs,planning_build_changed=False,frozen_builds_changed=False,six_mandatory_user_stop_conditions_present=False,action='Restart all16 with immediate per-item verified compression and static precheck; reserve checks unchanged')
+                save(release,value);append(OUT/'DR/self_releases.jsonl',value)
             validation(attempt)
             tag=json.loads((OUT/'P0/qualified.json').read_text())['rehearsal']
             command('retention29.py',tag)
