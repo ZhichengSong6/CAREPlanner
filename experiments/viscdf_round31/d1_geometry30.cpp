@@ -27,3 +27,6 @@ extern "C" int d1_shapes(const double* q,double* out){
    for(int j=0;j<9;++j)d[4+j]=p.rotation.data()[j];d[16]=p.radius;d[17]=p.half_length;}
   return i;
  }catch(const std::exception& e){err=e.what();return -1;}}
+
+extern "C" const char* d1_link_name(int i){return i>=0&&i<(int)model.primitives().size()?model.primitives()[i].link_name.c_str():"invalid";}
+extern "C" const char* d1_collision_name(int i){return i>=0&&i<(int)model.primitives().size()?model.primitives()[i].collision_name.c_str():"invalid";}

@@ -54,7 +54,7 @@ def paused_GEN(reason,allow_descendants=False):
             with path.open('a')as f:f.write(json.dumps(d)+'\n');f.flush();os.fsync(f.fileno())
             for r in leaders:
                 current=process(r['pid'])
-                if current and current['start_ticks']==r['start_ticks']:os.killpg(r['pgid'],signal.SIGCONT)
+                if current and current['start_ticks']==r['start_ticks']and r['state']not in('T','t'):os.killpg(r['pgid'],signal.SIGCONT)
 @contextmanager
 def allocation(role):
     scratch_environment();monitor_identity()

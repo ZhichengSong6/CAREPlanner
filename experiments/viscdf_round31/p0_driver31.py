@@ -23,7 +23,11 @@ def validation(attempt):
     command('static29.py');command('aux31.py','paper');command('audit31.py')
     save(OUT/'DK/prelaunch_validation.json',dict(qualified=True,wall_ns=time.time_ns(),smokes=16,static_sha256=sha(OUT/'PREFLT/latest_static.json'),paper36_sha256=sha(OUT/'AUX/paper36.json'),scope='Allows only one R-CLEAN rehearsal before P0 completes'))
     command('run_task29.py','CLEAN',0,'--attempt',attempt)
+    close_rehearsal(attempt)
+
+def close_rehearsal(attempt):
     from register_windows import register
+    from harness.round25_windows import prepare  # retained import paths before tag helper
     sys.path[:0]=[str(HERE/'harness'),str(WORKTREE/'experiments/viscdf_round22/harness')]
     from run_round11_b import tag_for
     tag=tag_for(register('CLEAN')[0],attempt);command('finalize_window.py',tag,'--closed-review')
