@@ -22,13 +22,13 @@ def native_tag_helper():
     from run_round11_b import tag_for
     return tag_for
 
-def close_receipt(phase,index):
+def close_receipt(phase,index,attempt=1):
     """Resume only the derived receipt, including after verified raw retirement."""
     import hashlib,zipfile
     from f1_deploy31 import setup
     cohort=resolve(phase,index);setup(cohort)
     from register_windows import register
-    row=register(cohort)[index];tag=native_tag_helper()(row,1);folder=OUT/'windows'/tag
+    row=register(cohort)[index];tag=native_tag_helper()(row,attempt);folder=OUT/'windows'/tag
     compression=json.loads((OUT/'compression29'/(tag+'.json')).read_text())
     assert compression['status']=='completed'
     def retained(name):
@@ -61,7 +61,9 @@ def fixture(prime=False):
     from register_windows import register
     base_tag=tag_helper(register(rehearsal_cohort)[0],1)
     # Never prepare again over a completed scientific window.
-    attempt=2 if(OUT/'compression29'/(base_tag+'.json')).exists()else 1
+    ledger=OUT/'windows/starts.jsonl';started={json.loads(l)['tag']for l in ledger.read_text().splitlines()}if ledger.exists()else set()
+    attempt=1
+    while tag_helper(register(rehearsal_cohort)[0],attempt)in started:attempt+=1
     record=prepare(rehearsal_cohort,0,attempt)
     active=json.loads((OUT/'F1/active_build.json').read_text());deployed=json.loads((OUT/'F1/deployment_qualified.json').read_text())
     assert active['sha256']==record['native_manifest_sha256']==deployed['native_manifest_sha256']
@@ -72,7 +74,7 @@ def fixture(prime=False):
     save(OUT/'F1/checks'/('phase_fixture_'+str(time.time_ns())+'.json'),dict(qualified=True,cwd=os.getcwd(),wall_ns=time.time_ns(),source_sha256=sha(__file__),native_manifest_sha256=active['sha256'],tag=record['tag'],negative_phase_cases=5,actual_private_preparation=True,no_simulation=True,no_arm=True))
     print('F1_PHASE_OFFLINE_FIXTURE_PASS',os.getcwd(),flush=True)
 
-def run(phase,index):
+def run(phase,index,attempt=1):
     cohort=resolve(phase,index)
     assert not(OUT/'P0/line_stop.json').exists()and not(OUT/'F1/deployment_line_stop.json').exists()and not(OUT/'contact_stop.json').exists()
     evidence=[json.loads(p.read_text())for p in(OUT/'F1/checks').glob('phase_fixture_*.json')]
@@ -81,13 +83,13 @@ def run(phase,index):
     setup(cohort)
     from register_windows import register
     tag_for=native_tag_helper()
-    row=register(cohort)[index];tag=tag_for(row,1);folder=OUT/'windows'/tag
+    row=register(cohort)[index];tag=tag_for(row,attempt);folder=OUT/'windows'/tag
     if(folder/'result.json').exists():raise RuntimeError('A completed first result may not be rerun')
     from audit31 import run as audit
     audit()
     from devb_pause31 import pause
     with pause('F1 '+phase+' window; original generator budget preserved'):
-        try:command('f1_task31.py',cohort,index)
+        try:command('f1_task31.py',cohort,index,'--attempt',attempt)
         except BaseException as exc:
             stop=dict(wall_ns=time.time_ns(),tag=tag,phase=phase,reason=repr(exc),F1_related_starts_stopped=True,offline_work_allowed=True,automatic_retry=False)
             policy=json.loads((OUT/'DR/infrastructure_policy.json').read_text())
@@ -105,7 +107,7 @@ def run(phase,index):
             explanation='Last additional1mm goal progress at %.3fs; exact native hold/candidate events and1ms physical states retained.'%last
             command('attribution29.py',tag,'--category',category,'--explanation',explanation)
         command('retention29.py',tag)
-    close_receipt(phase,index)
+    close_receipt(phase,index,attempt)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev','prime-rehearsal','prime-dev','resume-closed']);p.add_argument('--phase',choices=['rehearsal','dev','prime-rehearsal','prime-dev'],default='rehearsal');p.add_argument('--index',type=int,default=0);p.add_argument('--prime',action='store_true');a=p.parse_args()
-    fixture(a.prime)if a.action=='fixture'else close_receipt(a.phase,a.index)if a.action=='resume-closed'else run(a.action,a.index)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','rehearsal','dev','prime-rehearsal','prime-dev','resume-closed']);p.add_argument('--phase',choices=['rehearsal','dev','prime-rehearsal','prime-dev'],default='rehearsal');p.add_argument('--index',type=int,default=0);p.add_argument('--prime',action='store_true');p.add_argument('--attempt',type=int,default=1);a=p.parse_args()
+    fixture(a.prime)if a.action=='fixture'else close_receipt(a.phase,a.index,a.attempt)if a.action=='resume-closed'else run(a.action,a.index,a.attempt)

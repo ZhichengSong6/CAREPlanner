@@ -56,5 +56,18 @@ def run(resume_disk=False,check_only=False):
         save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
     save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=1,formal_windows=19,devB_results_not_used_to_change_build=True))
     print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
+def resume_qualified_rehearsal():
+    active=json.loads((OUT/'F1/active_build.json').read_text());assert active['sha256']=='12bd2613a6314aa8d2003ddb3c772a54ca8c438f732c3f3cf68a8412c72ceed3'
+    release=json.loads((OUT/'DR/F1prime_rehearsal_scheduler_release.json').read_text())
+    assert release['qualified']and release['native_manifest_sha256']==active['sha256']and release['driver_sha256']==sha(__file__)
+    base=OUT/'F1prime/qualification_run';assert not(base/'evaluation_resume_started.json').exists()
+    save(base/'evaluation_resume_started.json',dict(wall_ns=time.time_ns(),release_sha256=sha(OUT/'DR/F1prime_rehearsal_scheduler_release.json'),whole_rehearsal_attempt=2,no_completed_formal_window_repeated=True))
+    command('f1_phase31.py','prime-rehearsal','--attempt',2)
+    for index in range(19):
+        command('f1_phase31.py','prime-dev','--index',index)
+        save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
+    save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=2,formal_windows=19,devB_results_not_used_to_change_build=True))
+    print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--resume-disk-pause',action='store_true');p.add_argument('--check-disk-resume',action='store_true');a=p.parse_args();run(a.resume_disk_pause or a.check_disk_resume,a.check_disk_resume)
+    p=argparse.ArgumentParser();p.add_argument('--resume-disk-pause',action='store_true');p.add_argument('--check-disk-resume',action='store_true');p.add_argument('--resume-qualified-rehearsal',action='store_true');a=p.parse_args();resume_qualified_rehearsal()if a.resume_qualified_rehearsal else run(a.resume_disk_pause or a.check_disk_resume,a.check_disk_resume)

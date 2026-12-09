@@ -9,11 +9,50 @@ def descendants(rows,leaders):
         old=len(keep);keep.update(r['pid']for r in rows if r['ppid']in keep);again=len(keep)!=old
     return keep
 
+def owned_schedulers(rows,owner,reviewed=None):
+    """Allow exact waiting ancestors themselves, never their sibling jobs."""
+    import shlex
+    bypid={r['pid']:r for r in rows};current=bypid.get(owner)
+    if current is None:return set()
+    def argv(r):
+        try:
+            values=shlex.split(r['cmdline'])
+            while len(values)>1 and values[1]in('-u','-B'):values.pop(1)
+            return values
+        except ValueError:return []
+    args=argv(current);base=Path(__file__).resolve().parent
+    if len(args)<4 or Path(args[1]).resolve()!=base/'f1_task31.py':return set()
+    cohort,index=args[2:4]
+    try:index=int(index)
+    except ValueError:return set()
+    phases={'F1_REHEARSAL':'rehearsal','F1_DEV':'dev','F1_PRIME_REHEARSAL':'prime-rehearsal','F1_PRIME_DEV':'prime-dev'}
+    if cohort not in phases:return set()
+    if reviewed is None:
+        reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
+    allowed=set();parent=bypid.get(current['ppid'])
+    if parent is None:return allowed
+    a=argv(parent);script=base/'f1_phase31.py'
+    if len(a)>=3 and Path(a[1]).resolve()==script and a[2]==phases[cohort]and reviewed.get(script.name)==sha(script):
+        rest=a[3:];options={}
+        if len(rest)%2:return set()
+        for k,v in zip(rest[::2],rest[1::2]):
+            if k not in('--index','--attempt')or k in options:return set()
+            options[k]=v
+        if options.get('--index','0')!=str(index):return set()
+        if options.get('--attempt','1')!=str(args[args.index('--attempt')+1]if '--attempt'in args else'1'):return set()
+        allowed.add(parent['pid']);ancestor=bypid.get(parent['ppid'])
+        if ancestor:
+            a=argv(ancestor);driver=base/'f1prime_driver31.py'
+            if len(a)>=2 and Path(a[1]).resolve()==driver and set(a[2:]).issubset({'--resume-disk-pause','--resume-qualified-rehearsal'})and reviewed.get(driver.name)==sha(driver):allowed.add(ancestor['pid'])
+    return allowed
+
 def permitted_processes(rows,owner,known):
     retained={r['pid']for r in rows if (r['pid'],r['start_ticks'])in known}
     permitted=descendants(rows,retained|{owner,monitor_identity()['pid']})
     known.update((r['pid'],r['start_ticks'])for r in rows if r['pid']in permitted)
-    return permitted
+    # Scheduler ancestors are not roots for descendants and never enter
+    # `known`: unrelated sibling computations remain outside the window tree.
+    return permitted|owned_schedulers(rows,owner)
 
 def run(folder,owner):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);active=True;known=set();failures=[]
