@@ -61,6 +61,7 @@ class Truth:
         passed=all(rec(a,b,0)for a,b in zip(curve[:-1],curve[1:]))
         return dict(proven=passed,minimum_lower_bound_m=bound if passed else None,samples=len(samples))
     def classify(self,batch):
+        if batch.get('malformed'):return 'other',dict(reason='Native malformed batch rejection; no geometric attribution')
         q=np.asarray(batch['curve']['q'],float);steps=np.asarray(batch['original_timestep']);sources=np.asarray(batch['source_type']);xyz=np.asarray(batch['point_flat']).reshape(-1,3)
         ds=np.asarray(batch['distance']);bad=sorted(set(batch['occupied_violations'])|set(np.flatnonzero((sources==1)&(ds<float(batch['learned_threshold']))).tolist()))
         if not bad:return 'other',dict(reason='No native occupied predicate violation in exact bound batch')

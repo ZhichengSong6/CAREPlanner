@@ -3,6 +3,7 @@
 No search, simulation, test-detail output, or online path export is performed.
 """
 import collections,zipfile
+import numpy as np
 from common31 import *
 BASE=OUT/'P1/search'
 def learned_ok(value):return value is None or value>=.01
@@ -15,7 +16,7 @@ def run():
     assert json.loads((BASE/'completed.json').read_text())['all_processes_joined']
     scenes=json.loads((R29/'GEN/final_manifest.json').read_text())['scenes']
     private=BASE/'sealed_actual_guard';private.mkdir(parents=True,exist_ok=True);os.chmod(private,0o700)
-    dev=[];counts=collections.defaultdict(collections.Counter);all_sources=[]
+    dev=[];counts=collections.defaultdict(collections.Counter);all_sources=[];geometry=None
     for scene in scenes:
         i=scene['index'];folder=BASE/('development'if scene['split']=='development'else'sealed_test')
         jobs=[p for p in folder.glob('%02d_*.json'%i)if '_progress'not in p.name and '_summary'not in p.name]
@@ -26,7 +27,28 @@ def run():
         if old.exists():
             r=json.loads(old.read_text())
             ok=(r['status']=='可行'and learned_ok(r.get('learned_min'))and r.get('metric_continuous_lower_m',-1)>=0 and r.get('floor_layer_continuous_lower_m',-1)>=0)
-            records.append(dict(file=str(old),sha256=sha(old),qualified=ok,result=r))
+            spacing=None
+            if ok:
+                path=old.with_suffix('.npz');assert sha(path)==r['witness_sha256']
+                with np.load(path)as z:q=z['q'].copy()
+                largest=float(abs(np.diff(q,axis=0)).sum(axis=1).max())
+                new=[]
+                for a,b in zip(q[:-1],q[1:]):
+                    n=max(1,int(np.ceil(abs(b-a).sum()/(np.pi/180))))
+                    new.extend(np.linspace(a,b,n+1)[1:-1])
+                minimum=r.get('learned_min')
+                if new:
+                    if geometry is None:
+                        from diagnostic_geometry30 import Geometry
+                        geometry=Geometry()
+                    boxes=np.array([[*b['center_m'],*b['size_m']]for b in scene['obstacles']],float).reshape(-1,6)
+                    _,xyz=geometry.cells(boxes)
+                    for pose in new:
+                        value=geometry.gcdf(pose,xyz)
+                        ok=ok and value['accepted']
+                        if value['learned_min']is not None:minimum=value['learned_min']if minimum is None else min(minimum,value['learned_min'])
+                spacing=dict(original_maximum_joint_L1_step_rad=largest,additional_knots=len(new),qualified=ok,learned_min=minimum,scope='Subdivide existing certified continuous intervals only; no new path search, no changed physical proof or extended search budget')
+            records.append(dict(file=str(old),sha256=sha(old),qualified=ok,result=r,one_degree_recheck=spacing))
         passed=[r for r in records if r['qualified']]
         row=dict(index=i,category=scene['category'],status='有路'if passed else'未定',actual_learned_threshold_model_units=.01,geometry_hard_margin_m=0.,records=records,scope='No new computation or expanded search budget; actual native-threshold qualification of existing witnesses only')
         if scene['split']=='development':dev.append(row)
