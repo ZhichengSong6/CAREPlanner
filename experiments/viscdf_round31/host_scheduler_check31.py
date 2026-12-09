@@ -3,7 +3,9 @@ import copy
 from common31 import *
 def run():
     from host_monitor import owned_schedulers,descendants
-    tag='c641prf1019e1';p=OUT/'windows'/tag/'diagnostic_abort.json';v=json.loads(p.read_text())['evidence'];rows=v['permitted_foreground_processes']+v['foreign_computation'];owner=v['owner_pid'];phase=v['foreign_computation'][0]
+    tag='c641prf1019e1';p=OUT/'windows'/tag/'diagnostic_abort.json'
+    if not p.exists():p=OUT/'windows'/tag/'diagnostic_abort_retained.json'
+    v=json.loads(p.read_text())['evidence'];rows=v['permitted_foreground_processes']+v['foreign_computation'];owner=v['owner_pid'];phase=v['foreign_computation'][0]
     reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
     accepted=owned_schedulers(rows,owner,reviewed);assert accepted=={phase['pid']}
     negatives=0
