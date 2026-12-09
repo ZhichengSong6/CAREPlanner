@@ -7,17 +7,41 @@ def command(script,*args,cwd=None):
     from p0_driver31 import environment
     subprocess.run([str(SYSTEM_PYTHON),'-u',str(HERE/script),*[str(a)for a in args]],cwd=cwd or WORKTREE,env=environment(),check=True)
 
-def run():
+def run(resume_disk=False,check_only=False):
     from devb_pause31 import pause
     from audit31 import run as audit
     active=json.loads((OUT/'F1/active_build.json').read_text());manifest=Path(active['manifest']);assert manifest.name=='native_F1prime_scope2.json'and sha(manifest)==active['sha256']
-    base=OUT/'F1prime/qualification_run';assert not(base/'started.json').exists(),'Never automatically restart the single iteration'
+    base=OUT/'F1prime/qualification_run'
+    start=0
+    if resume_disk:
+        began=json.loads((base/'started.json').read_text());progress=json.loads((base/'progress.json').read_text())
+        assert began['native_manifest_sha256']==active['sha256']and progress['stage']=='actual_selfcheck'and not(base/'completed.json').exists()
+        start=progress['completed'];assert 0<start<16
+        for index in range(start):
+            proof=json.loads((base/('selfcheck_%02d.json'%index)).read_text());assert proof['qualified']and proof['native_manifest_sha256']==active['sha256']
+        from f1_deploy31 import setup
+        setup('F1_PRIME_SMOKE')
+        from register_windows import register
+        from f1_phase31 import native_tag_helper
+        tag=native_tag_helper()(register('F1_PRIME_SMOKE')[start],1)
+        assert not(OUT/'windows'/tag/'smoke_started.json').exists(),'Only a pre-launch disk pause may resume without replaying actual selfchecks'
+        from disk_accounting import wait_ready
+        disk=wait_ready();assert disk['project_upper_bytes']+14e9<=100e9
+        if check_only:
+            label='project'if os.getcwd()==str(ROOT)else'worktree';assert os.getcwd()in(str(ROOT),str(WORKTREE))
+            save(OUT/'F1prime/checks'/('disk_resume_'+label+'.json'),dict(qualified=True,cwd=os.getcwd(),driver_sha256=sha(__file__),native_manifest_sha256=active['sha256'],completed_selfchecks=start,blocked_tag=tag,no_simulation_or_arm=True,disk_upper_bytes=disk['project_upper_bytes'],wall_ns=time.time_ns()))
+            print('F1PRIME_DISK_RESUME_READONLY_CHECK_PASS',os.getcwd(),start,flush=True);return
+        proofs=[json.loads((OUT/'F1prime/checks'/('disk_resume_'+label+'.json')).read_text())for label in('project','worktree')]
+        assert {p['cwd']for p in proofs}=={str(ROOT),str(WORKTREE)}and all(p['qualified']and p['driver_sha256']==sha(__file__)and p['native_manifest_sha256']==active['sha256']and p['completed_selfchecks']==start for p in proofs)
+        append(OUT/'DR/decisions.jsonl',dict(wall_ns=time.time_ns(),decision='Resume unstarted selfcheck after authorized current-round lossless raw compression',completed_actual_selfchecks=start,blocked_row_had_no_simulation=True,prior_passes_unchanged=True,no_infrastructure_self_release_charged=True,disk_upper_bytes=disk['project_upper_bytes']))
+    else:assert not(base/'started.json').exists(),'Never automatically restart the single iteration'
     assert not(OUT/'contact_stop.json').exists()and not(OUT/'online_stop.json').exists()and not(OUT/'F1/deployment_line_stop.json').exists()
-    save(base/'started.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],single_devA_iteration=True,original_F1_gate_archive_sha256=sha(OUT/'F1prime/original_F1_gate_archive/manifest.json')))
+    if not resume_disk:save(base/'started.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],single_devA_iteration=True,original_F1_gate_archive_sha256=sha(OUT/'F1prime/original_F1_gate_archive/manifest.json')))
     audit()
     with pause('New F1prime build: all16 actual selfchecks, no generator concurrency'):
-        for index in range(16):
+        for index in range(start,16):
             command('f1_smoke31.py','run','--cohort','F1_PRIME_SMOKE','--index',index)
+            command('smoke_retention31.py','--apply')
             value=json.loads((OUT/'F1/SMOKE'/(str(index)+'.json')).read_text());assert value['qualified']and value['native_manifest_sha256']==active['sha256']
             save(base/('selfcheck_%02d.json'%index),value)
             save(base/'progress.json',dict(stage='actual_selfcheck',completed=index+1,total=16,wall_ns=time.time_ns()))
@@ -32,4 +56,5 @@ def run():
         save(base/'progress.json',dict(stage='devA_and_old9',completed=index+1,total=19,wall_ns=time.time_ns()))
     save(base/'completed.json',dict(wall_ns=time.time_ns(),native_manifest_sha256=active['sha256'],actual_selfchecks=16,rehearsals=1,formal_windows=19,devB_results_not_used_to_change_build=True))
     print('F1PRIME_DEV_A_OLD9_CLOSED',flush=True)
-if __name__=='__main__':run()
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--resume-disk-pause',action='store_true');p.add_argument('--check-disk-resume',action='store_true');a=p.parse_args();run(a.resume_disk_pause or a.check_disk_resume,a.check_disk_resume)
