@@ -8,7 +8,8 @@ def run():
     for key,value in [('deployment_smoke',False),('report_group','SMOKE'),('user_stack','F0L'),('f1_features',False),('native_record','native_F0L_scope2.json')]:
         assert not is_smoke_row(dict(good,**{key:value}))
     from f1_deploy31 import prepare
-    prepared=prepare('F1_SMOKE',0,3)
+    prepared=prepare('F1_SMOKE',0,4)
+    active=json.loads((OUT/'F1/active_build.json').read_text());assert prepared['native_manifest_sha256']==active['sha256']
     script=Path(prepared['folder'])/'baseline/fixed/runtime/scripts/wait_for_phase_d_goal.py'
     text=script.read_text();assert text.count('from f1_smoke_mode31 import finish')==1
     assert text.index('from f1_smoke_mode31 import finish')<text.index('arm_pub.publish(args.arm_token)')

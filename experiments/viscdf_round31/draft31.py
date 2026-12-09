@@ -4,7 +4,7 @@ def run():
     monitor=STUDY/'viscdf_round23/disk_v2/live.json';disk=json.loads(monitor.read_text());used=disk['project_upper_bytes'];budget=json.loads((R30/'DR/disk_cleanup_target.json').read_text());mean=budget['mean_packet_bytes']
     original=[dict(file=str(R28/'PREREG/test_order.json'),sha256='14891501332182c1d1d2f5fa1a69a25417da64d3cd0c6369cc7c3188d470cbaf'),dict(file=str(R28/'PREREG/analysis_contract.json'),sha256='e5c57129108b25af247f85d66d4ae2982bcbfb1bc8edfdc22c352911bf9083a4')]
     for r in original:assert sha(r['file'])==r['sha256']
-    p=OUT/'P1/search/test_counts.json';geometry=json.loads(p.read_text())if p.exists()else None
+    p=OUT/'P1/search/actual_guard_test_counts.json';geometry=json.loads(p.read_text())if p.exists()else None
     schemes=[]
     for name,stacks in [('A',['F1','AV-R1','AV-RG1','EtP1']),('B',['F1','AV-R1','AV-RG1','EtP1','AV-O3'])]:
         n=29*len(stacks);schemes.append(dict(name=name,stacks=stacks,nominal_scenes=29,nominal_windows=n,legacy_mean_core_packet_bytes=mean,current_allocated_bytes=used,projected_persistent_plus_launch_and_failure_reserves_bytes=used+n*mean+14_000_000_000+4_000_000_000,conservative_core50MB_plus_audit50MB_with_same_reserves_bytes=used+n*100_000_000+14_000_000_000+4_000_000_000,scope='Actual end-of-round monitored usage plus historical R29 core-packet mean; not a measured futureF1 attachment estimate. Before any future test launch update with actual selected-build packet/attachment sizes.'))

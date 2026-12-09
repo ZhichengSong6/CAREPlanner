@@ -35,9 +35,11 @@ def run(index,attempt=1):
     print('F1_SMOKE_PASS',index,tag,flush=True);return result
 
 def static():
-    from register_windows import register
+    from f1_deploy31 import setup
+    setup('F1_SMOKE')
+    from harness.round25_windows import registered_deployment
     from xml.etree import ElementTree as ET
-    rows=register('F1_SMOKE');results=[]
+    _,rows=registered_deployment();results=[]
     for index,row in enumerate(rows):
         proof=json.loads((OUT/'F1/SMOKE'/(str(index)+'.json')).read_text());assert proof['qualified']
         native=json.loads((OUT/'c'/row['native_record']).read_text())
@@ -56,7 +58,7 @@ def static():
         assert sha(row['generated_world'])==row['generated_world_sha256'];ET.parse(row['generated_world'])
         checks=json.loads((OUT/'windows'/proof['tag']/'smoke_S6.json').read_text());assert checks['passed']
         results.append(dict(index=index,scene=row['generated_scene_index'],qualified=True,tag=proof['tag']))
-    result=dict(qualified=len(results)==16,rows=results,wall_ns=time.time_ns(),native_manifest_sha256=sha(OUT/'c/native_F1_scope2.json'))
+    result=dict(qualified=len(results)==16,rows=results,wall_ns=time.time_ns(),native_manifest_sha256=json.loads((OUT/'F1/active_build.json').read_text())['sha256'])
     save(OUT/'F1/deployment_qualified.json',result);print('F1_STATIC16_PASS',flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('action',choices=['run','static']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.index,a.attempt)if a.action=='run'else static()

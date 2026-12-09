@@ -797,7 +797,7 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                    self._gcdf_recovery_cache_capacity):
                 self._gcdf_recovery_trajectory_cache.popitem(last=False)
 
-    def _gcdf_recovery_event_cb(self, msg) -> None:
+    def _gcdf_recovery_event_cb(self, msg, f1_advisory=False, f1_map_context=None):
         if msg is None:
             return
         values = list(msg.data)
@@ -835,6 +835,10 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
             return
 
         with self._gcdf_recovery_lock:
+            # Advisory work may never overwrite native UNKNOWN failure work.
+            # Admission and the pending-slot check share the callback lock.
+            if f1_advisory and self._pending_gcdf_recovery_event is not None:
+                return False
             if stamp_key in self._processed_gcdf_recovery_stamps:
                 self._last_gcdf_recovery_reason = "stale_processed_event_stamp"
                 return
@@ -845,6 +849,8 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 "timestep": timestep,
                 "points": points.copy(),
             }
+            if f1_advisory:
+                self._pending_gcdf_recovery_event['f1_map_context']=dict(f1_map_context)
             self._gcdf_recovery_event_count += 1
             self._last_gcdf_recovery_event_stamp = self._stamp_text(stamp_key)
             self._last_gcdf_recovery_reason = "event_pending"
@@ -863,6 +869,7 @@ class BlockerAwareVisibilityAcquisitionWaypointNode(VisibilityAcquisitionWaypoin
                 "[vbc_blocker_stack] GCDF blocker reopens acquisition "
                 "episode seq=%d stamp=%s count=%d sweep=%.3fs",
                 seq, self._stamp_text(stamp_key), count, sweep_s)
+        return True
 
     def _process_gcdf_recovery_event(self) -> None:
         with self._gcdf_recovery_lock:

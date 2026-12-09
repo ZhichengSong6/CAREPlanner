@@ -65,12 +65,16 @@ class ObstacleObservation:
         if targets:
             payload=[event['sequence'],key[0],key[1],event['sweep_s'],event['timestep'],len(targets)]
             payload.extend(v for p in targets for v in p)
-            self.node._gcdf_recovery_event_cb(Float64MultiArray(data=payload))
+            admitted=self.node._gcdf_recovery_event_cb(Float64MultiArray(data=payload),
+                f1_advisory=True,f1_map_context=binding)
+            if admitted:
+                self.node._process_gcdf_recovery_event()
             with self.node._gcdf_recovery_lock:
-                pending=self.node._pending_gcdf_recovery_event
-                if pending is not None and tuple(pending['stamp_key'])==key:
-                    pending['f1_map_context']=binding
-            self.node._process_gcdf_recovery_event()
+                processed=key in self.node._processed_gcdf_recovery_stamps
+            if not processed:
+                # Native UNKNOWN work takes priority; retry this advisory later.
+                record('known_advisory_deferred',identity=event,map=binding,native_UNKNOWN_priority=True)
+                return
         with self.lock:
             self.handled.add(stamp)
             if self.pending is event:self.pending=None
