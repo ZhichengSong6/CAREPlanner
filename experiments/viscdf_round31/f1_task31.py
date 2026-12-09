@@ -3,6 +3,7 @@ import argparse,subprocess,sys
 from round26_common import *
 
 def check_f1(prepared):
+    if(OUT/'F1/deployment_line_stop.json').exists():raise RuntimeError('F1 deployment line stopped')
     from common31 import sha
     from gate31 import check
     deployment=json.loads((OUT/'F1/deployment_qualified.json').read_text());assert deployment['qualified']
