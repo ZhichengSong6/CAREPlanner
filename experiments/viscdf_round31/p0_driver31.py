@@ -19,6 +19,9 @@ def validation(attempt):
     prelaunch_dependencies()
     for index in range(16):
         command('smoke29.py',index,'--attempt',attempt)
+        command('smoke_retention31.py','--apply')
+        command('smoke_zip_delta31.py','--apply')
+        command('static29.py')
         save(OUT/'P0/progress.json',dict(wall_ns=time.time_ns(),attempt=attempt,smokes_completed=index+1,static=False,rehearsal=False))
     command('static29.py');command('aux31.py','paper');command('audit31.py')
     save(OUT/'DK/prelaunch_validation.json',dict(qualified=True,wall_ns=time.time_ns(),smokes=16,static_sha256=sha(OUT/'PREFLT/latest_static.json'),paper36_sha256=sha(OUT/'AUX/paper36.json'),scope='Allows only one R-CLEAN rehearsal before P0 completes'))
