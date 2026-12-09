@@ -17,7 +17,10 @@ def smokes():
             completed=OUT/'F1/SMOKE'/(str(index)+'.json')
             if completed.exists():
                 assert json.loads(completed.read_text())['qualified'];continue
-            command('f1_smoke31.py','run','--index',index)
+            # Retain the pre-simulator auxiliary failure as attempt1; only
+            # its corrected attempt2 was authorized by completed A regressions.
+            attempt=2 if index==0 else 1
+            command('f1_smoke31.py','run','--index',index,'--attempt',attempt)
             save(OUT/'F1/deployment_progress.json',dict(completed=index+1,total=16,wall_ns=time.time_ns()))
         command('f1_smoke31.py','static')
     print('F1_ACTUAL_DEPLOYMENT_16_PASS',flush=True)

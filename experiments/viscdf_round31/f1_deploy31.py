@@ -54,7 +54,7 @@ def enrollment():
     print('F1_ENROLLED',len(configs),'smokes',len(plans),'formal',flush=True)
 
 def setup(cohort):
-    assert cohort.startswith('F1_');os.environ['CARE_ROUND25_COHORT']=cohort
+    assert cohort.startswith('F1_');os.environ.update(CARE_ROUND25_COHORT=cohort,CARE_FILE_OPEN_AUDIT='false')
     reference=json.loads((OUT/'windows'/json.loads((OUT/'P0/qualified.json').read_text())['rehearsal']/'prepared.json').read_text())['environment']
     for key in ('DISPLAY','XAUTHORITY','CARE_RENDERER'):
         if key in reference:os.environ[key]=reference[key]

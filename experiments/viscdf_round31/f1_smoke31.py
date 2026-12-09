@@ -59,4 +59,4 @@ def static():
     result=dict(qualified=len(results)==16,rows=results,wall_ns=time.time_ns(),native_manifest_sha256=sha(OUT/'c/native_F1_scope2.json'))
     save(OUT/'F1/deployment_qualified.json',result);print('F1_STATIC16_PASS',flush=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['run','static']);p.add_argument('--index',type=int,default=0);a=p.parse_args();run(a.index)if a.action=='run'else static()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['run','static']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();run(a.index,a.attempt)if a.action=='run'else static()
