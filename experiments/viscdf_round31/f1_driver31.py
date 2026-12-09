@@ -36,7 +36,7 @@ def smokes():
                 save(OUT/'F1/deployment_progress.json',dict(release_id=run_id,completed=index+1,total=16,wall_ns=time.time_ns()))
             unchanged();command('f1_smoke31.py','static')
     except BaseException as exc:
-        stopped=dict(wall_ns=time.time_ns(),release_id=run_id,reason=repr(exc),F1_related_starts_stopped=True,offline_work_allowed=True,automatic_retry=False,metadata_only_preauthorization_remaining=1)
+        stopped=dict(wall_ns=time.time_ns(),release_id=run_id,reason=repr(exc),F1_related_starts_stopped=True,offline_work_allowed=True,automatic_retry=False,metadata_only_preauthorization_remaining=max(0,1-approval['preauthorization'].get('consumed',0)))
         save(OUT/'F1/deployment_line_stop.json',stopped);append(OUT/'DR/exceptions.jsonl',dict(stopped,kind='B',check='conditional_F1_deployment',scope='F1 P6/P7; classify exact cause before any preauthorized metadata-only release'))
         raise
     save(record.parent/'completed.json',dict(qualified=True,wall_ns=time.time_ns(),selfchecks=16,static_sha256=sha(OUT/'F1/deployment_qualified.json'),native_manifest_sha256=active['sha256']))
