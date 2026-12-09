@@ -30,7 +30,7 @@ def register():
     else:save(p,payload)
     save(OUT/'P3/diagnostic_build.json',dict(native_manifest_sha256=sha(manifest),original_F0L_manifest_sha256=sha(original),production_source_changes=0,production_binary_changes=0,only_passive_logging_settings=['CARE_CAPTURE_ALL_FINAL_BATCHES','CARE_REJECTION_EVIDENCE_FILE'],V1_unchanged=True,all_safety_guards_unchanged=True));print('DIAG_REGISTERED_IDENTICAL_ACTORS',sha(manifest),flush=True)
 def setup(index,attempt=1):
-    os.environ['CARE_ROUND25_COHORT']='DIAG'
+    os.environ.update(CARE_ROUND25_COHORT='DIAG',CARE_FILE_OPEN_AUDIT='false')
     from register_windows import register as enrollment
     from harness.round25_windows import prepare
     from run_round11_b import tag_for
@@ -44,11 +44,15 @@ def prepare_only(index,attempt):
     install(OUT/'windows'/tag)
     from harness.round25_windows import prepare
     record=prepare(index,attempt);env=dict(record['environment'],**record['changes']);assert env['CARE_CAPTURE_ALL_FINAL_BATCHES']=='true';assert env['CARE_REJECTION_EVIDENCE_FILE']==str(OUT/'decision_audit'/tag/'final_gcdf_evidence.jsonl')
-    assert env['CARE_ROUND25_COHORT']=='DIAG'
+    assert env['CARE_ROUND25_COHORT']=='DIAG'and record['environment']['CARE_FILE_OPEN_AUDIT']=='false'
+    from disk_accounting import watch,wait_ready
+    watch(tag,Path(record['folder']));wait_ready()
+    from gate31 import check
+    assert check(record)['allowed']
     save(OUT/'checks/diag_phase_prepare'/('check_'+str(time.time_ns())+'.json'),dict(qualified=True,cwd=os.getcwd(),tag=tag,coordinator_sha256=sha(__file__),prepared_native_sha256=record['native_manifest_sha256'],passive_logging_enabled=True,no_simulation=True));print('DIAG_OFFLINE_PREPARE_PASS',os.getcwd(),tag,flush=True)
-def run(index):
-    setup(index)
+def run(index,attempt=1):
+    setup(index,attempt)
     from run_task29 import run as launch
-    return launch('DIAG',index)
+    return launch('DIAG',index,attempt)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','register','prepare-only','run']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();fixture()if a.action=='fixture'else register()if a.action=='register'else prepare_only(a.index,a.attempt)if a.action=='prepare-only'else run(a.index)
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['fixture','register','prepare-only','run']);p.add_argument('--index',type=int,default=0);p.add_argument('--attempt',type=int,default=1);a=p.parse_args();fixture()if a.action=='fixture'else register()if a.action=='register'else prepare_only(a.index,a.attempt)if a.action=='prepare-only'else run(a.index,a.attempt)
