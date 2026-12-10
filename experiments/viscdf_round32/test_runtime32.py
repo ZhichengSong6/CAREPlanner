@@ -54,5 +54,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(deps_paths({'protected_paths':['/a']}),['/a'])
         self.assertEqual(deps_paths({'files':[{'file':'/b','sha256':'old'}]}),['/b'])
 
+    def test_real_validation_order_never_calls_dedup_or_seeds_smokes(self):
+        import tempfile
+        import validate32 as v
+        calls=[]
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)
+            for name in ['DK/paper_rechecks/after/completed.json','AUX/qualified.json',
+                         'PREFLT/latest_static.json','AUX/paper36.json']:
+                p=base/name;p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text('{"qualified":true}')
+            with patch.object(v,'OUT',base), \
+                 patch.object(v,'command',side_effect=lambda *x:calls.append(x)), \
+                 patch.object(v,'environment',return_value={}), \
+                 patch.object(v.subprocess,'run') as runner, \
+                 patch.object(v,'close_rehearsal') as close:
+                v.run()
+                self.assertEqual(runner.call_count,2)
+                close.assert_called_once_with(1)
+        smokes=[c[1] for c in calls if c[0]=='smoke29.py']
+        self.assertEqual(smokes,list(range(16)))
+        static=next(i for i,c in enumerate(calls) if c[0]=='static29.py')
+        self.assertTrue(all(i<static for i,c in enumerate(calls) if c[0]=='smoke29.py'))
+        self.assertFalse(any('dedup' in str(c) for c in calls))
+
 
 if __name__=='__main__':unittest.main()

@@ -1,7 +1,7 @@
 """Run actual gates on isolated retained fixtures before freezing gate source."""
 import argparse,subprocess,sys,shutil
 from common31 import *
-GATES=['paths31.json','paths_config31.py','common31.py','common30.py','round26_common.py','audit31.py','gate31.py','register_windows.py','static29.py','start29.py','host_control.py','host_monitor.py','dedup31.py','readiness_pipe.py','check_readiness_pipe.py','freshness29.py','harness/round25_windows.py','harness/round22_prearm.py','run_task29.py','smoke29.py','p0_driver31.py']
+GATES=['paths32.json','paths_config31.py','common31.py','common30.py','round26_common.py','audit31.py','gate31.py','register_windows.py','static29.py','start29.py','host_control.py','host_monitor.py','readiness_pipe.py','check_readiness_pipe.py','freshness29.py','harness/round25_windows.py','harness/round22_prearm.py','run_task29.py','smoke29.py','p0_driver31.py','validate32.py','aux31.py']
 def paper36():
     # Compatibility entry/file name; evidence contains58, not36.
     p=OUT/'DK/paper_rechecks/after/completed.json'
