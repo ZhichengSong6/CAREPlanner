@@ -31,7 +31,11 @@ def owned_schedulers(rows,owner,reviewed=None):
         a=argv(parent);script=base/'validate32.py'
         if reviewed is None:
             reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
-        if len(a)==2 and Path(a[1]).resolve()==script and reviewed.get(script.name)==sha(script):
+        child_attempt=args[args.index('--attempt')+1] if '--attempt' in args else '1'
+        exact_arguments=(len(a)==2 and child_attempt=='1') or (
+            len(a)==4 and a[2]=='--rehearsal-attempt' and a[3]==child_attempt and
+            child_attempt.isdigit() and int(child_attempt)>=2)
+        if exact_arguments and Path(a[1]).resolve()==script and reviewed.get(script.name)==sha(script):
             return {parent['pid']}
         return set()
     if len(args)<4 or Path(args[1]).resolve()!=base/'f1_task31.py':return set()

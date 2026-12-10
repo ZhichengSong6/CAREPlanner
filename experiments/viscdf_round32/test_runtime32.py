@@ -68,13 +68,13 @@ class RuntimeTests(unittest.TestCase):
                  patch.object(v,'command',side_effect=lambda *x:calls.append(x)), \
                  patch.object(v,'environment',return_value={}), \
                  patch.object(v.subprocess,'run') as runner, \
-                 patch.object(v,'close_rehearsal') as close:
+                 patch.object(v,'rehearse',side_effect=lambda x:calls.append(('rehearse',x))) as close:
                 v.run()
-                self.assertEqual(runner.call_count,2)
+                runner.assert_not_called()
                 close.assert_called_once_with(1)
         smokes=[c[1] for c in calls if c[0]=='smoke29.py']
         self.assertEqual(smokes,list(range(16)))
-        static=next(i for i,c in enumerate(calls) if c[0]=='static29.py')
+        static=next(i for i,c in enumerate(calls) if c[0]=='rehearse')
         self.assertTrue(all(i<static for i,c in enumerate(calls) if c[0]=='smoke29.py'))
         self.assertFalse(any('dedup' in str(c) for c in calls))
 
@@ -95,6 +95,12 @@ class RuntimeTests(unittest.TestCase):
             bad=[dict(r) for r in rows];bad[1]['state']=replacement
             self.assertEqual(h.owned_schedulers(bad,100,reviewed),set())
         self.assertEqual(h.owned_schedulers(rows,100,{'validate32.py':'changed'}),set())
+        retry=[dict(r) for r in rows]
+        retry[0]['cmdline']=retry[0]['cmdline'].replace('--attempt 1','--attempt 2')
+        retry[1]['cmdline']+=' --rehearsal-attempt 2'
+        self.assertEqual(h.owned_schedulers(retry,100,reviewed),{90})
+        retry[1]['cmdline']=retry[1]['cmdline'].replace('attempt 2','attempt 3')
+        self.assertEqual(h.owned_schedulers(retry,100,reviewed),set())
 
 
 if __name__=='__main__':unittest.main()
