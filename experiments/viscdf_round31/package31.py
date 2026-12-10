@@ -8,7 +8,13 @@ import argparse,collections
 from common31 import *
 HERE=Path(__file__).resolve().parent
 
-def run(rebuild=True):
+def run(rebuild=True,final=False):
+    if final:
+        joined_path=OUT/'P9/jobs_joined.json'
+        if not joined_path.exists():raise RuntimeError('Final mode blocked: registered Round31 research/postprocessing jobs are not joined')
+        joined=json.loads(joined_path.read_text())
+        assert joined['all_registered_research_and_postprocessing_joined']
+        assert json.loads((OUT/'DEVB/postprocessing.json').read_text())['status']=='complete'
     if rebuild:
         from rebuild36_31 import run as old
         old()
@@ -47,7 +53,7 @@ def run(rebuild=True):
         proof=read(p);tag=p.stem;r=read(OUT/'windows'/tag/'result.json');record=read(OUT/'windows'/tag/'record_qualification.json')
         assert proof['qualified']and record['qualified'];diagnostics.append(dict(tag=tag,result=r,qualification=record))
         packed=read(OUT/'compression29'/(tag+'.json'));source(packed['core']);source(Path(packed['core']).with_suffix('.replay.json'))
-    table('diagnostic_windows',dict(rows=diagnostics,excluded_from_all_arrival_rates=True,equivalence=read(OUT/'P3/equivalence.json')))
+    table('diagnostic_windows',dict(rows=diagnostics,excluded_from_all_arrival_rates=True,equivalence=read(OUT/'P3/equivalence.json'),strict_equivalence_scope_review=read(OUT/'DR/P3_equivalence_scope_review.json')))
     table('F1_interventions',dict(registration=read(OUT/'DR/F1_interventions_preregistered.json'),clarification=read(OUT/'DR/F1_preregistered_geometry_clarification.json'),scientific_identity=read(OUT/'F1/scientific_identity.json'),native_metric_replay=read(OUT/'F1/checks/native_metric.json')))
     active=read(OUT/'F1/active_build.json');native=read(active['manifest'])
     for rel,h in native['changed_sources'].items():assert sha(source(Path(native['source_tree'])/rel))==h
@@ -62,29 +68,53 @@ def run(rebuild=True):
         approval=read(OUT/'DR/F1_user_reopen.json'),
         latest_auxiliary_repair=read(OUT/'DR/F1_missing_trace_receipt_repair.json')if(OUT/'DR/F1_missing_trace_receipt_repair.json').exists()else None,
         selfchecks_are_not_arrival_or_NOLEAK_evidence=True))
-    validations=[]
-    for p in sorted((OUT/'windows').glob('*/result.json')):
-        r=read(p)
-        if r.get('user_stack')=='F1':validations.append(r)
-    table('F1_validation',dict(rows=validations,qualified_gate=(read(OUT/'F1/acceptance.json')if(OUT/'F1/acceptance.json').exists()else None),missing_if_empty='No formal F1 evaluation has completed; build/offline tests are not arrival evidence'))
-    final=OUT/'DEVB/actual_guard_manifest.json'
-    table('devB',read(final)if final.exists()else dict(status='生成仍在进行，尚无最终认证清单',design_sha256=sha(source(OUT/'DEVB/design.json')),evaluation_only=True))
+    from report_facts31 import run as facts_run
+    facts=facts_run(source)
+    table('F1_validation',dict(groups=facts['groups'],acceptances=facts['acceptances'],rehearsals_excluded=facts['rehearsals_excluded'],total_formal=facts['total_formal'],no_versions_or_rehearsals_pooled=True))
+    table('F1_recording_limits',dict(function_time_scope='Function entry to return/error only; excludes pre-entry queueing and output-log write',full_native_trigger_to_result_latency_available=False,query_to_exact_consumed_map_binding_complete=False,known_snapshot_branch_binding_retained=True,original_branch_trajectory_identity_is_not_a_map_identity=True,b_successful_constraint_call_count_available=False,diagnostic_live_callback_sequence_equivalence_proven=False))
+    # Recompute every sufficient-input field through the original core reader,
+    # redirecting only derived receipts; original protected receipts stay put.
+    from paper_bundle import replay as replay_core
+    import paper_bundle
+    old_save=paper_bundle.save;replays=[]
+    try:
+        for group in facts['groups'].values():
+            for row in group['rows']:
+                tag=row['tag'];target=folder/'replayed31'/(tag+'.json')
+                def redirected(path,value,target=target):save(target,value)
+                paper_bundle.save=redirected
+                value=replay_core(31,tag);source(value['package'])
+                original_receipt=Path(value['package']).with_suffix('.replay.json');original=read(original_receipt)
+                assert value['actual_recomputed_fields']==original['actual_recomputed_fields']and value['target_denominators']==original['target_denominators']
+                replays.append(dict(tag=tag,passed=True,numerical_fields=len(value['actual_recomputed_fields']),original_receipt_unchanged=True,original_receipt_sha256=sha(original_receipt),new_receipt_file=str(target),new_receipt_sha256=sha(target)))
+    finally:paper_bundle.save=old_save
+    table('formal_retained_replay',dict(rows=replays,total=len(replays),all_numerical_fields_equal=True,original_receipts_not_overwritten=True))
+    from devb_summary31 import run as devb_run
+    devb=devb_run(source);table('devB',devb)
+    table('P0_maintenance_cap',read(OUT/'DR/P0_maintenance_recovery_cap.json'))
+    table('closed_window_storage',dict(mean_core_bytes=facts['packet_mean_core_bytes'],mean_actual_audit_bytes=facts['packet_mean_actual_audit_bytes'],all_registered_packet_caps_pass=facts['all_packet_caps_pass'],additional_private_mirror_bytes_not_in_packet_sizes=True))
+    table('retained_runtime_storage_snapshot',read(OUT/'P9/storage_snapshot.json'))
+    if(OUT/'P9/resource_snapshot.json').exists():
+        resources=read(OUT/'P9/resource_snapshot.json');source(resources['sample_archive']);table('round31_disk_snapshot',resources)
     table('model_bridge',dict(status='按用户决定取消',formal_windows=0,selected_model='V1'))
     from draft31 import run as draft
     draft();table('test_amendment_draft',read(OUT/'P9/test_amendment_draft.json'))
     missing=[]
-    if stop.exists():missing.append('F1 deployment line stopped; explicit user approval required before any further F1 launch')
-    if not validations:missing.append('F1 formal dev-A/old9/dev-B results and acceptance unavailable')
+    if stop.exists():missing.append('F1 deployment line stopped; this does not discard completed qualified windows')
+    if(OUT/'P0/line_stop.json').exists():missing.append('P0 maintenance exhausted3 recovery attempts; no further starts. Offline legacy-schema fix is not a deployment qualification')
+    missing.append('Both F1 and F1prime fail dev-A/old9 gates; no further planner iteration this round')
     for key,expected in [('controls','P7/controls_qualification.json'),('EtP1','P7/EtP1_credibility.json')]:
         p=OUT/expected
         if not p.exists():missing.append(key+' not qualified or not executed')
-    if not final.exists():missing.append('dev-B final joined/qualified corpus pending')
+    if devb['status']=='generator_or_registered_postprocessor_pending':missing.append('dev-B final joined/qualified corpus pending')
+    missing.extend(['dev-B online evaluation not executed because of P0 maintenance stage cap','Full native trigger-to-result wall latency, complete query/consumed-map binding, and successful occupied-QP application counts unavailable','Live diagnostic callback-sequence equivalence not established; logging-only source audit and identical-input guard replay retained'])
     missing.extend(['V25 and19-window bridge cancelled by user; all retained model evidence isV1','No test windows this round; amendment remains a draft requiring user approval'])
-    table('completion',dict(status='Evidence snapshot; no unfinished experiment declared complete',missing=missing,all_original36_SHA_unchanged=True,no_test_windows=True))
+    table('completion',dict(status='Closed under registered stop branches; research/postprocessing jobs joined'if final else'Evidence snapshot; no unfinished experiment declared complete',final_report_mode=final,missing=missing,all_original36_SHA_unchanged=True,no_test_windows=True))
+    if final:table('research_jobs_joined',read(OUT/'P9/jobs_joined.json'))
     for p in sorted(HERE.glob('*.py')):source(p)
     for p in(HERE/'F1_source').rglob('*'):
         if p.is_file()and'__pycache__'not in p.parts:source(p)
-    result=dict(version='v4',one_command='python3 experiments/viscdf_round31/package31.py',tables_recomputed=True,original36_table_SHA_matches=36,inputs=list(inputs.values()),outputs=outputs,missing=missing,source_sha256=sha(__file__),wall_ns=time.time_ns(),new_path_searches_or_live_windows_started_by_package=False,test_geometry_details_not_released=True,legacy_numeric_recompute_in_this_invocation=rebuild)
+    result=dict(version='v4',one_command='python3 experiments/viscdf_round31/package31.py --final',tables_recomputed=True,original36_table_SHA_matches=36,formal31_core_replays_equal=len(replays),inputs=list(inputs.values()),outputs=outputs,missing=missing,source_sha256=sha(__file__),wall_ns=time.time_ns(),new_path_searches_or_live_windows_started_by_package=False,test_geometry_details_not_released=True,legacy_numeric_recompute_in_this_invocation=rebuild,final_report_mode=final)
     save(folder/'manifest.json',result);print('PAPER_V4',len(outputs),'tables',len(inputs),'inputs',sha(folder/'manifest.json'),flush=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--reuse-verified-legacy',action='store_true',help='Intermediate evidence snapshot only; final qualification requires default full recomputation');a=p.parse_args();run(not a.reuse_verified_legacy)
+    p=argparse.ArgumentParser();p.add_argument('--reuse-verified-legacy',action='store_true',help='Intermediate evidence snapshot only; final qualification requires default full recomputation');p.add_argument('--final',action='store_true');a=p.parse_args();assert not(a.final and a.reuse_verified_legacy);run(not a.reuse_verified_legacy,a.final)
