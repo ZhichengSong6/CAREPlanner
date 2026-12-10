@@ -1,5 +1,5 @@
 """Independent c-component keeps native UNKNOWN priority and all motion guards."""
-import ast,hashlib,importlib.util,os,sys,threading,types,unittest
+import ast,hashlib,importlib.util,json,os,sys,tempfile,threading,types,unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
 import numpy as np
@@ -76,5 +76,29 @@ class Components(unittest.TestCase):
         self.assertIn('CARE_F2_INITIAL_ESCAPE',disabled)
         for key in ['CARE_F1_EXHAUSTION_RECOVERY','CARE_F1_OCCUPIED_CANDIDATES','CARE_OCCUPIED_VOLUME_QP_ENABLED']:
             self.assertIn(key,disabled)
+
+    def test_real_prepare_entry_resolves_variant_before_flag_checks(self):
+        # Execute the actual helper function against filesystem/legacy-module
+        # stubs, rather than merely duplicating its policy predicates.
+        import f2_deploy32 as deployment
+        text=(HERE/'f2_deploy32.py').read_text();tree=ast.parse(text)
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name=='prepare')
+        for variant in ['F2_1r1','F2_3']:
+            with tempfile.TemporaryDirectory()as d:
+                folder=Path(d);active,disabled=deployment.flags_for(variant)
+                env={**{k:'false'for k in disabled},**{k:'true'for k in active},
+                     'CARE_AV_RANDOM_VIEW':'false','CARE_AV_GEOMETRIC_GUIDANCE':'false'}
+                (folder/'registered_effective_controls.json').write_text(json.dumps(dict(environment=env)))
+                expected=dict(folder=str(folder));make=Mock(return_value=expected)
+                scope=dict(variant_of=deployment.variant_of,flags_for=deployment.flags_for,
+                    setup=Mock(),OUT=folder,Path=Path,os=os,json=json)
+                exec(compile(ast.Module(body=[fn],type_ignores=[]),str(HERE/'f2_deploy32.py'),'exec'),scope)
+                modules={'register_windows':types.SimpleNamespace(register=lambda c:[{}]),
+                    'harness.round25_windows':types.SimpleNamespace(prepare=make),
+                    'run_round11_b':types.SimpleNamespace(tag_for=lambda row,attempt:'unstarted-fixture'),
+                    'readiness_pipe':types.SimpleNamespace(install=Mock())}
+                with patch.dict(sys.modules,modules):
+                    self.assertIs(scope['prepare'](variant+'_SMOKE',0,1),expected)
+                make.assert_called_once_with(0,1)
 
 if __name__=='__main__':unittest.main()

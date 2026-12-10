@@ -90,6 +90,7 @@ def setup(cohort):
     round22_runtime.install=install
 
 def prepare(cohort,index,attempt):
+    variant=variant_of(cohort)
     setup(cohort)
     from register_windows import register
     from harness.round25_windows import prepare as make
