@@ -59,6 +59,10 @@ class Policy:
                 return reason
         if any(tag in p.parts for tag in DIAGNOSTICS):
             return 'Round31 six diagnostic captures, all retained bytes'
+        parts=p.parts
+        if any(parts[i]=='runtime' and parts[i+1] in ('src','devel','scripts')
+               for i in range(len(parts)-1)):
+            return 'static deployment mirror; SHA-preserving image plan only'
         if any(k in p.parts for k in ('paper_windows','decision_audit','PKG','DR','LC')):
             return 'paper/core/audit/report/decision evidence'
         if p.suffix.lower() in ('.pt','.pth','.onnx','.safetensors','.h5','.hdf5'):

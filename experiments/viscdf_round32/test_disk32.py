@@ -45,6 +45,10 @@ class PolicyTests(unittest.TestCase):
     def test_core_and_audit(self):
         self.assertIsNone(self.p.category(self.file('c641formal/paper_windows/bytes.zip')))
         self.assertIsNone(self.p.category(self.file('c641formal/decision_audit/bytes.bin')))
+    def test_static_model_bytes_are_not_raw_capture(self):
+        for folder in ('src','devel','scripts'):
+            p=self.file('c641formal/baseline/fixed/runtime/'+folder+'/normalization.bin')
+            self.assertIsNone(self.p.category(p))
     def test_historical_receipt_formats(self):
         self.assertEqual(deps_paths({'protected_paths':['/a','/b']}),['/a','/b'])
         self.assertEqual(deps_paths({'files':[{'file':'/c','sha256':'old'}]}),['/c'])
