@@ -12,9 +12,16 @@ def run():
         '-I/opt/ros/noetic/include','-I/usr/include/eigen3',str(source),library,
         '-Wl,-rpath,/opt/ros/noetic/lib/x86_64-linux-gnu','-o',str(temporary)]
     subprocess.run(command,check=True);os.replace(temporary,target)
+    reference=folder/'cube_reference32.so';reference_tmp=reference.with_suffix('.new')
+    reference_command=[v.replace('cube_kernel32.cpp','cube_reference32.cpp') if v==str(source) else v
+                       for v in command]
+    reference_command[-1]=str(reference_tmp)
+    subprocess.run(reference_command,check=True);os.replace(reference_tmp,reference)
     save(OUT/'CUBE/kernel_build.json',dict(wall_ns=time.time_ns(),file=str(target),
         sha256=sha(target),source_sha256=sha(source),command=command,
-        library=library,library_sha256=sha(library),offline_only=True))
+        library=library,library_sha256=sha(library),offline_only=True,
+        reference_file=str(reference),reference_sha256=sha(reference),
+        reference_source_sha256=sha(HERE/'cube_reference32.cpp'),reference_command=reference_command))
     print('OFFLINE_CUBE_KERNEL_BUILT',sha(target),flush=True)
 
 
