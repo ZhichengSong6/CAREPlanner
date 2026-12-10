@@ -63,8 +63,11 @@ class Policy:
         if any(parts[i]=='runtime' and parts[i+1] in ('src','devel','scripts')
                for i in range(len(parts)-1)):
             return 'static deployment mirror; SHA-preserving image plan only'
-        if any(k in p.parts for k in ('paper_windows','decision_audit','PKG','DR','LC')):
+        if any(k in p.parts for k in ('paper_windows','decision_audit','private_diagnostics',
+                                      'smoke_retention','PKG','DR','LC')):
             return 'paper/core/audit/report/decision evidence'
+        if p.suffix=='.zip' and 'core' in p.name.lower():
+            return 'core packet, irrespective of historical directory naming'
         if p.suffix.lower() in ('.pt','.pth','.onnx','.safetensors','.h5','.hdf5'):
             return 'model or training artifact'
         if any(w in p.name.lower() for w in REPORT_WORDS):

@@ -45,6 +45,9 @@ class PolicyTests(unittest.TestCase):
     def test_core_and_audit(self):
         self.assertIsNone(self.p.category(self.file('c641formal/paper_windows/bytes.zip')))
         self.assertIsNone(self.p.category(self.file('c641formal/decision_audit/bytes.bin')))
+        self.assertIsNone(self.p.category(self.file('c641formal/smoke_retention/core.zip')))
+        self.assertIsNone(self.p.category(self.file('c641formal/smoke_retention/native_upload_delta.zip')))
+        self.assertIsNone(self.p.category(self.file('c641formal/old_directory/window_core.zip')))
     def test_static_model_bytes_are_not_raw_capture(self):
         for folder in ('src','devel','scripts'):
             p=self.file('c641formal/baseline/fixed/runtime/'+folder+'/normalization.bin')
