@@ -1,0 +1,19 @@
+{
+  "study": "outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff",
+  "round": "viscdf_round32",
+  "scratch": ".runtime_tmp/viscdf_round32",
+  "legacy_checkout": ".worktrees/online-planner-612",
+  "f0_source": ".runtime_tmp/c629_build/phase_e_exact/tree",
+  "frozen_avx": ".runtime_tmp/viscdf_round25/AVX_final/tree",
+  "conda_python": "../../miniconda3/envs/ncdf_l4c/bin/python",
+  "production_gpu_python": "../../miniconda3/envs/viscdf/bin/python",
+  "system_python": "/usr/bin/python3",
+  "ros_python": "/opt/ros/noetic/lib/python3/dist-packages",
+  "local_python": "devel/lib/python3/dist-packages",
+  "ros_libraries": "/opt/ros/noetic/lib",
+  "ros_arch_libraries": "/opt/ros/noetic/lib/x86_64-linux-gnu",
+  "local_libraries": "devel/lib",
+  "trace_method_proof": "outputs/r1_unknown_task_lookahead_20261117/task_sweep_handoff/viscdf_round29/NOLEAK/low_overhead_probe.json",
+  "shared_images": ".runtime_tmp/viscdf_round32/shared_images",
+  "parent_round": 31
+}

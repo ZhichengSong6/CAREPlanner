@@ -39,6 +39,12 @@ def verify_inputs(manifest):
 
 
 def run(label):
+    # Historical recomputation uses original implementations and paths, even
+    # though the current round also reuses helpers with the same module names.
+    if 'paths_config31' in sys.modules:
+        if sys.modules['paths_config31'].OUT != R31:
+            raise RuntimeError('Historical replay requires a fresh original-path process')
+    sys.path.insert(0, str(PARENT_CODE))
     base=OUT/'DK/paper_rechecks'/label
     if (base/'completed.json').exists():raise RuntimeError('Completed recheck is immutable')
     parent=R31/'PKG/v4/manifest.json';parent_hash=sha(parent)

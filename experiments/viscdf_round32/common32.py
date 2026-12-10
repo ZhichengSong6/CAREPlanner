@@ -1,5 +1,6 @@
 """Round32 paths and atomic records; no launch or retirement on import."""
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -8,8 +9,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PARENT_CODE = HERE.parent / 'viscdf_round31'
-sys.path.insert(0, str(PARENT_CODE))
-from paths_config31 import ROOT, WORKTREE, STUDY, CONDA_PYTHON, SYSTEM_PYTHON
+# Read the parent path authority in its own module name. Importing a Round32
+# offline helper must never poison the runtime's paths_config31 module cache.
+_spec = importlib.util.spec_from_file_location('_round32_parent_paths', PARENT_CODE/'paths_config31.py')
+_paths = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_paths)
+ROOT, WORKTREE, STUDY, CONDA_PYTHON, SYSTEM_PYTHON = (
+    getattr(_paths, k) for k in ('ROOT','WORKTREE','STUDY','CONDA_PYTHON','SYSTEM_PYTHON'))
 
 CONFIG_PATH = HERE / 'paths32.json'
 CONFIG = json.loads(CONFIG_PATH.read_text())
