@@ -18,7 +18,7 @@ def paper36():
         independent_numeric_replay_sha256=sha(p),compatibility_filename='paper36.json')
     save(OUT/'AUX/paper36.json',value);print('HISTORICAL58_SHA_PASS',flush=True);return value
 def fixture():
-    for name in ('test_escape_binding32.py','test_f2_deployment32.py','test_f2_timing32.py'):
+    for name in ('test_escape_binding32.py','test_f2_deployment32.py','test_f2_timing32.py','test_f2_components32.py'):
         subprocess.run([sys.executable,str(Path(__file__).with_name(name))],cwd=os.getcwd(),check=True)
     scratch();from audit31 import run as audit
     audit()

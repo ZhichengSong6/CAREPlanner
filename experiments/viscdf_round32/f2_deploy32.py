@@ -6,6 +6,15 @@ VARIANTS=('F2_1','F2_1r1','F2_3','F2_4','F2_5')
 FLAGS=['CARE_F2_INITIAL_ESCAPE','CARE_F2_DECISION_AUDIT']
 OFF=['CARE_F1_OCCUPIED_CANDIDATES','CARE_F1_OBSTACLE_OBSERVATION','CARE_F1_EXHAUSTION_RECOVERY','CARE_F1_DECISION_AUDIT','CARE_OCCUPIED_VOLUME_QP_ENABLED']
 
+def flags_for(variant):
+    if variant in ('F2_1','F2_1r1'):
+        return FLAGS,OFF
+    # Failed escape and unqualified cube are disabled, independently of the
+    # retained passive recorders. No old multi-component F1 policy is enabled.
+    enabled=['CARE_F2_DECISION_AUDIT','CARE_F1_DECISION_AUDIT','CARE_F1_OBSTACLE_OBSERVATION']
+    if variant=='F2_4':enabled.append('CARE_F1_EXHAUSTION_RECOVERY')
+    return enabled,[key for key in OFF+['CARE_F2_INITIAL_ESCAPE'] if key not in enabled]
+
 def variant_of(cohort):
     result=next((v for v in VARIANTS if cohort.startswith(v+'_')),None)
     if not result:raise ValueError(cohort)
@@ -23,7 +32,9 @@ def manifest(variant):
     for record in m['binaries'].values():
         p=replacements.get(Path(record['file']).name)
         if p:record.update(file=p['binary'],sha256=p['sha256'])
-    m.update(round32_variant=variant,incremental_flags=FLAGS,incremental_parent_sha256=sha(original),intervention='initial_point_escape_only_plus_logging',model='V1')
+    active,disabled=flags_for(variant)
+    m.update(round32_variant=variant,incremental_flags=active,incremental_parent_sha256=sha(original),intervention='initial_point_escape_only_plus_logging'if variant in ('F2_1','F2_1r1')else'known_obstacle_observation_only_plus_passive_logging',model='V1')
+    if variant not in ('F2_1','F2_1r1'):m['incremental_disabled_flags']=disabled
     target=OUT/'c'/('native_'+variant+'_scope2.json')
     if target.exists():assert json.loads(target.read_text())==m,'A registered scientific build is immutable'
     else:save(target,m)
@@ -70,7 +81,8 @@ def setup(cohort):
     def install(root,runtime,row,controls):
         previous(root,runtime,row,controls)
         assert row.get('incremental_variant')==variant and row['native_record']=='native_'+variant+'_scope2.json'
-        env=controls['environment'];env.update({k:'false'for k in OFF});env.update({k:'true'for k in FLAGS})
+        active,disabled=flags_for(variant)
+        env=controls['environment'];env.update({k:'false'for k in disabled});env.update({k:'true'for k in active})
         folder=OUT/'windows'/Path(os.environ['CARE_WINDOW_CLOCK_DIRECTORY']).name
         (folder/'f2_escape_audit').mkdir(parents=True,exist_ok=True)
         env['CARE_F2_ESCAPE_EVIDENCE_FILE']=str(folder/'f2_escape_audit/native')
@@ -86,7 +98,8 @@ def prepare(cohort,index,attempt):
     row=register(cohort)[index];install(OUT/'windows'/tag_for(row,attempt))
     result=make(index,attempt)
     env=json.loads((Path(result['folder'])/'registered_effective_controls.json').read_text())['environment']
-    assert all(env.get(k)=='true'for k in FLAGS) and all(env.get(k)=='false'for k in OFF)
+    active,disabled=flags_for(variant)
+    assert all(env.get(k)=='true'for k in active) and all(env.get(k)=='false'for k in disabled)
     assert env['CARE_AV_RANDOM_VIEW']=='false'and env['CARE_AV_GEOMETRIC_GUIDANCE']=='false'
     return result
 
