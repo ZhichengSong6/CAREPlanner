@@ -11,9 +11,9 @@ from common32 import OUT,TMP,sha,save,time
 from cube_geometry32 import NativeCubes
 
 
-def run():
+def run(reference_v2=False):
     kernel=NativeCubes();rng=np.random.default_rng(2026112620)
-    library=TMP/'CUBE/cube_reference32.so';ref=ct.CDLL(str(library))
+    library=TMP/'CUBE'/('cube_reference32_v2.so' if reference_v2 else 'cube_reference32.so');ref=ct.CDLL(str(library))
     array=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS')
     ref.cube_reference32.argtypes=[ct.c_int,array,array,array,array]
     ref.cube_reference32.restype=ct.c_double
@@ -22,7 +22,7 @@ def run():
     for _ in range(32):
         catalog.append(dict(half=rng.uniform(.005,.15,3),radius=float(rng.uniform(.005,.15)),length=float(rng.uniform(.005,.2))))
     radius_max=max(r['radius'] for r in catalog)
-    mesh_error=radius_max*(1-np.cos(np.pi/1024))
+    mesh_error=0. if reference_v2 else radius_max*(1-np.cos(np.pi/1024))
     for i in range(count):
         kind=i%3;dimensions=catalog[int(rng.integers(len(catalog)))];rotation=Rotation.random(random_state=rng).as_matrix()
         center=rng.uniform(-1,1,3);half=dimensions['half'];radius=dimensions['radius'];length=dimensions['length']
@@ -41,16 +41,21 @@ def run():
             sphere_max=max(sphere_max,abs(max(0.,actual)-exact))
         counts[kind]+=1
         if (i+1)%10000==0:print('CUBE4',i+1,'max_error_mm',maximum*1000,flush=True)
-    save(OUT/'CUBE/CUBE4.json',dict(samples=count,counts=counts,
+    destination=OUT/'CUBE'/('CUBE4_libFCL.json' if reference_v2 else 'CUBE4.json')
+    if destination.exists():raise RuntimeError('Do not overwrite a completed numerical trial')
+    save(destination,dict(samples=count,counts=counts,
         maximum_unsigned_error_m=maximum,analytic_sphere_AABB_max_error_m=sphere_max,
         cylinder_reference_Hausdorff_bound_m=float(mesh_error),worst=worst,
         passed=maximum<=1e-5 and sphere_max<=1e-5,
         implementation='Native OBB/flatCylinder/Sphere versus Box convex FCL query',
-        reference='Separate12-triangle boxes,1024-sided capped-cylinder meshes, analytic sphere/AABB',
+        reference='Independent libFCL exact Box/Cylinder/Sphere versus Box' if reference_v2 else 'Separate12-triangle boxes,1024-sided capped-cylinder meshes, analytic sphere/AABB',
         reference_library=str(library),reference_library_sha256=sha(library),
-        reference_approximation='Cylinder mesh is inscribed; its geometric approximation error is explicitly bounded. Boxes/spheres exact; both numerical FCL queries share a library but different geometric representations.',
+        reference_approximation='No tessellation; different libFCL and HPP-FCL implementations' if reference_v2 else 'Cylinder mesh is inscribed; its geometric approximation error is explicitly bounded. Boxes/spheres exact; both numerical FCL queries share a library but different geometric representations.',
         negative_distance_policy='Online negative always rejects; max(0,d) is unsigned solid separation for this comparison only',
         seed=2026112620,catalogs=32,near_configuration_fraction=.5,began_wall_ns=began,ended_wall_ns=time.time_ns(),source_sha256=sha(__file__)))
 
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--reference-v2',action='store_true')
+    args=parser.parse_args();run(reference_v2=args.reference_v2)
