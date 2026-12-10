@@ -78,5 +78,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(all(i<static for i,c in enumerate(calls) if c[0]=='smoke29.py'))
         self.assertFalse(any('dedup' in str(c) for c in calls))
 
+    def test_only_exact_waiting_validator_ancestor_exempt_not_siblings(self):
+        import host_monitor as h
+        base=Path(h.__file__).parent
+        rows=[dict(pid=100,ppid=90,state='S',cmdline='/usr/bin/python3 -u '+str(base/'run_task29.py')+' CLEAN 0 --attempt 1'),
+              dict(pid=90,ppid=80,state='S',cmdline='/usr/bin/python3 -u '+str(base/'validate32.py')),
+              dict(pid=200,ppid=90,state='R',cmdline='/usr/bin/python3 other.py')]
+        reviewed={'validate32.py':h.sha(base/'validate32.py')}
+        self.assertEqual(h.owned_schedulers(rows,100,reviewed),{90})
+        self.assertNotIn(200,h.owned_schedulers(rows,100,reviewed))
+        for replacement in ['REF 0','CLEAN 1']:
+            bad=[dict(r) for r in rows]
+            bad[0]['cmdline']=bad[0]['cmdline'].replace('CLEAN 0',replacement)
+            self.assertEqual(h.owned_schedulers(bad,100,reviewed),set())
+        for replacement in ['R','T']:
+            bad=[dict(r) for r in rows];bad[1]['state']=replacement
+            self.assertEqual(h.owned_schedulers(bad,100,reviewed),set())
+        self.assertEqual(h.owned_schedulers(rows,100,{'validate32.py':'changed'}),set())
+
 
 if __name__=='__main__':unittest.main()

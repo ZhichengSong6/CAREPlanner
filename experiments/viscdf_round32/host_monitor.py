@@ -21,6 +21,19 @@ def owned_schedulers(rows,owner,reviewed=None):
             return values
         except ValueError:return []
     args=argv(current);base=Path(__file__).resolve().parent
+    # The audited Round32 validator synchronously waits for exactly the
+    # R-CLEAN child here. Permit that ancestor itself, never its other children.
+    # A same-name process, changed script, extra argument or another cohort
+    # receives no exemption from the independent-computation census.
+    if len(args)>=4 and Path(args[1]).resolve()==base/'run_task29.py' and args[2:4]==['CLEAN','0']:
+        parent=bypid.get(current['ppid'])
+        if parent is None or parent['state']!='S':return set()
+        a=argv(parent);script=base/'validate32.py'
+        if reviewed is None:
+            reviewed={r['file']:r['sha256']for r in json.loads((OUT/'DA/runtime_review.json').read_text())['rows']}
+        if len(a)==2 and Path(a[1]).resolve()==script and reviewed.get(script.name)==sha(script):
+            return {parent['pid']}
+        return set()
     if len(args)<4 or Path(args[1]).resolve()!=base/'f1_task31.py':return set()
     cohort,index=args[2:4]
     try:index=int(index)

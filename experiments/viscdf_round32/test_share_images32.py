@@ -1,5 +1,8 @@
 import tempfile
 import unittest
+import sys
+import types
+from unittest.mock import patch
 from pathlib import Path
 from common32 import sha,save
 from share_images32 import replace_copy,same_static_file,closed
@@ -31,6 +34,37 @@ class ImageTests(unittest.TestCase):
             self.assertTrue(closed(root))
             save(root/'smoke_result.json',{'qualified':False,'checks':{'child_completed':True}})
             self.assertFalse(closed(root))
+
+    def test_new_window_shares_only_exact_static_matches(self):
+        import share_images32 as module
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);out=root/'output';images=root/'images';tag='c642test'
+            private=root/'.runtime_tmp'/tag;runtime=private/'baseline/fixed/runtime'
+            store=images/'build';folder=out/'windows'/tag
+            for base in (runtime,store):
+                (base/'src').mkdir(parents=True)
+                (base/'src/actor.py').write_bytes(b'same')
+                (base/'src/variant.py').write_bytes(b'original')
+            (runtime/'src/variant.py').write_bytes(b'window variant')
+            (runtime/'outputs').mkdir();raw=runtime/'outputs/raw.bin';raw.write_bytes(b'raw evidence')
+            rows={}
+            for p in (store/'src').glob('*.py'):
+                rows[p.relative_to(store).as_posix()]=dict(sha256=sha(p))
+            save(store/'image_manifest.json',dict(build='build',files=rows))
+            save(folder/'prepared.json',dict(folder=str(private),native_manifest_sha256='build'))
+            save(folder/'launch_return.json',dict(classification=dict(ended=True)))
+            before=sha(folder/'prepared.json')
+            with patch.object(module,'ROOT',root),patch.object(module,'OUT',out), \
+                 patch.object(module,'IMAGES',images), \
+                 patch.dict(sys.modules,{'host_control':types.SimpleNamespace(gz_processes=lambda:[])}):
+                result=module.share_new(tag)
+                self.assertEqual(result['matched_files'],1)
+                self.assertEqual(result['private_variants_retained'],1)
+                self.assertEqual(module.share_new(tag),result)
+            self.assertTrue((runtime/'src/actor.py').is_symlink())
+            self.assertFalse((runtime/'src/variant.py').is_symlink())
+            self.assertEqual(raw.read_bytes(),b'raw evidence')
+            self.assertEqual(sha(folder/'prepared.json'),before)
 
 
 if __name__=='__main__':unittest.main()
