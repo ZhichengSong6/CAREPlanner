@@ -91,5 +91,9 @@ def export(tag):
     print('F2_DECISION_METRICS',tag,len(rows),out['native_request_bindings'],out['consumed_region_map_bindings'],flush=True)
     return out
 
+if __name__=='__main__'and '--infrastructure-check'in __import__('sys').argv:
+    from infrastructure_check31 import entry
+    entry('f2_metrics32',__import__('sys').argv[1:]);raise SystemExit(0)
+
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('tag');a=p.parse_args();export(a.tag)

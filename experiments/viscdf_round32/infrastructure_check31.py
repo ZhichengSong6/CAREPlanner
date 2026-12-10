@@ -3,6 +3,7 @@ import importlib,inspect,sys,tempfile
 from common31 import *
 
 FUNCTIONS={
+ 'f2_metrics32':('export',lambda a:((a[0],),{})),
  'finalize_window':('run',lambda a:((a[0],),dict(closed_review='--closed-review'in a))),
  'f1_finalize31':('run',lambda a:((a[0],),dict(closed_review='--closed-review'in a))),
  'bind_capture31':('bind',lambda a:((a[0],),{})),
@@ -20,6 +21,7 @@ def entry(name,arguments):
     # Import the same local dependencies before a live run, without entering
     # scoring loops that require physics/ROS data not produced until a window.
     dependencies={
+      'f2_metrics32':['common31'],
       'f1_finalize31':['window_score','online_viscdf_audit','rehearsal_qualification','window_storage','qualify_records','decision_export29'],
       'finalize_window':['window_score','online_viscdf_audit','rehearsal_qualification','window_storage','qualify_records','decision_export29'],
       'bind_capture31':[], 'attribution29':[],
@@ -58,6 +60,7 @@ def verify(prepared,row):
        ('host_monitor',[str(folder),str(os.getpid())]),('planner_trace_observer29',[tag]),
        ('f1_finalize31'if row.get('f1_features')else'finalize_window',[tag,'--closed-review']),('bind_capture31',[tag]),
        ('attribution29',[tag]),('retention29',[tag])]
+    if row.get('incremental_variant'):commands.append(('f2_metrics32',[tag]))
     evidence=[]
     gpu=subprocess.run([str(PRODUCTION_GPU_PYTHON),'-c','import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'],cwd=os.getcwd(),capture_output=True,text=True,check=True)
     for name,args in commands:
