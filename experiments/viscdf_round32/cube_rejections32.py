@@ -74,12 +74,13 @@ def replay(batch,poses,kernel):
         witness=witness,occupied_pairs=int(np.count_nonzero(sources==1)))
 
 
-def run():
-    poses=Poses();kernel=NativeCubes();windows=[]
+def run(production_flags=False):
+    from common32 import TMP
+    poses=Poses();kernel=NativeCubes(TMP/'CUBE/cube_kernel32_production_flags.so' if production_flags else None);windows=[]
     for path in sorted((R31/'P3/rejection_truth').glob('c*.json')):
         truth=json.loads(path.read_text())
         if 'summary' not in truth:continue
-        tag=truth['summary']['tag'];target=OUT/'CUBE/rejection_windows'/(tag+'.json')
+        tag=truth['summary']['tag'];target=OUT/'CUBE'/('rejection_windows_production_flags' if production_flags else 'rejection_windows')/(tag+'.json')
         if target.exists():windows.append(json.loads(target.read_text()));continue
         data,source=batches(tag,truth['summary']['capture_sha256']);rows=[]
         for original in truth['rows']:
@@ -103,11 +104,15 @@ def run():
     if len(rows)!=2289:raise RuntimeError('Historical denominator differs')
     classes=collections.Counter(r['classification'] for r in rows)
     if classes['voxel_inflation']!=1547:raise RuntimeError('Registered voxel denominator differs')
-    save(OUT/'CUBE/CUBE2_delta0.json',dict(rejections=len(rows),classes=dict(classes),
+    save(OUT/'CUBE'/('CUBE2_delta0_production_flags.json' if production_flags else 'CUBE2_delta0.json'),dict(rejections=len(rows),classes=dict(classes),
         delta_m=0.,diagnostic_upper_limit_on_possible_accepts_for_any_nonnegative_delta=True,
         counts={name:dict(total=count,reversed=sum(r['delta0_retained_final_predicate_pass'] for r in rows if r['classification']==name)) for name,count in classes.items()},
         pose_library=str(poses.library),pose_library_sha256=sha(poses.library),
+        candidate_library=str(kernel.library),candidate_library_sha256=sha(kernel.library),
         not_online_qualification=True,no_new_scene_or_saved_path_used_by_planner=True))
 
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--production-flags',action='store_true')
+    args=parser.parse_args();run(production_flags=args.production_flags)

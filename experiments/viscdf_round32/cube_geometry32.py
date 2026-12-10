@@ -8,8 +8,9 @@ from common32 import TMP
 
 
 class NativeCubes:
-    def __init__(self):
-        self.lib=ct.CDLL(str(TMP/'CUBE/cube_kernel32.so'))
+    def __init__(self,library=None):
+        self.library=library or TMP/'CUBE/cube_kernel32.so'
+        self.lib=ct.CDLL(str(self.library))
         arr=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS')
         self.lib.cube_distances32.argtypes=[arr,ct.c_int,arr,ct.c_int,ct.c_double,arr]
         self.lib.cube_error32.restype=ct.c_char_p

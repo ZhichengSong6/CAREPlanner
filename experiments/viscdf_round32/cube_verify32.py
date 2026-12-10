@@ -11,8 +11,8 @@ from common32 import OUT,TMP,sha,save,time
 from cube_geometry32 import NativeCubes
 
 
-def run(reference_v2=False):
-    kernel=NativeCubes();rng=np.random.default_rng(2026112620)
+def run(reference_v2=False,production_flags=False):
+    kernel=NativeCubes(TMP/'CUBE/cube_kernel32_production_flags.so' if production_flags else None);rng=np.random.default_rng(2026112620)
     library=TMP/'CUBE'/('cube_reference32_v2.so' if reference_v2 else 'cube_reference32.so');ref=ct.CDLL(str(library))
     array=np.ctypeslib.ndpointer(np.float64,flags='C_CONTIGUOUS')
     ref.cube_reference32.argtypes=[ct.c_int,array,array,array,array]
@@ -41,13 +41,14 @@ def run(reference_v2=False):
             sphere_max=max(sphere_max,abs(max(0.,actual)-exact))
         counts[kind]+=1
         if (i+1)%10000==0:print('CUBE4',i+1,'max_error_mm',maximum*1000,flush=True)
-    destination=OUT/'CUBE'/('CUBE4_libFCL.json' if reference_v2 else 'CUBE4.json')
+    destination=OUT/'CUBE'/('CUBE4_production_flags.json' if production_flags else 'CUBE4_libFCL.json' if reference_v2 else 'CUBE4.json')
     if destination.exists():raise RuntimeError('Do not overwrite a completed numerical trial')
     save(destination,dict(samples=count,counts=counts,
         maximum_unsigned_error_m=maximum,analytic_sphere_AABB_max_error_m=sphere_max,
         cylinder_reference_Hausdorff_bound_m=float(mesh_error),worst=worst,
         passed=maximum<=1e-5 and sphere_max<=1e-5,
         implementation='Native OBB/flatCylinder/Sphere versus Box convex FCL query',
+        candidate_library=str(kernel.library),candidate_library_sha256=sha(kernel.library),
         reference='Independent libFCL exact Box/Cylinder/Sphere versus Box' if reference_v2 else 'Separate12-triangle boxes,1024-sided capped-cylinder meshes, analytic sphere/AABB',
         reference_library=str(library),reference_library_sha256=sha(library),
         reference_approximation='No tessellation; different libFCL and HPP-FCL implementations' if reference_v2 else 'Cylinder mesh is inscribed; its geometric approximation error is explicitly bounded. Boxes/spheres exact; both numerical FCL queries share a library but different geometric representations.',
@@ -57,5 +58,5 @@ def run(reference_v2=False):
 
 if __name__=='__main__':
     import argparse
-    parser=argparse.ArgumentParser();parser.add_argument('--reference-v2',action='store_true')
-    args=parser.parse_args();run(reference_v2=args.reference_v2)
+    parser=argparse.ArgumentParser();parser.add_argument('--reference-v2',action='store_true');parser.add_argument('--production-flags',action='store_true')
+    args=parser.parse_args();run(reference_v2=args.reference_v2,production_flags=args.production_flags)
