@@ -14,7 +14,7 @@ def frozen():
 def run():
     base=Path(__file__).resolve().parent;labels=json.loads((OUT/'DA/classifications.json').read_text());old=json.loads((OUT/'bootstrap31.json').read_text())['records'];enrolled={(WORKTREE/Path(r['destination'])).resolve().relative_to(base).as_posix():r for r in old};rows=[];unknown=[]
     for p in sorted(base.rglob('*')):
-        if not p.is_file()or'__pycache__'in p.parts or p.suffix not in('.py','.sh','.cpp'):continue
+        if not p.is_file()or'__pycache__'in p.parts or p.suffix not in('.py','.sh','.cpp','.hpp','.inc'):continue
         rel=p.relative_to(base).as_posix();text=p.read_text();parent=enrolled.get(rel);hunks=[]
         if p.suffix=='.py':ast.parse(text)
         if parent:

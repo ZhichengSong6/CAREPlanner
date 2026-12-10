@@ -2,6 +2,8 @@
 import argparse,subprocess,sys,shutil
 from common31 import *
 GATES=['paths32.json','paths_config31.py','common31.py','common30.py','round26_common.py','audit31.py','gate31.py','register_windows.py','static29.py','start29.py','host_control.py','host_monitor.py','readiness_pipe.py','check_readiness_pipe.py','freshness29.py','harness/round25_windows.py','harness/round22_prearm.py','run_task29.py','smoke29.py','p0_driver31.py','validate32.py','aux31.py']
+GATES += ['f1_deploy31.py','f1_smoke31.py','f1_task31.py','f2_deploy32.py','infrastructure_check31.py']
+
 def paper36():
     # Compatibility entry/file name; evidence contains58, not36.
     p=OUT/'DK/paper_rechecks/after/completed.json'
@@ -16,6 +18,8 @@ def paper36():
         independent_numeric_replay_sha256=sha(p),compatibility_filename='paper36.json')
     save(OUT/'AUX/paper36.json',value);print('HISTORICAL58_SHA_PASS',flush=True);return value
 def fixture():
+    for name in ('test_escape_binding32.py','test_f2_deployment32.py'):
+        subprocess.run([sys.executable,str(Path(__file__).with_name(name))],cwd=os.getcwd(),check=True)
     scratch();from audit31 import run as audit
     audit()
     from dedup31 import test as dedup_test

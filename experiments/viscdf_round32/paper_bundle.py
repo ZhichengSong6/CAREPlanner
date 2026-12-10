@@ -59,7 +59,7 @@ def prepare(round_number,tag):
         if p.name not in('minimum_raw_manifest.json',):add(p,'window/'+p.name)
     for name in ('physics.bin','physical_distances.npz','arm_events.jsonl','initial_native_state.npy','host_census.jsonl','readiness_membership.jsonl'):
         add(folder/name,'window/'+name)
-    for sub in ('command_audit','viscdf_audit','sensor_write_audit'):
+    for sub in ('command_audit','viscdf_audit','sensor_write_audit','f2_escape_audit'):
         for p in(folder/sub).glob('*'):add(p,'window/'+sub+'/'+p.name)
     for p in(root/'VisCDF_online'/tag).glob('*'):add(p,'optics/'+p.name)
     for p in(root/'windows/timing'/tag).glob('*'):add(p,'timing/'+p.name)

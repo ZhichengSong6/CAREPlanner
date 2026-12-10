@@ -54,6 +54,9 @@ def enrollment():
     print('F1_ENROLLED',len(configs),'smokes',len(plans),'formal',flush=True)
 
 def setup(cohort):
+    if cohort.startswith('F2_'):
+        from f2_deploy32 import setup as incremental_setup
+        return incremental_setup(cohort)
     assert cohort.startswith('F1_');os.environ.update(CARE_ROUND25_COHORT=cohort,CARE_FILE_OPEN_AUDIT='false')
     reference=json.loads((OUT/'windows'/json.loads((OUT/'P0/qualified.json').read_text())['rehearsal']/'prepared.json').read_text())['environment']
     for key in ('DISPLAY','XAUTHORITY','CARE_RENDERER'):
@@ -85,6 +88,9 @@ def setup(cohort):
     round22_runtime.install_goal_observer=goal_observer
 
 def prepare(cohort,index,attempt):
+    if cohort.startswith('F2_'):
+        from f2_deploy32 import prepare as incremental_prepare
+        return incremental_prepare(cohort,index,attempt)
     setup(cohort)
     from register_windows import register
     from harness.round25_windows import prepare as make

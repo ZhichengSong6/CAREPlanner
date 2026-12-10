@@ -5,6 +5,23 @@ def conditions(*,rehearsal,p0,smokes,static,paper,auxiliary,contact,line_stop,pe
     for ok,msg in[(not test,'test windows forbidden'),(not contact,'contact stop'),(not line_stop,'deployment line stopped'),(not pending,'unclassified prior launch'),(formal<185 and nonformal<30,'quota exhausted'),(smokes,'16 smoke qualification missing'),(static,'static precheck missing'),(paper,'historical58 SHA check missing'),(auxiliary,'auxiliary offline regressions/freeze missing'),(disk_good,'disk monitor not current'),(bytes_used is not None and bytes_used+14e9<=100e9,'14GB reserve unavailable'),(p0 or rehearsal=='R-CLEAN','P0 qualification missing')]:
         if not ok:reasons.append(msg)
     return reasons
+def scientific_smokes(row,record,out):
+    """Same original16 receipts, namespaced by the enrolled scientific build."""
+    variant=row.get('incremental_variant','F1')
+    if variant not in ('F1','F2_1','F2_3','F2_4','F2_5'):return False
+    path=out/variant/'deployment_qualified.json'
+    if not path.exists():return False
+    proof=json.loads(path.read_text())
+    if not proof.get('qualified') or proof.get('native_manifest_sha256')!=record['native_manifest_sha256']:return False
+    rows=proof.get('rows',[])
+    if {r['index']for r in rows}!=set(range(16)) or not all(r['qualified']for r in rows):return False
+    for item in rows:
+        actual=out/variant/'SMOKE'/(str(item['index'])+'.json')
+        if not actual.exists():return False
+        detail=json.loads(actual.read_text())
+        if not detail.get('qualified') or detail.get('native_manifest_sha256')!=record['native_manifest_sha256']:return False
+    return True
+
 def check(record):
     from launch_evidence import counts
     from disk_accounting import reasons as disk_reasons
@@ -15,14 +32,7 @@ def check(record):
     def good(p):return p.exists()and json.loads(p.read_text()).get('qualified')is True
     smoke=True
     if row.get('f1_features'):
-        p=OUT/'F1/deployment_qualified.json'
-        smoke=good(p)
-        if smoke:
-            proof=json.loads(p.read_text())
-            smoke=proof['native_manifest_sha256']==record['native_manifest_sha256']and{r['index']for r in proof['rows']}==set(range(16))and all(r['qualified']for r in proof['rows'])
-            for item in proof['rows']:
-                actual=OUT/'F1/SMOKE'/(str(item['index'])+'.json')
-                smoke=smoke and good(actual)and json.loads(actual.read_text())['native_manifest_sha256']==record['native_manifest_sha256']
+        smoke=scientific_smokes(row,record,OUT)
     else:
         for profile in register('SMOKE'):
             p=OUT/'SMOKE/qualified'/('%s_%02d.json'%(profile['report_stack'],profile['generated_scene_index']))

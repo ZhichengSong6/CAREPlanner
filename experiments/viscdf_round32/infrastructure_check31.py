@@ -69,6 +69,6 @@ def verify(prepared,row):
     reviewed=json.loads((OUT/'DA/runtime_review.json').read_text())
     receipt=dict(qualified=True,wall_ns=time.time_ns(),cwd=os.getcwd(),tag=tag,native_manifest_sha256=sha(manifest),path_config_sha256=sha(CONFIG_FILE),auxiliary_sources={r['file']:r['sha256']for r in reviewed['rows']},input_files=[dict(file=str(p),sha256=sha(p))for p in files],output_directories=[writable(p)for p in destinations],actual_entry_calls=evidence,
         production_GPU_preflight=gpu.stdout.strip(),scope='Actual registry/prepare/readiness installation/planner trace patch/launch gates and production CUDA preflight exercised. Each auxiliary entry imported and validated real argument binding; post-window numerical scoring is deferred until its real producer data exist.',Gazebo_started=False,arm_count=0,motion_count=0,counts_as_start=False)
-    path=OUT/'F1/checks/full_chain'/('run_'+str(receipt['wall_ns'])+'.json');save(path,receipt)
+    path=OUT/row.get('incremental_variant','F1')/'checks/full_chain'/('run_'+str(receipt['wall_ns'])+'.json');save(path,receipt)
     print('F1_FULL_CHAIN_DRYRUN_PASS',os.getcwd(),tag,flush=True)
     return receipt

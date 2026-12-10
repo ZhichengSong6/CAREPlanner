@@ -17,15 +17,18 @@ def trace_qualification():
     return value
 
 def check_f1(prepared):
-    if(OUT/'F1/deployment_line_stop.json').exists():raise RuntimeError('F1 deployment line stopped')
+    registry=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registry['rows'][prepared['index']]
+    variant=row.get('incremental_variant','F1')
+    assert variant in ('F1','F2_1','F2_3','F2_4','F2_5')
+    if(OUT/variant/'deployment_line_stop.json').exists():raise RuntimeError('Scientific deployment line stopped')
     from common31 import sha
     from gate31 import check
-    deployment=json.loads((OUT/'F1/deployment_qualified.json').read_text());assert deployment['qualified']
+    deployment=json.loads((OUT/variant/'deployment_qualified.json').read_text());assert deployment['qualified']
     assert deployment['native_manifest_sha256']==prepared['native_manifest_sha256']
     registry=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registry['rows'][prepared['index']]
-    assert row['user_stack']=='F1'and row['f1_features']
+    assert row['user_stack']==variant and row['f1_features']
     if not row.get('rehearsal'):
-        rh=json.loads((OUT/'qualification/RH_F1.json').read_text());assert rh['qualified']and rh['native_manifest_sha256']==prepared['native_manifest_sha256']
+        rh=json.loads((OUT/'qualification'/('RH_'+variant+'.json')).read_text());assert rh['qualified']and rh['native_manifest_sha256']==prepared['native_manifest_sha256']
     return check(prepared)
 
 def run(cohort,index,attempt=1,dry_run=False):
@@ -63,7 +66,8 @@ def run(cohort,index,attempt=1,dry_run=False):
     from common31 import sha
     reviewed=json.loads((OUT/'DA/runtime_review.json').read_text())
     sources={r['file']:r['sha256']for r in reviewed['rows']}
-    proofs=[json.loads(p.read_text())for p in(OUT/'F1/checks/full_chain').glob('*.json')]
+    variant=row.get('incremental_variant','F1')
+    proofs=[json.loads(p.read_text())for p in(OUT/variant/'checks/full_chain').glob('*.json')]
     assert{str(ROOT),str(WORKTREE)}.issubset({r['cwd']for r in proofs if r['qualified']and r['native_manifest_sha256']==prepared['native_manifest_sha256']and r['path_config_sha256']==sha(CONFIG_FILE)and r.get('auxiliary_sources')==sources}),'Current auxiliary version needs two-CWD full-chain dry run before launch'
     entry=dict(tag=tag,index=index,cohort=cohort,attempt=attempt,wall_ns=time.time_ns(),rehearsal=row.get('rehearsal',False),disk=gate['disk'])
     from host_control import allocation
