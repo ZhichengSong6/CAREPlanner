@@ -33,7 +33,7 @@ def run():
             root=STUDY/'viscdf_round29'
             for old in (root/'windows').glob('*/result.json'):
                 historical=json.loads(old.read_text())
-                if historical.get('generated_scene_index')==entry['scene'] and historical.get('user_stack',historical.get('stack','F0L'))=='F0L':
+                if old.parent.name.startswith('c639g%02d'%entry['scene']) and historical.get('generated_scene_index')==entry['scene'] and historical.get('user_stack',historical.get('stack','F0L'))=='F0L':
                     value,source=result(root,old.parent.name);entry['historical'].append(dict(round=29,tag=old.parent.name,reached=value['reached'],arrival_sim_s=value['arrival_sim_s'],RTF_median=value.get('RTF_median'),RTF_min=value.get('RTF_min'),source=source))
         else:
             root=STUDY/'viscdf_round26'
