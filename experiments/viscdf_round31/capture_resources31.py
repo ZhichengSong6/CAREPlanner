@@ -30,7 +30,7 @@ def storage():
     return value
 
 def end():
-    joined=json.loads((OUT/'P9/jobs_joined.json').read_text());assert joined['all_registered_research_and_postprocessing_joined']
+    joined=json.loads((OUT/'P9/jobs_joined.json').read_text());assert joined['all_upstream_research_and_postprocessing_joined']
     begin=json.loads((OUT/'bootstrap31.json').read_text())['wall_ns'];cutoff=time.time_ns();journal=STUDY/'viscdf_round23/disk_v2/every_2s.jsonl';target=OUT/'P9/disk_samples_round31.jsonl.gz'
     n=0;peak=None;first=last=None;gaps=[];scan_age=[];prefix=hashlib.sha256();prefix_bytes=0
     with journal.open('rb')as source,target.open('wb')as raw,gzip.GzipFile(filename='',fileobj=raw,mode='wb',mtime=0)as out:
@@ -47,7 +47,7 @@ def end():
             if row.get('whole_scan_age_s')is not None:scan_age.append(row['whole_scan_age_s'])
     assert n and peak
     live=json.loads((STUDY/'viscdf_round23/disk_v2/live.json').read_text())
-    value=dict(wall_ns=cutoff,round_start_wall_ns=begin,samples=n,initial=first,last=last,peak=peak,max_heartbeat_gap_s=max(gaps),heartbeat_gaps_over4s=sum(v>4 for v in gaps),max_completed_whole_scan_age_s=max(scan_age),project_upper_bytes=live['project_upper_bytes'],monitor_sample_wall_ns=live['wall_ns'],end_launch_reserve_pass=live['project_upper_bytes']+14e9<=100e9,sample_archive=str(target),sample_archive_sha256=sha(target),source_journal=str(journal),source_prefix_bytes=prefix_bytes,source_prefix_sha256=prefix.hexdigest(),resident_monitor_left_running=True,all_research_joined=True,scope='Administrative end snapshot after all research joins, before final paper reconstruction. Permanent monitor is intentionally retained; no pre-start threshold is relaxed.',source_sha256=sha(__file__))
+    value=dict(wall_ns=cutoff,round_start_wall_ns=begin,samples=n,initial=first,last=last,peak=peak,max_heartbeat_gap_s=max(gaps),heartbeat_gaps_over4s=sum(v>4 for v in gaps),max_completed_whole_scan_age_s=max(scan_age),project_upper_bytes=live['project_upper_bytes'],monitor_sample_wall_ns=live['wall_ns'],end_launch_reserve_pass=live['project_upper_bytes']+14e9<=100e9,sample_archive=str(target),sample_archive_sha256=sha(target),source_journal=str(journal),source_prefix_bytes=prefix_bytes,source_prefix_sha256=prefix.hexdigest(),resident_monitor_left_running=True,all_upstream_research_joined=True,scope='Administrative end snapshot after upstream research joins, before final paper reconstruction. Permanent monitor is intentionally retained; no pre-start threshold is relaxed.',source_sha256=sha(__file__))
     save(OUT/'P9/resource_snapshot.json',value);print('ROUND31_RESOURCE_END',live['project_upper_bytes']/1e9,'GB','heartbeat_max',max(gaps),flush=True);return value
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--end',action='store_true');a=p.parse_args();end()if a.end else storage()

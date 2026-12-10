@@ -13,7 +13,7 @@ def run(rebuild=True,final=False):
         joined_path=OUT/'P9/jobs_joined.json'
         if not joined_path.exists():raise RuntimeError('Final mode blocked: registered Round31 research/postprocessing jobs are not joined')
         joined=json.loads(joined_path.read_text())
-        assert joined['all_registered_research_and_postprocessing_joined']
+        assert joined['all_upstream_research_and_postprocessing_joined']
         assert json.loads((OUT/'DEVB/postprocessing.json').read_text())['status']=='complete'
     if rebuild:
         from rebuild36_31 import run as old
@@ -109,7 +109,7 @@ def run(rebuild=True,final=False):
     if devb['status']=='generator_or_registered_postprocessor_pending':missing.append('dev-B final joined/qualified corpus pending')
     missing.extend(['dev-B online evaluation not executed because of P0 maintenance stage cap','Full native trigger-to-result wall latency, complete query/consumed-map binding, and successful occupied-QP application counts unavailable','Live diagnostic callback-sequence equivalence not established; logging-only source audit and identical-input guard replay retained'])
     missing.extend(['V25 and19-window bridge cancelled by user; all retained model evidence isV1','No test windows this round; amendment remains a draft requiring user approval'])
-    table('completion',dict(status='Closed under registered stop branches; research/postprocessing jobs joined'if final else'Evidence snapshot; no unfinished experiment declared complete',final_report_mode=final,missing=missing,all_original36_SHA_unchanged=True,no_test_windows=True))
+    table('completion',dict(status='Upstream input producers joined; paper reconstruction finished for this invocation. Root final response must wait for collector exit.'if final else'Evidence snapshot; no unfinished experiment declared complete',final_report_mode=final,missing=missing,all_original36_SHA_unchanged=True,no_test_windows=True))
     if final:table('research_jobs_joined',read(OUT/'P9/jobs_joined.json'))
     for p in sorted(HERE.glob('*.py')):source(p)
     for p in(HERE/'F1_source').rglob('*'):
