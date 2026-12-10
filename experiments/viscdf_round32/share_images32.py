@@ -152,6 +152,53 @@ def apply():
     print('CLOSED_IMAGES_SHARED',len(value['operations']),freed/1e9,'gross_GB',flush=True)
 
 
+def share_new(tag):
+    """Reuse one build image for a NEW, ended Round32 private mirror only."""
+    from host_control import gz_processes
+    if gz_processes():raise RuntimeError('Simulation active; no static sharing')
+    if not tag.startswith('c642'):raise RuntimeError('New-round mirrors only')
+    folder=OUT/'windows'/tag
+    if not closed(folder):raise RuntimeError('New mirror is not closed')
+    done=OUT/'DK/new_window_images'/(tag+'.json')
+    if done.exists():return json.loads(done.read_text())
+    prepared=json.loads((folder/'prepared.json').read_text())
+    private=Path(prepared['folder'])
+    if private!=ROOT/'.runtime_tmp'/tag:raise RuntimeError('Unexpected private root')
+    runtime=private/'baseline/fixed/runtime';store=IMAGES/prepared['native_manifest_sha256']
+    manifest=store/'image_manifest.json'
+    if not manifest.exists():
+        index={}
+        for name in ('src','devel','scripts'):
+            for p in sorted((runtime/name).rglob('*')):
+                if p.is_symlink() or not p.is_file() or '__pycache__' in p.parts or p.suffix in ('.pyc','.log'):continue
+                rel=p.relative_to(runtime).as_posix();s=p.stat();target=store/rel
+                target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
+                if not same_static_file(p,target):raise RuntimeError('New canonical bytes differ')
+                index[rel]=dict(sha256=sha(p),bytes=s.st_size,mode=stat.S_IMODE(s.st_mode),uid=s.st_uid,gid=s.st_gid)
+        save(manifest,dict(build=prepared['native_manifest_sha256'],files=index,immutable=True))
+    data=json.loads(manifest.read_text())
+    if data['build']!=prepared['native_manifest_sha256']:raise RuntimeError('Image/build mismatch')
+    original={str(p):sha(p) for p in folder.glob('*.json')}
+    rows=[];variants=0;released=0
+    for rel,item in data['files'].items():
+        source=runtime/rel;target=store/rel
+        if not source.is_file() or source.is_symlink():continue
+        if sha(target)!=item['sha256']:raise RuntimeError('Immutable image changed')
+        if not same_static_file(source,target):variants+=1;continue
+        rows.append(dict(file=str(source),target=str(target),sha256=item['sha256']))
+    plan=OUT/'DK/new_window_images'/(tag+'.plan.json')
+    save(plan,dict(tag=tag,prepared_sha256=sha(folder/'prepared.json'),rows=rows,
+         canonical_manifest_sha256=sha(manifest),original_evidence=original))
+    for row in rows:released+=replace_copy(row['file'],row['target'],row['sha256'],ROOT)
+    if any(sha(p)!=h for p,h in original.items()):raise RuntimeError('Closed evidence changed')
+    result=dict(tag=tag,qualified=True,plan_sha256=sha(plan),matched_files=len(rows),
+         private_variants_retained=variants,gross_old_allocated_released_bytes=released,
+         native_build_sha256=prepared['native_manifest_sha256'],hardlinks_created=0,
+         original_paths_and_SHA_preserved=True,raw_capture_files_touched=False)
+    save(done,result);print('NEW_WINDOW_IMAGE_SHARED',tag,len(rows),flush=True)
+    return result
+
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['plan','apply']);a=p.parse_args()
-    (plan if a.action=='plan'else apply)()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['plan','apply','new']);p.add_argument('tag',nargs='?');a=p.parse_args()
+    share_new(a.tag) if a.action=='new' else (plan if a.action=='plan'else apply)()
