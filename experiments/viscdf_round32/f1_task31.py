@@ -19,7 +19,7 @@ def trace_qualification():
 def check_f1(prepared):
     registry=json.loads(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']).read_text());row=registry['rows'][prepared['index']]
     variant=row.get('incremental_variant','F1')
-    assert variant in ('F1','F2_1','F2_3','F2_4','F2_5')
+    assert variant in ('F1','F2_1','F2_1r1','F2_3','F2_4','F2_5')
     if(OUT/variant/'deployment_line_stop.json').exists():raise RuntimeError('Scientific deployment line stopped')
     from common31 import sha
     from gate31 import check

@@ -4,7 +4,7 @@ from common31 import *
 HERE=Path(__file__).resolve().parent
 
 def configure(variant):
-    if variant not in ('F2_1','F2_3','F2_4','F2_5'):raise ValueError(variant)
+    if variant not in ('F2_1','F2_1r1','F2_3','F2_4','F2_5'):raise ValueError(variant)
     import f1_build31 as b
     b.OVERLAY=HERE/'F2_source'/variant
     b.locations=lambda name:(TMP/name,OUT/name)

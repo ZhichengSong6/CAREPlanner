@@ -26,5 +26,26 @@ int main() {
   MonotoneProof rotation(curved,1.,4096,active);auto rr=rotation.prove({a,z},{});
   assert(rr.accepted && rr.first>=.005 && rr.last>rr.first);
   MonotoneProof reversed(curved,1.,4096,active);assert(!reversed.prove({z,a},{}).accepted);
+  // An already executed reference prefix is not a commanded actual->old-q
+  // bridge. The live suffix is proved separately from fresh measured progress.
+  V current=zero,reference=zero,future=zero;current[0]=.004;reference[0]=.002;future[0]=.03;
+  MonotoneProof fictitious(linear,1.);assert(!fictitious.prove({current,reference,future},{}).accepted);
+  MonotoneProof suffix(linear,1.);assert(suffix.prove({reference,future},{},false,false).accepted);
+  V clear=zero,clearer=zero;clear[0]=.03;clearer[0]=.04;
+  MonotoneProof postfloor(linear,1.);assert(postfloor.prove({clear,clearer},{},false,false).accepted);
+  assert(care_f2::noObservedRegression(.009,.008,.008));
+  assert(care_f2::noObservedRegression(.008,.008,.008));
+  assert(!care_f2::noObservedRegression(.0085,.009,.008)); // above floor, but regressed
+  assert(!care_f2::noObservedRegression(.0049,.005,.005));
+  assert(!care_f2::noObservedRegression(std::numeric_limits<double>::quiet_NaN(),.008,.008));
+  setenv("CARE_F2_INITIAL_ESCAPE","true",1);
+  assert(care_f2::initialEscapeEligible(.00730363,.020,true,true));
+  assert(care_f2::initialEscapeEligible(.00793552,.020,true,true));
+  assert(care_f2::initialEscapeEligible(.017,.020,true,true));
+  assert(!care_f2::initialEscapeEligible(.0079,.020,true,false));
+  assert(!care_f2::initialEscapeEligible(.0049,.020,true,true));
+  assert(!care_f2::initialEscapeEligible(.020,.020,true,true));
+  unsetenv("CARE_F2_INITIAL_ESCAPE");
+  assert(!care_f2::initialEscapeEligible(.0079,.020,true,true));
   std::cout<<"ESCAPE_MATH_COUNTEREXAMPLES_AND_REST_BRAKE_PASS\n";
 }

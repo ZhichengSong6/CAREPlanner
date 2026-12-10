@@ -8,7 +8,7 @@ def conditions(*,rehearsal,p0,smokes,static,paper,auxiliary,contact,line_stop,pe
 def scientific_smokes(row,record,out):
     """Same original16 receipts, namespaced by the enrolled scientific build."""
     variant=row.get('incremental_variant','F1')
-    if variant not in ('F1','F2_1','F2_3','F2_4','F2_5'):return False
+    if variant not in ('F1','F2_1','F2_1r1','F2_3','F2_4','F2_5'):return False
     path=out/variant/'deployment_qualified.json'
     if not path.exists():return False
     proof=json.loads(path.read_text())

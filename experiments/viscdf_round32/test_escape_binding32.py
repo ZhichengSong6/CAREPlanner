@@ -3,7 +3,7 @@ import copy,importlib.util,json,math,unittest
 from pathlib import Path
 from types import SimpleNamespace as N
 HERE=Path(__file__).resolve().parent
-spec=importlib.util.spec_from_file_location('escape_binding32',HERE/'F2_source/F2_1/src/egocentric_arm_planner/scripts/escape_binding32.py');b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+spec=importlib.util.spec_from_file_location('escape_binding32',HERE/'F2_source/F2_1r1/src/egocentric_arm_planner/scripts/escape_binding32.py');b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
 class Stamp:
     def __init__(self,n):self.n=n;self.secs=n//10**9;self.nsecs=n%10**9
     def to_nsec(self):return self.n
@@ -82,6 +82,18 @@ class Binding(unittest.TestCase):
             self.assertEqual(published[-1]['audit_content_sha256'],b.content_hash(suffix))
             self.assertEqual(published[-1]['content_sha256'],b.content_hash(c))
             self.assertEqual(actor._shell_commit_valid_locked('{"schema":2}',0,Stamp(0),{}),'legacy')
+
+    def test_actual_commit_event_records_the_published_owner(self):
+        import tempfile,os
+        from unittest.mock import patch
+        c,e,state,v=fixture();c.header.stamp=Stamp(999_000_000)
+        actor=N(_f2_owners={999_000_000:e})
+        with tempfile.TemporaryDirectory()as directory,patch.dict(os.environ,CARE_F2_INITIAL_ESCAPE='true',CARE_F2_ESCAPE_EVIDENCE_FILE=str(Path(directory)/'native')):
+            b.note_committed(actor,c)
+            row=json.loads((Path(directory)/'native_continuity.jsonl').read_text())
+            self.assertEqual(row['event'],'committed_escape')
+            self.assertEqual(row['execution_owner_ns'],'999000000')
+            self.assertEqual(row['content_sha256'],b.content_hash(c))
 
     def test_duplicate_JSON_rejected(self):
         with self.assertRaises(ValueError):json.loads('{"schema":32,"schema":2}',object_pairs_hook=b.unique)

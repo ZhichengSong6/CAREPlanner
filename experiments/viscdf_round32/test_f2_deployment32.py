@@ -11,7 +11,7 @@ class Deployment(unittest.TestCase):
         self.assertEqual(len(old['rows']),16)
         with tempfile.TemporaryDirectory()as temp:
             root=Path(temp)
-            for variant in ('F1','F2_1'):
+            for variant in ('F1','F2_1','F2_1r1'):
                 proof=copy.deepcopy(old);proof['native_manifest_sha256']=variant
                 save(root/variant/'deployment_qualified.json',proof)
                 for r in proof['rows']:
@@ -20,6 +20,7 @@ class Deployment(unittest.TestCase):
                     save(root/variant/'SMOKE'/src.name,row)
             self.assertTrue(scientific_smokes({},dict(native_manifest_sha256='F1'),root))
             self.assertTrue(scientific_smokes(dict(incremental_variant='F2_1'),dict(native_manifest_sha256='F2_1'),root))
+            self.assertTrue(scientific_smokes(dict(incremental_variant='F2_1r1'),dict(native_manifest_sha256='F2_1r1'),root))
             self.assertFalse(scientific_smokes(dict(incremental_variant='F2_1'),dict(native_manifest_sha256='F1'),root))
             path=root/'F2_1/SMOKE/3.json';row=json.loads(path.read_text());row['native_manifest_sha256']='F1';save(path,row)
             self.assertFalse(scientific_smokes(dict(incremental_variant='F2_1'),dict(native_manifest_sha256='F2_1'),root))
