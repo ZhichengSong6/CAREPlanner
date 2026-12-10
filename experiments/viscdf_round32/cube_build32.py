@@ -1,10 +1,22 @@
 """Compile offline CUBE-4 ABI only; no production library is overwritten."""
 import subprocess
+import shlex
 from common32 import OUT,TMP,HERE,sha,save,os,time
 
 
-def run():
+def run(libfcl=False):
     folder=TMP/'CUBE';folder.mkdir(parents=True,exist_ok=True)
+    if libfcl:
+        flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','fcl'],text=True))
+        built=[]
+        for name in ['cube_kernel32_libfcl','cube_reference32_libfcl_mesh']:
+            source=HERE/(name+'.cpp');target=folder/(name+'.so')
+            if target.exists():raise RuntimeError('Do not overwrite a compiled alternative')
+            command=['/usr/bin/c++','-std=c++14','-O3','-shared','-fPIC',str(source),'-o',str(target),*flags]
+            subprocess.run(command,check=True)
+            built.append(dict(file=str(target),sha256=sha(target),source_sha256=sha(source),command=command))
+        save(OUT/'CUBE/libfcl_shapes_build.json',dict(wall_ns=time.time_ns(),rows=built,offline_only=True,production_binary_changed=False))
+        return
     target=folder/'cube_kernel32.so';temporary=target.with_suffix('.new')
     library='/opt/ros/noetic/lib/x86_64-linux-gnu/libhpp-fcl.so'
     source=HERE/'cube_kernel32.cpp'
@@ -25,4 +37,7 @@ def run():
     print('OFFLINE_CUBE_KERNEL_BUILT',sha(target),flush=True)
 
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--libfcl',action='store_true')
+    args=parser.parse_args();run(libfcl=args.libfcl)

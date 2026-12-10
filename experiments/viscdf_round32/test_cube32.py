@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 from cube_geometry32 import OccupiedUnion
 from cube_inputs32 import tracking_bytes
+from cube_inputs32 import load_mask22
 
 
 class CubeTests(unittest.TestCase):
@@ -37,6 +38,23 @@ class CubeTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from('<dddd',raw,start),(-.95+x*.05,-.95+y*.05,0.,.05))
             self.assertEqual(raw[start+32:start+55],states[x,y].tobytes())
             self.assertEqual(struct.unpack_from('<Q',raw,start+55)[0],1234567)
+
+    def test_native_mask_current_and_legacy_formats(self):
+        import tempfile,json
+        from pathlib import Path
+        from common32 import STUDY
+        current=STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'
+        indices=load_mask22(current)
+        self.assertEqual(len(indices),22)
+        self.assertTrue(all(len(r)==3 and all(isinstance(v,int) for v in r) for r in indices))
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'mask.json'
+            p.write_text(json.dumps(dict(voxels=[list(r) for r in sorted(indices)])))
+            self.assertEqual(load_mask22(p),indices)
+            p.write_text(json.dumps(dict(voxels=[dict(index=list(r)) for r in sorted(indices)])))
+            self.assertEqual(load_mask22(p),indices)
+            p.write_text(json.dumps(dict(voxels=[dict(index=list(next(iter(indices))))]*22)))
+            with self.assertRaises(ValueError):load_mask22(p)
 
 
 if __name__=='__main__':unittest.main()

@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import numpy as np
 from common32 import OUT,STUDY,sha,save,time
-from cube_inputs32 import identities,source_world,validate_publication
+from cube_inputs32 import identities,source_world,validate_publication,load_mask22
 from cube_geometry32 import OccupiedUnion
 
 INDEX=np.indices((38,38,23)).reshape(3,-1).T
@@ -28,16 +28,17 @@ def intersections(world):
     return result
 
 
-def run():
+def run(native_mask22=False):
     from scipy.ndimage import maximum_filter
     from map_codec29 import decode
     from snapshot_decoder import native_state
     catalog=json.loads((OUT/'CUBE/retained_snapshot_catalog.json').read_text())
-    mask=json.loads((STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json').read_text())['voxels']
-    masked={tuple(v) for v in mask}
+    maskfile=STUDY/'612_round11/b/phase_e_fixed_mount_voxels.json'
+    mask=json.loads(maskfile.read_text())['voxels']
+    masked=load_mask22(maskfile) if native_mask22 else {tuple(v) for v in mask}
     results=[]
     for entry in catalog['rows']:
-        dest=OUT/'CUBE/measurement_windows'/(entry['tag']+'.json')
+        dest=OUT/'CUBE'/('measurement_native_mask22_windows' if native_mask22 else 'measurement_windows')/(entry['tag']+'.json')
         if dest.exists():results.append(json.loads(dest.read_text()));continue
         root=STUDY/('viscdf_round'+str(entry['round']))
         world=source_world(root,entry['tag'])
@@ -87,6 +88,8 @@ def run():
                         if bound['upper']>s['max_upper_m']:
                             s['max_upper_m']=bound['upper'];s['witness']=dict(sha256=h,at_ns=at,time_kind=label,cell=INDEX[candidate['cell']].tolist(),object=candidate['name'],bound=bound)
         result=dict(tag=entry['tag'],round=entry['round'],world=world,
+            native_mask22_applied=native_mask22,maskfile_sha256=sha(maskfile),
+            excluded_native_indices=[list(v) for v in sorted(masked)] if native_mask22 else None,
             payloads=frames,exact_timed_states=states,time_unavailable=unavailable,
             native_publication_full_byte_checks=len(validated),native_publication_rows=validated,
             native_publication_validation_scope='All retained exact matches. No published bytes invented for consumed-only windows.',
@@ -104,7 +107,8 @@ def run():
     unsupported=sum(r['unsupported'] for r in groups.values())
     upper=max((r['max_upper_m'] for r in groups.values()),default=0.)
     unavailable=sum(len(r['time_unavailable']) for r in results)
-    save(OUT/'CUBE/CUBE1.json',dict(windows=len(results),payloads=sum(r['payloads'] for r in results),
+    save(OUT/'CUBE'/('CUBE1_native_mask22.json' if native_mask22 else 'CUBE1.json'),dict(windows=len(results),payloads=sum(r['payloads'] for r in results),
+        native_mask22_applied=native_mask22,maskfile_sha256=sha(maskfile),
         exact_timed_states=sum(r['exact_timed_states'] for r in results),
         native_publication_full_byte_checks=sum(r['native_publication_full_byte_checks'] for r in results),
         time_unavailable_payloads=unavailable,groups=dict(groups),
@@ -113,4 +117,7 @@ def run():
         finite_historical_measurement_only=True,not_a_universal_sensor_error_bound=True))
 
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser();parser.add_argument('--native-mask22',action='store_true')
+    args=parser.parse_args();run(native_mask22=args.native_mask22)

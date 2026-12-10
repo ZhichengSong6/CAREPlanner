@@ -9,6 +9,22 @@ import numpy as np
 from common32 import STUDY, ROOT, sha
 
 
+def load_mask22(path):
+    payload=json.loads(path.read_text())
+    result=set()
+    for row in payload['voxels']:
+        values=row['index'] if isinstance(row,dict) else row
+        if len(values)!=3 or any(not isinstance(v,int) for v in values):
+            raise ValueError('Invalid native mask index')
+        index=tuple(values)
+        if any(v<0 or v>=limit for v,limit in zip(index,(38,38,23))):
+            raise ValueError('Mask index outside native lattice')
+        result.add(index)
+    if len(result)!=22 or len(payload['voxels'])!=22:
+        raise ValueError('Mask must contain exactly22 distinct native cells')
+    return result
+
+
 def identities(root,tag):
     folder=root/'decision_audit'/tag
     times=collections.defaultdict(set)

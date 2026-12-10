@@ -74,13 +74,15 @@ def replay(batch,poses,kernel):
         witness=witness,occupied_pairs=int(np.count_nonzero(sources==1)))
 
 
-def run(production_flags=False):
+def run(production_flags=False,libfcl_candidate=False):
     from common32 import TMP
-    poses=Poses();kernel=NativeCubes(TMP/'CUBE/cube_kernel32_production_flags.so' if production_flags else None);windows=[]
+    library=TMP/'CUBE/cube_kernel32_libfcl.so' if libfcl_candidate else TMP/'CUBE/cube_kernel32_production_flags.so' if production_flags else None
+    suffix='_libfcl' if libfcl_candidate else '_production_flags' if production_flags else ''
+    poses=Poses();kernel=NativeCubes(library);windows=[]
     for path in sorted((R31/'P3/rejection_truth').glob('c*.json')):
         truth=json.loads(path.read_text())
         if 'summary' not in truth:continue
-        tag=truth['summary']['tag'];target=OUT/'CUBE'/('rejection_windows_production_flags' if production_flags else 'rejection_windows')/(tag+'.json')
+        tag=truth['summary']['tag'];target=OUT/'CUBE'/('rejection_windows'+suffix)/(tag+'.json')
         if target.exists():windows.append(json.loads(target.read_text()));continue
         data,source=batches(tag,truth['summary']['capture_sha256']);rows=[]
         for original in truth['rows']:
@@ -104,7 +106,7 @@ def run(production_flags=False):
     if len(rows)!=2289:raise RuntimeError('Historical denominator differs')
     classes=collections.Counter(r['classification'] for r in rows)
     if classes['voxel_inflation']!=1547:raise RuntimeError('Registered voxel denominator differs')
-    save(OUT/'CUBE'/('CUBE2_delta0_production_flags.json' if production_flags else 'CUBE2_delta0.json'),dict(rejections=len(rows),classes=dict(classes),
+    save(OUT/'CUBE'/('CUBE2_delta0'+suffix+'.json'),dict(rejections=len(rows),classes=dict(classes),
         delta_m=0.,diagnostic_upper_limit_on_possible_accepts_for_any_nonnegative_delta=True,
         counts={name:dict(total=count,reversed=sum(r['delta0_retained_final_predicate_pass'] for r in rows if r['classification']==name)) for name,count in classes.items()},
         pose_library=str(poses.library),pose_library_sha256=sha(poses.library),
@@ -114,5 +116,5 @@ def run(production_flags=False):
 
 if __name__=='__main__':
     import argparse
-    parser=argparse.ArgumentParser();parser.add_argument('--production-flags',action='store_true')
-    args=parser.parse_args();run(production_flags=args.production_flags)
+    parser=argparse.ArgumentParser();parser.add_argument('--production-flags',action='store_true');parser.add_argument('--libfcl-candidate',action='store_true')
+    args=parser.parse_args();run(production_flags=args.production_flags,libfcl_candidate=args.libfcl_candidate)
