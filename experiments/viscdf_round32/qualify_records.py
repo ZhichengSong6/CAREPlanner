@@ -108,6 +108,10 @@ def qualify(tag):
             if query is None or query.get('role')!='selected_pose_measurement' or not np.array_equal(np.asarray(query.get('outputs')),np.asarray(r.get('heads'))):errors.append('D4 measurement is not uniquely bound to its actual query')
             receipt=r.get('analytical_filters');binding=r.get('filter_binding',{})
             if not isinstance(receipt,dict) or not binding.get('valid'):
+                from native_filter_cover import recover_uncarried
+                original_queries=recover_uncarried(r,filters)
+                if original_queries is not None:
+                    actual_filter_histories.append(original_queries);continue
                 from native_filter_cover import recover
                 recovered=recover(r,filters)
                 if recovered is None and lineage_proof is not None:

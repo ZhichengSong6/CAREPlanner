@@ -108,7 +108,8 @@ def D4(folder,oracle,world,destination,eligible):
                 record['analytical_filter_scope']=describe(row,union_queries)or dict(status='unresolved_missing_receipt')
             elif not row.get('filter_binding',{}).get('valid'):
                 from native_filter_subset import actual_history
-                record['analytical_filter_scope']=actual_history(row,native_filters)or dict(status='unresolved_missing_receipt')
+                from native_filter_cover import recover_uncarried
+                record['analytical_filter_scope']=actual_history(row,native_filters)or recover_uncarried(row,native_filters)or dict(status='unresolved_missing_receipt')
             if at is not None:
                 p=np.array(row['points']);actual_q=poses[at];lab=scene_labels(oracle,np.repeat(actual_q[None],len(p),axis=0),p,world)
                 ids3=np.rint((p-np.array([-.95,-.95,0.]))/.05).astype(int)
