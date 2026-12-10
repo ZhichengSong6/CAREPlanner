@@ -124,15 +124,14 @@ def qualify(tag):
                     from native_filter_subset import describe
                     actual_scope=describe(r,filters)
                     if actual_scope is None:
-                        if result.get('user_stack')=='F1':
-                            from native_union_scope31 import describe as describe_union
-                            actual_union=describe_union(r,query_rows)
-                            if actual_union is not None:
-                                joint_head_scopes.append(actual_union);continue
-                            from native_filter_subset import actual_history
-                            history=actual_history(r,filters)
-                            if history is not None:
-                                actual_filter_histories.append(history);continue
+                        from native_union_scope31 import describe as describe_union
+                        actual_union=describe_union(r,query_rows)
+                        if actual_union is not None:
+                            joint_head_scopes.append(actual_union);continue
+                        from native_filter_subset import actual_history
+                        history=actual_history(r,filters)
+                        if history is not None:
+                            actual_filter_histories.append(history);continue
                         errors.append('D4 lacks exact native filter receipt '+str(sid));continue
                     actual_subset_scopes.append(dict(selection_event=sid,original_binding=binding,actual_query_scope=actual_scope))
                 elif recovered.get('kind')not in('actual_persistent_selected_state_lineage','actual_persistent_ANY_target_scope_lineage'):

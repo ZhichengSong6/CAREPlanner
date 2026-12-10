@@ -101,4 +101,33 @@ class Components(unittest.TestCase):
                     self.assertIs(scope['prepare'](variant+'_SMOKE',0,1),expected)
                 make.assert_called_once_with(0,1)
 
+    def test_exact_f1prime_recovery_feedback_and_disabled_component(self):
+        from common32 import R31
+        from f1_feedback_replay31 import actor, callback
+        from f2_deploy32 import flags_for
+
+        path=NEW.parent/'F2_4'/REL/'vbc_blocker_aware_acquisition_impl.py'
+        original=OLD/REL/path.name
+        for name in ('_final_recovery_feedback_cb','_process_final_recovery'):
+            self.assertEqual(method(path.read_text(),name),method(original.read_text(),name))
+        run=callback(path)
+        recorded=json.loads((R31/'F1prime/actual_feedback_replay_inputs.json').read_text())
+        self.assertTrue(recorded['only_devA'])
+        events=[row for row in recorded['rows'] if row['event']=='repair_qp_candidate_exhausted_hold']
+        self.assertEqual(len(events),5)
+        for row in events:
+            message=row['raw_message']
+            self.assertEqual(hashlib.sha256(message.encode()).hexdigest(),row['raw_message_sha256'])
+            for value in ('true','false'):
+                node=actor()
+                with patch.dict(sys.modules,f1_decision_audit=types.SimpleNamespace(record=Mock())):
+                    with patch.dict(os.environ,CARE_F1_EXHAUSTION_RECOVERY=value):
+                        run(node,types.SimpleNamespace(data=message))
+                self.assertEqual(node._final_recovery_pending is not None,value=='true')
+        enabled,disabled=flags_for('F2_4')
+        self.assertIn('CARE_F1_EXHAUSTION_RECOVERY',enabled)
+        for key in ('CARE_F2_INITIAL_ESCAPE','CARE_F1_OBSTACLE_OBSERVATION',
+                    'CARE_OCCUPIED_VOLUME_QP_ENABLED'):
+            self.assertIn(key,disabled)
+
 if __name__=='__main__':unittest.main()

@@ -11,8 +11,13 @@ def flags_for(variant):
         return FLAGS,OFF
     # Failed escape and unqualified cube are disabled, independently of the
     # retained passive recorders. No old multi-component F1 policy is enabled.
-    enabled=['CARE_F2_DECISION_AUDIT','CARE_F1_DECISION_AUDIT','CARE_F1_OBSTACLE_OBSERVATION']
-    if variant=='F2_4':enabled.append('CARE_F1_EXHAUSTION_RECOVERY')
+    decision_flags={
+        'F2_3':['CARE_F1_OBSTACLE_OBSERVATION'],
+        'F2_4':['CARE_F1_EXHAUSTION_RECOVERY'],
+    }
+    if variant not in decision_flags:
+        raise ValueError('No component policy approved and frozen for '+variant)
+    enabled=['CARE_F2_DECISION_AUDIT','CARE_F1_DECISION_AUDIT',*decision_flags[variant]]
     return enabled,[key for key in OFF+['CARE_F2_INITIAL_ESCAPE'] if key not in enabled]
 
 def variant_of(cohort):
@@ -33,7 +38,14 @@ def manifest(variant):
         p=replacements.get(Path(record['file']).name)
         if p:record.update(file=p['binary'],sha256=p['sha256'])
     active,disabled=flags_for(variant)
-    m.update(round32_variant=variant,incremental_flags=active,incremental_parent_sha256=sha(original),intervention='initial_point_escape_only_plus_logging'if variant in ('F2_1','F2_1r1')else'known_obstacle_observation_only_plus_passive_logging',model='V1')
+    interventions={
+        'F2_1':'initial_point_escape_only_plus_logging',
+        'F2_1r1':'initial_point_escape_only_plus_logging',
+        'F2_3':'known_obstacle_observation_only_plus_passive_logging',
+        'F2_4':'bounded_exhaustion_recovery_only_plus_passive_logging',
+    }
+    m.update(round32_variant=variant,incremental_flags=active,incremental_parent_sha256=sha(original),
+             intervention=interventions[variant],model='V1')
     if variant not in ('F2_1','F2_1r1'):m['incremental_disabled_flags']=disabled
     target=OUT/'c'/('native_'+variant+'_scope2.json')
     if target.exists():assert json.loads(target.read_text())==m,'A registered scientific build is immutable'
