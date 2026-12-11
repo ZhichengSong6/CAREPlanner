@@ -91,7 +91,7 @@ def qualify(tag):
     from native_filter_lineage import SelectedLineage
     lineage=SelectedLineage(filters)
     from native_filter_any_lineage29 import AnyTargetLineage
-    any_lineage=AnyTargetLineage(filters)if mode in('AV-R','AV-RG')else None
+    any_lineage=AnyTargetLineage(filters)if mode in('AV-R','AV-RG','AV-O3S')else None
     selected=[];selection_ids=set();measurement_ids=set();recovered_covers=[];actual_subset_scopes=[];recovered_lineages=[];joint_head_scopes=[];actual_filter_histories=[]
     for path in sorted((folder/'viscdf_audit').glob('selected_*.jsonl')):
         for r in read(path):
@@ -158,12 +158,12 @@ def qualify(tag):
         for key,value in roles.items():
             columns[key]=type(result.get(key))is int and result[key]==value
             if not columns[key]:errors.append('V1 role counter mismatch '+key)
-        if mode in('AV-R','AV-RG','EtP')and roles['selection_VisCDF_queries']!=0:errors.append('Non-neural selection queried V1')
+        if mode in('AV-R','AV-RG','AV-O3S','EtP')and roles['selection_VisCDF_queries']!=0:errors.append('Non-neural selection queried V1')
         if mode in('AV-G','AV-RG','EtP')and roles['guidance_VisCDF_queries']!=0:errors.append('Geometry guidance queried V1')
-        if controls.get('CARE_AV_RANDOM_VIEW')!=str(mode in('AV-R','AV-RG','EtP')).lower():errors.append('Native compatibility flag differs from registered mode')
+        if controls.get('CARE_AV_RANDOM_VIEW')!=str(mode in('AV-R','AV-RG','AV-O3S','EtP')).lower():errors.append('Native compatibility flag differs from registered mode')
         if controls.get('CARE_AV_GEOMETRIC_GUIDANCE')!=str(mode in('AV-G','AV-RG','EtP')).lower():errors.append('Geometry guidance flag differs from registered mode')
         if registry['rows'][prepared['index']].get('rehearsal'):
-            if mode=='AV-R'and roles['guidance_VisCDF_queries']==0:errors.append('AV-R rehearsal did not exercise original V1 guidance')
+            if mode in('AV-R','AV-O3S')and roles['guidance_VisCDF_queries']==0:errors.append(mode+' rehearsal did not exercise original V1 guidance')
             if mode=='AV-G'and roles['selection_VisCDF_queries']==0:errors.append('AV-G rehearsal did not exercise original V1 selection')
             if mode in('AV-G','AV-RG'):
                 forced=[r for p in(folder/'viscdf_audit').glob('guidance_scope_*.jsonl')for r in read(p)if r.get('kind')=='legacy_frontier'and r.get('ros_ns')is not None and lo<=r['ros_ns']<=hi]
@@ -182,22 +182,33 @@ def qualify(tag):
         if controls.get('CARE_AV_ANALYTIC_SCORE')!='true':errors.append('AV-A switch was not active')
         if any(r.get('kind')=='AVA_score' and r.get('source')!='analytic_fov_los' for r in backend):errors.append('AV-A score source not analytical')
         if registry['rows'][prepared['index']].get('rehearsal') and not any(r.get('kind')=='AVA_score' for r in backend):errors.append('AV-A rehearsal produced no actual analytical scoring evidence')
-    if mode in('AV-R','AV-RG'):
+    if mode in('AV-R','AV-RG','AV-O3S'):
         if controls.get('CARE_AV_SCOPE_VERSION')!='2':
             backend=read(folder/'viscdf_audit/backend.jsonl')
             if not backend or any(r.get('neural_loads',0)or r.get('neural_forwards',0)for r in backend):errors.append('Legacy AV-R loaded/queried a neural visibility model')
             if any(r.get('source')=='viscdf'for r in query_rows.values()):errors.append('Legacy AV-R has a VisCDF query')
-        if controls.get('CARE_AV_RANDOM_VIEW')!='true':errors.append('AV-R switch not active')
+        if controls.get('CARE_AV_RANDOM_VIEW')!='true':errors.append(mode+' switch not active')
         random=[r for p in(folder/'viscdf_audit').glob('random_search_*.jsonl')for r in read(p)]
-        if not random:errors.append('AV-R has no actual random-search evidence')
-        if any(r['choice']['candidate_poses']>4 or r['choice']['filter_calls']>4 or r['VisCDF_queries']!=0 for r in random):errors.append('AV-R budget/query contract violated')
+        if not random:errors.append(mode+' has no actual random-search evidence')
+        if mode=='AV-O3S':
+            if controls.get('CARE_AV_O3S_ENABLED')!='true':errors.append('AV-O3S switch not active')
+            try:k_limit=int(controls['CARE_AV_O3S_K'])
+            except (KeyError,ValueError,TypeError):k_limit=0;errors.append('AV-O3S missing valid CARE_AV_O3S_K')
+            pose_cap=max(k_limit,8*k_limit)
+            if k_limit>0 and any(r['choice']['filter_calls']>k_limit or r['choice']['candidate_poses']>pose_cap or r['VisCDF_queries']!=0 for r in random):errors.append('AV-O3S budget/query contract violated')
+        else:
+            if any(r['choice']['candidate_poses']>4 or r['choice']['filter_calls']>4 or r['VisCDF_queries']!=0 for r in random):errors.append('AV-R budget/query contract violated')
         for receipt in filters.values():
             c=receipt.get('contract')
             if c is None:continue
             identity=c.get('native_all_points_filter_identity')or{};native=filters.get((identity.get('pid'),identity.get('sequence')))
             if c.get('kind')!='AVR_any_target'or not any(c.get('point_passes',[]))or native is None or native['q']!=receipt['q']or native['points']!=receipt['points']or native['sensor_id']!=receipt['sensor_id']or native['final_pass']!=c.get('native_all_points_accepted'):
-                errors.append('AV-R any-target receipt lacks its exact original native filter identity')
-        if registry['rows'][prepared['index']].get('rehearsal')and not any(r['choice']['candidate_poses']>0 for r in random):errors.append('AV-R rehearsal never generated an actual random pose')
+                errors.append(mode+' any-target receipt lacks its exact original native filter identity')
+        if registry['rows'][prepared['index']].get('rehearsal'):
+            if not any(r['choice']['candidate_poses']>0 for r in random):errors.append(mode+' rehearsal never generated an actual random pose')
+            if mode=='AV-O3S':
+                if not any(r['choice'].get('o3_calls',0)>0 for r in random):errors.append('AV-O3S rehearsal never invoked O3 scoring')
+                if not any(r['choice'].get('map_msgs_received',0)>0 for r in random):errors.append('AV-O3S rehearsal received no read-only map messages')
     d4=json.loads((OUT/'VisCDF_online'/tag/'D4.json').read_text())
     from sensor_write_results import load as sensor_writes
     sensor_rows,sensor_receipts=sensor_writes(folder)

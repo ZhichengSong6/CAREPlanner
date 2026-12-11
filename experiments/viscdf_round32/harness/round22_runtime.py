@@ -17,7 +17,7 @@ def install(root,runtime,row,controls):
     mode=row['report_stack']
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_AV_NO_VIEW_SEARCH=str(mode=='AV-N').lower(),CARE_AV_ANALYTIC_SCORE=str(mode=='AV-A').lower(),
-        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG','EtP')).lower(),
+        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG','AV-O3S','EtP')).lower(),
         CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG','EtP')).lower(),
         CARE_ETP_BASELINE=str(mode=='EtP').lower(),
         CARE_AV_SCOPE_VERSION='2',
@@ -64,6 +64,11 @@ def install(root,runtime,row,controls):
     if mode=='EtP':
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         env.update(CARE_ETP_WORLD=str(dest),CARE_ETP_NATIVE_CACHE=native['EtP_native_cache'])
+    if mode=='AV-O3S':
+        native=json.loads((OUT/'c'/row['native_record']).read_text())
+        env.update(CARE_AV_O3S_ENABLED='true',CARE_AV_O3S_K=str(native['av_o3s_k']),
+            CARE_ETP_NATIVE_CACHE=native['av_o3s_native_cache'],
+            OMP_NUM_THREADS=str(native.get('av_o3s_omp_num_threads',1)))
     world.remove(plugin)
     if ET.tostring(after.getroot())!=ET.tostring(before.getroot()):raise RuntimeError('Observer changed physical world')
     scenes['configurations'][row['scene']].update(world=str(dest),world_sha256=sha(dest));save(scenesfile,scenes)
