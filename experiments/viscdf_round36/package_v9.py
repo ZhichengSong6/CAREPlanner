@@ -1,8 +1,11 @@
 """Rebuild the paper tables without modifying the 94 frozen Round 35 files."""
 from pathlib import Path
+import os
 import shutil
+import subprocess
+import sys
 
-from common36 import OUT, V8, read, save, sha
+from common36 import CODE, OUT, ROOT, V8, read, save, sha
 
 TABLES={
     'four_arm_pairs': 'ABL/pairs.json',
@@ -19,6 +22,26 @@ TABLES={
     'synchronous_order': 'DR/ablations_order.json',
     'synchronous_statistics_protocol': 'DR/analysis.json',
 }
+
+
+def replay():
+    """Regenerate available tables; recorded bounded search timings stay frozen."""
+    closure=ROOT/'.runtime_tmp/viscdf_round35/bootstrap'
+    system='/usr/bin/python3'
+    scientific='/home/zhicheng/miniconda3/envs/viscdf/bin/python'
+    ros='/opt/ros/noetic'
+    env=dict(os.environ,CARE_ROUND34_LAUNCH_CONFIG=str(closure/'config.json'),
+             PYTHONPATH=':'.join((str(closure),ros+'/lib/python3/dist-packages',
+                                  str(ROOT/'devel/lib/python3/dist-packages'))),
+             LD_LIBRARY_PATH=':'.join((str(ROOT/'devel/lib'),ros+'/lib',ros+'/lib/x86_64-linux-gnu')),
+             OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1')
+    env.pop('CARE_ROUND36_LAUNCH_CONFIG',None)
+    for python,source in [
+        (scientific,'routes36.py'), (scientific,'h1_36.py'), (scientific,'h2_36.py'),
+        (system,'native_motion36.py'), (scientific,'holds36.py'),
+        (scientific,'search36.py'), (scientific,'scores36.py'),
+    ]:
+        subprocess.run([python,'-Bu',str(CODE/source)],env=env,check=True)
 
 
 def build():
@@ -57,4 +80,6 @@ def build():
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--replay']:
+        replay()
     build()
