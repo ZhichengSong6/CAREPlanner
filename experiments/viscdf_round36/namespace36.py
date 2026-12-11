@@ -39,3 +39,6 @@ def activate():
     registrar.register=register
     registrar.registration_file=registration_file
     sys.modules['register_windows']=registrar
+    if os.environ.get('CARE_R34_KM_GRID'):
+        from kmr_qualification36 import known_prearm36
+        known_prearm36().install(original/'harness/round22_prearm.py')

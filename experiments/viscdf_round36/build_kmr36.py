@@ -17,7 +17,7 @@ REMAP_ANCHOR = (
 REMAP_ADD = (
     '    <!-- Diagnostic-only KM-R route bridge: remaps nominal task reference only when enabled. -->\n'
     '    <param if="$(optenv CARE_KMR_ROUTE_ENABLED false)"\n'
-    '           name="topics/task_trajectory" value="/care_planner/nominal_task_trajectory" />\n'
+    '           name="topics/task_trajectory" value="/care_planner/kmr_nominal_task_trajectory" />\n'
 )
 
 LAUNCH_END_ANCHOR = '</launch>\n'

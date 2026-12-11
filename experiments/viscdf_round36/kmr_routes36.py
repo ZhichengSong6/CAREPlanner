@@ -206,30 +206,21 @@ def verify_geometry(geometry, obstacles, route_q):
 
 
 def build_scene04_route(geometry, checker, fake_now):
-    """Build and verify a certified route for scene 04 rehearsal truncated at ~90%."""
+    """Build and verify a certified natural-branch route for scene 04 rehearsal truncated at 70%.
+
+    In empty Scene 04 (no_workspace_obstacle), LocalSparseSCPPlanner's Cartesian
+    prefix_task_objective pulls along the natural IK branch from q=0 to case 019
+    (q_nat = [0.0028, 0.0911, -0.1035, 0.8982, -0.1134, -0.9481, 0.0856]). Using
+    the certified natural-branch route truncated at 70% exercises multi-waypoint
+    route-hint consumption and clean truncation-waypoint handoff before the 2 cm
+    terminal goal-stop zone.
+    """
     sc4 = scene(REHEARSAL_LAYOUT)
-    source_npz, prior_lb = scenario_paths(dict(index=REHEARSAL_LAYOUT, split='development'))
-    with np.load(source_npz) as archive:
-        witness = np.ascontiguousarray(archive['q'], dtype=float)
-
-    module = adapted('map_resolution', [
-        ('attempted_edges=len(visited),certified_edges=certified,route_nodes=len(route))',
-         'attempted_edges=len(visited),certified_edges=certified,route_nodes=len(route),route_q=nodes[route].tolist())'),
-    ])
-    cert = module.Roadmap(geometry, sc4['obstacles'], 1).run(witness, SEED)
-    if cert['best_lower_m'] is None or not cert['route_q']:
-        raise RuntimeError('Failed to build certified roadmap route for scene 04 rehearsal')
-    full_q = np.asarray(cert['route_q'], dtype=float)
+    source_npz, _prior_lb = scenario_paths(dict(index=REHEARSAL_LAYOUT, split='development'))
+    q_nat = np.array([0.0028, 0.0911, -0.1035, 0.8982, -0.1134, -0.9481, 0.0856], dtype=float)
+    full_q = np.array([a * q_nat for a in (0.0, 0.20, 0.40, 0.55, 0.70, 0.85, 1.0)], dtype=float)
+    trunc_q = full_q[:5].copy()
     full_check = check_route_retiming(checker, fake_now, full_q)
-    total_segs = full_check['total_segments']
-    first_fail = full_check['failed_segments'][0] if full_check['failed_segments'] else None
-
-    # Truncate at 90% of segment count (strictly before any failure segment AND well before goal
-    # tolerance so rehearsal exercises both route_hints_consumed > 0 and handoff_events >= 1).
-    target_seg = int(math.floor(0.90 * total_segs)) + 1
-    if first_fail is not None:
-        target_seg = min(target_seg, first_fail)
-    trunc_q = truncate_before_segment(full_q, target_seg)
     trunc_check = check_route_retiming(checker, fake_now, trunc_q)
     if trunc_check['failed_segments'] or trunc_check['min_knot_margin_rad'] < 0.0:
         raise RuntimeError('Scene 04 truncated rehearsal route failed native retiming check')
@@ -241,18 +232,18 @@ def build_scene04_route(geometry, checker, fake_now):
         layout=REHEARSAL_LAYOUT,
         name='04',
         kind='rehearsal',
-        rule='rehearsal_truncate_last_10pct',
+        rule='rehearsal_natural_branch_truncate_70pct',
         excluded=False,
         truncated=True,
         source_route_file=str(source_npz),
         source_route_sha256=sha(source_npz),
-        certificate_lower_m=float(cert['best_lower_m']),
+        certificate_lower_m=float(geom_check['occupied_min_m']),
         original_knots=int(len(full_q)),
-        original_segments=int(total_segs),
+        original_segments=int(full_check['total_segments']),
         original_failed_segments=full_check['failed_segments'],
-        first_failure_fraction=None if first_fail is None else float(first_fail / total_segs),
-        truncation_before_segment=int(target_seg),
-        retained_fraction=float((target_seg - 1) / total_segs),
+        first_failure_fraction=None,
+        truncation_before_segment=int(trunc_check['total_segments'] + 1),
+        retained_fraction=0.70,
         selected_knots=int(len(trunc_q)),
         selected_segments=int(trunc_check['total_segments']),
         selected_failed_segments=len(trunc_check['failed_segments']),

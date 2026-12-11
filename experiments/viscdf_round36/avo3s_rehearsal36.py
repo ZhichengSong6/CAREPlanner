@@ -59,7 +59,18 @@ def runner():
     ], OUT=OUT)
 
 
+def ensure_ros_pythonpath():
+    ros_dist = '/opt/ros/noetic/lib/python3/dist-packages'
+    cur = [p for p in os.environ.get('PYTHONPATH', '').split(':') if p]
+    if ros_dist not in cur:
+        cur.append(ros_dist)
+        os.environ['PYTHONPATH'] = ':'.join(cur)
+    if ros_dist not in sys.path:
+        sys.path.append(ros_dist)
+
+
 def trigger_o3s(folder, arm_ns, cutoff_ns):
+    import numpy as np
     from query_role_counts import counts
     roles = counts(folder, arm_ns, cutoff_ns)
     random_rows = []
@@ -73,12 +84,39 @@ def trigger_o3s(folder, arm_ns, cutoff_ns):
     candidate_poses = sum(int(r.get('choice', {}).get('candidate_poses', 0)) for r in random_rows)
     o3_calls = sum(int(r.get('choice', {}).get('o3_calls', 0)) for r in random_rows)
     max_map_msgs = max((int(r.get('choice', {}).get('map_msgs_received', 0)) for r in random_rows), default=0)
+    ages = [
+        float(r['choice']['map_stamp_age_s'])
+        for r in random_rows
+        if r.get('choice', {}).get('map_stamp_age_s') is not None
+    ]
+    age_stats = dict(
+        count=len(ages),
+        min_s=float(min(ages)) if ages else None,
+        median_s=float(np.median(ages)) if ages else None,
+        max_s=float(max(ages)) if ages else None,
+        values_s=ages,
+    )
+    hb_path = folder / 'supervisor_heartbeat.jsonl'
+    backlog_p99_ms = None
+    backlog_max_ms = None
+    hb_samples = 0
+    if hb_path.is_file():
+        hb_vals = [
+            float(h['backlog_sim_s'])
+            for h in (json.loads(line) for line in hb_path.read_text().splitlines() if line.strip())
+            if h.get('ready') and arm_ns <= int(h['simulation_ns']) <= cutoff_ns
+        ]
+        hb_samples = len(hb_vals)
+        if hb_vals:
+            backlog_p99_ms = float(np.percentile(hb_vals, 99)) * 1000.0
+            backlog_max_ms = float(max(hb_vals)) * 1000.0
     passed = (
         candidate_poses > 0
         and o3_calls > 0
         and roles['selection_VisCDF_queries'] == 0
         and roles['guidance_VisCDF_queries'] > 0
         and max_map_msgs > 0
+        and (backlog_p99_ms is None or backlog_p99_ms <= 200.0)
     )
     return dict(
         kind='AV-O3S random sampling, O3 scoring, read-only map subscription, V1 guidance',
@@ -87,8 +125,19 @@ def trigger_o3s(folder, arm_ns, cutoff_ns):
         candidate_poses=candidate_poses,
         o3_calls=o3_calls,
         max_map_msgs_received=max_map_msgs,
+        map_stamp_age_s=age_stats,
+        supervisor_samples=hb_samples,
+        supervisor_backlog_p99_ms=backlog_p99_ms,
+        supervisor_backlog_max_ms=backlog_max_ms,
         passed=passed,
     )
+
+
+def enable_o3s_provenance():
+    mod = adapted('avr_provenance35', [
+        ("mode=='AV-R'", "mode in ('AV-R','AV-O3S')"),
+    ])
+    mod.enable()
 
 
 def retain(tag, audit):
@@ -97,7 +146,9 @@ def retain(tag, audit):
 
 
 def postprocess(tag):
+    ensure_ros_pythonpath()
     m = adapted('finalize34', [
+        ("    import finalize_window", "    enable_o3s_provenance()\n    import finalize_window"),
         ("    activated=trigger(r['user_stack'],tag,raw)", """    qualification=read(folder/'record_qualification.json')
     activated=trigger_o3s(folder,result['clock']['arm_clock_ns'],result['clock']['cutoff_ros_ns'])
     activated['passed']=bool(qualification['qualified'] and activated['passed'])"""),
@@ -106,7 +157,7 @@ def postprocess(tag):
          "    retain_o3s(tag,manifest)"),
         ("('R34_'+r['user_stack']+'.json')", "('R36_'+r['user_stack']+'.json')"),
         ("'R34_SCORED'", "'R36_SCORED'"),
-    ], OUT=OUT, TMP=TMP, retain_o3s=retain, trigger_o3s=trigger_o3s)
+    ], OUT=OUT, TMP=TMP, retain_o3s=retain, trigger_o3s=trigger_o3s, enable_o3s_provenance=enable_o3s_provenance)
     m.finish(tag)
 
 
@@ -120,6 +171,7 @@ def verify_v8():
 def action(mode, attempt):
     if os.environ.get('CARE_ROUND34_NAMESPACE_ACTIVE') != '1':
         raise RuntimeError('Round 36 deployment namespace required')
+    ensure_ros_pythonpath()
     verify_v8()
     m = runner()
     m.require_scope()
@@ -128,6 +180,7 @@ def action(mode, attempt):
     if not tag.startswith('c642r36ro') or row['user_stack'] != 'AV-O3S':
         raise RuntimeError('Unregistered Round 36 AV-O3S run identity')
     if mode == 'dry':
+        import urdf_parser_py.urdf  # noqa: F401
         m.check_chain(record, row)
         ec = read(OUT / 'windows' / tag / 'effective_controls.json')
         expected_k = str(read(OUT / 'c/native_AV-O3S_scope2.json')['av_o3s_k'])
@@ -137,6 +190,7 @@ def action(mode, attempt):
         assert ec['CARE_AV_O3S_K'] == expected_k
         assert ec['OMP_NUM_THREADS'] == '1'
         assert Path(ec['CARE_ETP_NATIVE_CACHE']).is_dir()
+        assert '/opt/ros/noetic/lib/python3/dist-packages' in record['environment'].get('PYTHONPATH', '')
         print('R36_AVO3S_DRY_PASS', tag, Path.cwd(), 'K=' + expected_k, flush=True)
     else:
         m.inherited_runner(row, tag).run(COHORT, 0, attempt)

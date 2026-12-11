@@ -375,11 +375,13 @@ def proof(folder):
     )
 
 
-def review_noleak_kmr(tag, armed=False):
+def review_noleak_kmr(tag, armed=False, base_review=None):
     """Review file_probe29 traces for F0L-KMR, enforcing Rule 7 in NOLEAK.json."""
-    import file_probe29
+    if base_review is None:
+        import file_probe29
+        base_review = file_probe29.review
 
-    base = file_probe29.review(tag, armed)
+    base = base_review(tag, armed)
     folder = OUT / 'windows' / tag
     prepared = read(folder / 'prepared.json')
     row = read(Path(prepared['environment']['CARE_ROUND25_REGISTRATION_FILE']))['rows'][prepared['index']]
@@ -456,6 +458,19 @@ def qualified_optics(folder, d4):
         and read(file).get('qualified') is True
         and d4.get('KMR36_proof_sha256') == sha(file)
         and d4.get('sensor_write_records') == 0
+    )
+
+
+def known_prearm36():
+    """Adapt Round 34 km_prearm for Round 36 F0L-KMR tags and native_F0L_KMR.json."""
+    from reuse35 import adapted
+
+    return adapted(
+        'km_prearm',
+        [
+            ("OUT/'c/native_F0L_KM.json'", "OUT/'c/native_F0L_KMR.json'"),
+            ("('c642r34rhk','c642r34km')", "('c642r36rhkr','c642r36kmr')"),
+        ],
     )
 
 

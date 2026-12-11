@@ -120,8 +120,14 @@ class KMRRouteBridgeNode:
         self._handoff_sim_s = None
         self._repair_interruptions = 0
 
+        self._occlusion_reroute_active = (
+            os.environ.get('CARE_OCCLUSION_REROUTE_ENABLED', 'false').lower() == 'true'
+        )
         self._task_pub = rospy.Publisher(
             '/care_planner/task_trajectory', JointTrajectory, queue_size=1, latch=True
+        )
+        self._nominal_handoff_pub = rospy.Publisher(
+            '/care_planner/nominal_task_trajectory', JointTrajectory, queue_size=1, latch=True
         )
 
         self._trace(
@@ -145,7 +151,7 @@ class KMRRouteBridgeNode:
         self._subs = [
             rospy.Subscriber('/care_arm/joint_states', JointState, self._joint_cb, queue_size=1),
             rospy.Subscriber(
-                '/care_planner/nominal_task_trajectory',
+                '/care_planner/kmr_nominal_task_trajectory',
                 JointTrajectory,
                 self._nominal_cb,
                 queue_size=2,
@@ -153,7 +159,7 @@ class KMRRouteBridgeNode:
             rospy.Subscriber('/care_planner/c4_4/regime_summary', String, self._regime_cb, queue_size=4),
             rospy.Subscriber('/care_planner/ee_target_pose', PoseStamped, self._goal_cb, queue_size=1),
         ]
-        self._timer = rospy.Timer(rospy.Duration(0.10), self._tick)
+        self._timer = rospy.Timer(rospy.Duration(0.02), self._tick)
         rospy.loginfo(
             '[kmr_route_bridge] initialized layout=%s knots=%d truncated=%s sha=%s',
             self._layout,
@@ -260,16 +266,21 @@ class KMRRouteBridgeNode:
             )
             self._maybe_step(force_publish=True, reason='initial_nominal_received')
         elif action == 'forward_nominal':
-            self._task_pub.publish(forward_msg)
+            pub = self._nominal_handoff_pub if self._occlusion_reroute_active else self._task_pub
+            pub.publish(forward_msg)
             self._trace(
                 'nominal_forwarded',
                 nominal_stamp_ns=int(forward_msg.header.stamp.to_nsec()),
                 nominal_points=len(forward_msg.points),
                 nominal_forwarded_count=fwd_count,
+                handoff_topic='/care_planner/nominal_task_trajectory' if self._occlusion_reroute_active else '/care_planner/task_trajectory',
             )
 
     def _build_route_trajectory(self, measured_q, start_index, stamp):
-        knots = [measured_q] + self._route_q[start_index:]
+        # LocalSparseSCPPlanner with CARE_ROLLING_TASK_OBSERVATION=true replaces
+        # intermediate points with a straight quintic to points.back(); targeting
+        # the active waypoint ensures every detour waypoint is followed in order.
+        knots = [measured_q, self._route_q[start_index]]
         msg = JointTrajectory()
         msg.header.frame_id = 'base_link'
         msg.header.stamp = stamp
@@ -331,6 +342,7 @@ class KMRRouteBridgeNode:
                 self._handoff_sim_s = float(now_s)
                 handoff_msg = copy.deepcopy(self._latest_nominal)
                 if handoff_msg is not None:
+                    handoff_msg.header.stamp = now
                     self._nominal_forwarded += 1
                 handoff_info = dict(
                     waypoint_index=last_index,
@@ -368,7 +380,8 @@ class KMRRouteBridgeNode:
                 truncated=handoff_info['truncated'],
             )
             if handoff_msg is not None:
-                self._task_pub.publish(handoff_msg)
+                pub = self._nominal_handoff_pub if self._occlusion_reroute_active else self._task_pub
+                pub.publish(handoff_msg)
             self._trace('handoff_to_nominal', **handoff_info)
             rospy.loginfo(
                 '[kmr_route_bridge] HANDED_OFF at sim_s=%.3f hints=%d dist=%.4f rad',
