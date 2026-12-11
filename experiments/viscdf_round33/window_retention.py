@@ -1,7 +1,8 @@
 """Apply the Round33+ retention floor at the normal paper-pack handoff."""
 import re
+import shutil
 from pathlib import Path
-from common33 import OUT, TMP, read, save, sha
+from common33 import OUT, ROOT, TMP, read, save, sha
 
 
 def keep_reasons(result, attribution, qualified, diagnostic):
@@ -11,9 +12,10 @@ def keep_reasons(result, attribution, qualified, diagnostic):
     minimum=result.get('d_min_m')
     contacts=result.get('moving_contact_frames')
     continuation=result.get('original_continuations')
-    if minimum is None or contacts is None or continuation is None:
+    absent_unknown = minimum is None and result.get('unknown_evidence_empty') is True
+    if (minimum is None and not absent_unknown) or contacts is None or continuation is None:
         reasons.append('incomplete_safety_fields')
-    elif minimum<.010 or contacts>0 or continuation>0:
+    elif (not absent_unknown and minimum<.010) or contacts>0 or continuation>0:
         reasons.append('near_safety_or_stop_event')
     if not qualified or not result.get('valid') or not result.get('safety_pass'):
         reasons.append('unqualified_recording_or_window')
@@ -40,7 +42,7 @@ def verify_audit(index, tag):
     return sha(index)
 
 
-def process(tag, audit, diagnostic=False):
+def process(tag, audit, diagnostic=False, *, round_number=33, retire_private=False):
     if not re.fullmatch(r'[A-Za-z0-9_]+',tag):
         raise ValueError('Invalid retained window identity')
     window=OUT/'windows'/tag
@@ -50,24 +52,50 @@ def process(tag, audit, diagnostic=False):
     reasons=keep_reasons(result,read(cause) if cause.exists() else {},
                          qualifications.get('qualified') is True,diagnostic)
     dest=OUT/'DK/window_retention'/f'{tag}.json'
-    if reasons:
+    if reasons and (not retire_private or not qualifications.get('qualified') or
+                    not result.get('valid') or not result.get('safety_pass')):
         save(dest,dict(tag=tag,kept_originals=True,reasons=reasons))
         return
     audit_sha=verify_audit(audit,tag)
     import paper_bundle
     paper_bundle.OUT,paper_bundle.TMP=OUT,TMP
     TMP.mkdir(parents=True,exist_ok=True)
-    core=paper_bundle.prepare(33,tag)
+    core=paper_bundle.prepare(round_number,tag)
     if core.stat().st_size>50_000_000:
         raise ValueError('Core paper package exceeds 50 MB')
-    proof=paper_bundle.replay(33,tag)
+    proof=paper_bundle.replay(round_number,tag)
     if proof['package_sha256']!=sha(core) or audit_sha!=verify_audit(audit,tag):
         raise RuntimeError('Core or audit changed during qualification')
+    if reasons:
+        save(dest,dict(tag=tag,kept_originals=True,reasons=reasons,core_sha256=sha(core),
+                       core_bytes=core.stat().st_size,audit_manifest_sha256=audit_sha))
+        return
     save(dest,dict(tag=tag,core_sha256=sha(core),core_bytes=core.stat().st_size,
                  audit_manifest_sha256=audit_sha,status='qualified_for_retirement'))
-    paper_bundle.retire(33,tag)
+    private = None
+    private_allocated = None
+    if retire_private:
+        record=read(window/'prepared.json')
+        private=ROOT/'.runtime_tmp'/tag
+        if (not tag.startswith('c642r34') or Path(record['folder'])!=private or
+                private.is_symlink() or not shutil.rmtree.avoids_symlink_attacks):
+            raise RuntimeError('Private runtime scope is not safe for retirement')
+        census=read(window/'host_census_ended.json')
+        native=read(private/'baseline/runs'/f'{tag}.json')
+        if (not census.get('ended') or native.get('status')!='COMPLETE' or
+                native['result']['cleanup']['remaining']):
+            raise RuntimeError('Private runtime process shutdown is unverified')
+        import subprocess
+        private_allocated=int(subprocess.check_output(['du','-sx','-B1',str(private)],text=True).split()[0])
+        save(dest,dict(tag=tag,core_sha256=sha(core),core_bytes=core.stat().st_size,
+                      audit_manifest_sha256=audit_sha, private=str(private),
+                      private_allocated_bytes=private_allocated,status='retirement_intent'))
+    paper_bundle.retire(round_number,tag)
+    if private is not None:
+        shutil.rmtree(private)
     save(dest,dict(tag=tag,core_sha256=sha(core),core_bytes=core.stat().st_size,
-                 audit_manifest_sha256=audit_sha,status='raw_retirement_recorded'))
+                 audit_manifest_sha256=audit_sha,private_directory_removed=private is not None,
+                 private_allocated_bytes=private_allocated,status='raw_retirement_recorded'))
 
 
 if __name__=='__main__':
