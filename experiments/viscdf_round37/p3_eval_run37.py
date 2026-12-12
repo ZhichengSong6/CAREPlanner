@@ -966,6 +966,8 @@ def retain_p3(tag, audit):
 def postprocess(tag):
     ensure_namespace()
     ensure_ros_pythonpath()
+    from p3_filter_history37 import enable as enable_p3_filter_history
+    enable_p3_filter_history()
 
     def run_p3_trigger(folder, r, result, raw, active, summary, audit):
         activated = p3_trigger_check(r['user_stack'], folder, r, result, raw, active['folder'])
