@@ -39,6 +39,10 @@ def activate():
     registrar.register=register
     registrar.registration_file=registration_file
     sys.modules['register_windows']=registrar
+    hm_spec=importlib.util.spec_from_file_location('host_metrics',Path(__file__).parent/'host_metrics.py')
+    hm_mod=importlib.util.module_from_spec(hm_spec)
+    sys.modules['host_metrics']=hm_mod
+    hm_spec.loader.exec_module(hm_mod)
     if os.environ.get('CARE_R34_KM_GRID'):
         from kmr_qualification36 import known_prearm36
         known_prearm36().install(original/'harness/round22_prearm.py')
