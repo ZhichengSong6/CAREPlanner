@@ -28,7 +28,7 @@ def activate():
                                     paths.LEGACY_CHECKOUT/'experiments/online_handoff_612'))
 
     def registration_file(cohort):
-        if cohort not in ('AVG_RH','AVO3S_RH','SMOKE','KMR_RH','KMR'):
+        if cohort not in ('AVG_RH','AVO3S_RH','SMOKE','KMR_RH','KMR','ABL_R1','ABL_R2'):
             raise RuntimeError('Unqualified Round 36 cohort')
         return paths.OUT/'windows'/f'preregistration_{cohort}.json'
 
