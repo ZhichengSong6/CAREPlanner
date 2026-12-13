@@ -1273,17 +1273,29 @@ def slot_is_done(tag):
     return ret_doc.get('status') == 'raw_retirement_recorded' and core.is_file()
 
 
+def tag_for_p3_row(r, attempt=1):
+    sc = {'baseline': 'e', 'height_clutter': 'h', 'detour_box': 'd', 'nonblocking_box': 'n'}[r['scene']]
+    stem = f"c6{10 + r['round']}{r['group'].lower()}{r['case']}{sc}{r['repeat']}"
+    return stem + (f'retry{attempt - 1}' if attempt > 1 else '')
+
+
+def resolve_done_tag(r, max_attempts=6):
+    for att in range(1, max_attempts + 1):
+        tag = tag_for_p3_row(r, att)
+        if slot_is_done(tag):
+            return tag
+    return None
+
+
 def write_p3_running_summary(stage_start_beijing, disk_tracker):
     rows = read(OUT / 'windows/preregistration_P3_CONF.json')['rows']
-
-    def tag_for_row(r):
-        sc = {'baseline': 'e', 'height_clutter': 'h', 'detour_box': 'd', 'nonblocking_box': 'n'}[r['scene']]
-        return f"c6{10 + r['round']}{r['group'].lower()}{r['case']}{sc}{r['repeat']}"
 
     completed = []
     per_arm_rows = {a: [] for a in P3_ARMS}
     for r in rows:
-        tag = tag_for_row(r)
+        tag = resolve_done_tag(r)
+        if tag is None:
+            continue
         res_path = OUT / 'RESULTS' / f'{tag}.json'
         ret_path = OUT / 'DK/window_retention' / f'{tag}.json'
         if not res_path.is_file() or not ret_path.is_file():
@@ -1421,11 +1433,12 @@ def run_serial(cohort, start_slot=1, max_windows=None, attempt=1):
             continue
         if max_windows is not None and ran >= max_windows:
             break
+        done_tag = resolve_done_tag(row)
+        if done_tag is not None:
+            print(f'R38_P3_SKIP_DONE {cohort} slot={slot} {row["user_stack"]} {done_tag}', flush=True)
+            continue
         att = attempt if ran == 0 else 1
         tag = tag_for(row, att)
-        if slot_is_done(tag):
-            print(f'R38_P3_SKIP_DONE {cohort} slot={slot} {row["user_stack"]} {tag}', flush=True)
-            continue
 
         check_safety_stops()
         check_no_orphan_sim_processes()

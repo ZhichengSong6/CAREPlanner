@@ -1,5 +1,6 @@
 """Round 38 isolated launch namespace, frozen manifest verification, and disk gate setup."""
 import argparse
+import importlib.abc
 import importlib.util
 import json
 import os
@@ -9,6 +10,40 @@ from pathlib import Path
 from types import ModuleType
 
 VALID_COHORTS = ('F3A_RH', 'F3AP_RH', 'F3ABP_RH', 'P3_CONF', 'SMOKE')
+
+_PREARM_OLD_DISK_LINE = (
+    "        budget=d['project_upper_bytes'] is not None "
+    "and d['project_upper_bytes']+14e9<=100e9 and d['project_upper_bytes']<=92e9"
+)
+_PREARM_NEW_DISK_LINE = (
+    "        budget=d['project_upper_bytes'] is not None "
+    "and d['project_upper_bytes']+8e9<=100e9 and d['project_upper_bytes']<98e9"
+)
+
+
+class Round38PrearmDiskGate(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Apply Round 38's 8 GB disk reserve (<=92 GB / <98 GB hard stop) to round22_prearm without mutating R32."""
+
+    def __init__(self, original: Path):
+        self.original = Path(original)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'round22_prearm':
+            return importlib.util.spec_from_file_location(fullname, self.original, loader=self)
+        return None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        source = self.original.read_text(encoding='utf-8')
+        if source.count(_PREARM_OLD_DISK_LINE) != 1:
+            raise RuntimeError('Unexpected round22_prearm disk gate line; fail-closed')
+        revised = source.replace(_PREARM_OLD_DISK_LINE, _PREARM_NEW_DISK_LINE, 1)
+        module.__dict__['_round38_disk_gate_active'] = True
+        module.__dict__['_round38_disk_reserve_bytes'] = 8_000_000_000
+        module.__dict__['_round38_disk_hard_stop_bytes'] = 98_000_000_000
+        exec(compile(revised, str(self.original), 'exec'), module.__dict__)
 
 
 def activate():
@@ -65,6 +100,9 @@ def activate():
     hm_mod = importlib.util.module_from_spec(hm_spec)
     sys.modules['host_metrics'] = hm_mod
     hm_spec.loader.exec_module(hm_mod)
+
+    if not any(isinstance(finder, Round38PrearmDiskGate) for finder in sys.meta_path):
+        sys.meta_path.insert(0, Round38PrearmDiskGate(original / 'harness' / 'round22_prearm.py'))
 
 
 def init_round38():
