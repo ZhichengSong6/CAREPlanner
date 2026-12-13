@@ -60,7 +60,7 @@ def run(tag,closed_review=False):
             observation_hits=sum(r.get('pose_hit') is True for r in d4['rows']),selected_then_seen_any=count('any_sensor'),selected_then_seen_sensor=count('selected_sensor'),
             selected_then_seen_any_censored=censored('any_sensor'),selected_then_seen_sensor_censored=censored('selected_sensor'),
             map_receipts_pass=joined['passed'],D4_all_arrivals_complete=d4['all_arrivals_have_O2_O3_O4'])
-        if mode in ('F0L','AV-R','AV-G','AV-RG','AV-O3S','EtP','F3b','F3ab'):
+        if mode in ('F0L','AV-R','AV-G','AV-RG','AV-O3S','EtP','F3a','F3b','F3ab','F3ap','F3abp'):
             if any(controls.get(k)!='false' for k in ('CARE_BRAKE_AWARE_SIGNOFF','CARE_BRAKE_AWARE_MONITOR','CARE_STOP_OUTPUT_LATCH','CARE_REALTIME_GLOBAL_STOP')):raise RuntimeError('Unexpected safety mode')
             result.update(S1_rejections=0,monitor_brakes=0,monitor_mean_recovery_s=0.,monitor_recovery_scope='Monitor explicitly disabled; no events',signoff_timing_scope='Native F0 evaluator, not TB2-S')
         else:raise RuntimeError('Only independent F0L/AV ablations are allowed after TB3 CV failure')

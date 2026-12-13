@@ -209,10 +209,12 @@ def qualify(tag):
             if mode=='AV-O3S':
                 if not any(r['choice'].get('o3_calls',0)>0 for r in random):errors.append('AV-O3S rehearsal never invoked O3 scoring')
                 if not any(r['choice'].get('map_msgs_received',0)>0 for r in random):errors.append('AV-O3S rehearsal received no read-only map messages')
-    if mode in('F3b','F3ab'):
+    if mode in('F3b','F3ab','F3abp'):
         if controls.get('CARE_F3B_GUIDANCE_ENABLED')!='true':errors.append(mode+' guidance switch not active')
-    if mode=='F3ab':
-        if controls.get('CARE_P2_OCCUPIED_METRIC_QP')!='true':errors.append('F3ab P2 occupied metric QP switch not active')
+    if mode in('F3a','F3ap'):
+        if controls.get('CARE_F3B_GUIDANCE_ENABLED')!='false':errors.append(mode+' must keep F3b guidance disabled')
+    if mode in('F3a','F3ab','F3ap','F3abp'):
+        if controls.get('CARE_P2_OCCUPIED_METRIC_QP')!='true':errors.append(mode+' P2 occupied metric QP switch not active')
     if mode=='F3b':
         if controls.get('CARE_P2_OCCUPIED_METRIC_QP')!='false':errors.append('F3b must keep P2 occupied metric QP disabled')
     d4=json.loads((OUT/'VisCDF_online'/tag/'D4.json').read_text())

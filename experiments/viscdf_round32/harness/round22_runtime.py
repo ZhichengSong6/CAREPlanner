@@ -72,12 +72,14 @@ def install(root,runtime,row,controls):
         env.update(CARE_AV_O3S_ENABLED='true',CARE_AV_O3S_K=str(native['av_o3s_k']),
             CARE_ETP_NATIVE_CACHE=native['av_o3s_native_cache'],
             OMP_NUM_THREADS=str(native.get('av_o3s_omp_num_threads',1)))
-    if mode in ('F3a','F3ab') or row.get('user_stack') in ('F3a','F3ab') or row.get('p2_occupied_metric_qp') is True:
+    if mode in ('F3a','F3ab','F3ap','F3abp') or row.get('user_stack') in ('F3a','F3ab','F3ap','F3abp') or row.get('p2_occupied_metric_qp') is True:
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         if native.get('p2_occupied_metric_qp') is not True:
             raise RuntimeError('Manifest does not enable p2_occupied_metric_qp: '+str(row['native_record']))
+        if (mode in ('F3ap','F3abp') or row.get('user_stack') in ('F3ap','F3abp') or row.get('p2_trust_region_fix') is True) and native.get('p2_trust_region_fix') is not True:
+            raise RuntimeError('Manifest does not enable p2_trust_region_fix: '+str(row['native_record']))
         env['CARE_P2_OCCUPIED_METRIC_QP']='true'
-    if mode in ('F3b','F3ab') or row.get('user_stack') in ('F3b','F3ab') or row.get('f3b_guidance') is True or row.get('f3b_guidance_layer') is True:
+    if mode in ('F3b','F3ab','F3abp') or row.get('user_stack') in ('F3b','F3ab','F3abp') or row.get('f3b_guidance') is True or row.get('f3b_guidance_layer') is True:
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         if not (native.get('f3b_guidance') is True or native.get('f3b_guidance_layer') is True):
             raise RuntimeError('Manifest does not enable f3b_guidance: '+str(row['native_record']))
