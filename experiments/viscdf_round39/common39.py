@@ -52,7 +52,8 @@ HARD_ORIGINAL_DEV = (6, 19, 26, 39)
 SIMPLE_DEV = (4, 16, 17, 20, 25, 36)
 ALL_ORIGINAL_DEV = (4, 6, 16, 17, 19, 20, 25, 26, 36, 39)
 DEVC_VARIANTS = tuple(1000 + f * 10 + b for f in HARD_ORIGINAL_DEV for b in (1, 2, 3, 4))
-SEALED_TEST_SCENES = tuple(i for i in range(1, 40) if i not in ALL_ORIGINAL_DEV)
+# GEN v1_native50 accepted set has 39 scenes: 0-indexed 00..39 excluding rejected index 15 (10 dev + 29 test).
+SEALED_TEST_SCENES = tuple(i for i in range(0, 40) if i != 15 and i not in ALL_ORIGINAL_DEV)
 assert len(SEALED_TEST_SCENES) == 29
 
 JOINT_NAMES = (
