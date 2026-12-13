@@ -62,7 +62,7 @@ def install(root,runtime,row,controls):
         normalized=generated(source,sha(source),row['generated_obstacles']);obstacles=normalized['obstacles']
         scenes['configurations'][row['scene']]=normalized
         env.update(CARE_GENERATED_SCENE_INDEX=str(row['generated_scene_index']),CARE_GENERATED_SCENE_RECEIPT=str(folder/'generated_scene_binding.json'))
-        save(folder/'generated_scene_binding.json',dict(index=row['generated_scene_index'],world=str(source),world_sha256=sha(source),obstacles=obstacles,category=row['generated_category'],split='development',version=row['generated_version']))
+        save(folder/'generated_scene_binding.json',dict(index=row['generated_scene_index'],world=str(source),world_sha256=sha(source),obstacles=obstacles,category=row['generated_category'],split=row.get('generated_split','development'),version=row['generated_version']))
     before=ET.parse(source);after=ET.ElementTree(ET.fromstring(ET.tostring(before.getroot())))
     world=after.find('world');plugin=ET.SubElement(world,'plugin',dict(name='round25_readonly_physics',filename=str(ROOT/'.runtime_tmp/viscdf_round22/libround22_physics.so')))
     ET.SubElement(plugin,'trace_file').text=str(folder/'physics.bin')

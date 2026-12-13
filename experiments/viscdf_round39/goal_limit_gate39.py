@@ -53,6 +53,7 @@ from common39 import (
     ROOT,
     SCP_STEP_TOLERANCE_INF_RAD,
     SEALED_TEST_SCENES,
+    STUDY,
     TESTLOG_PATH,
     URDF_LIMITS,
     WORKTREE,
@@ -66,6 +67,8 @@ from common39 import (
 DEFAULT_URDF = ROOT / '.runtime_tmp/viscdf_round25/AVX_final/tree/src/arm_description/urdf/Arm.urdf'
 FALLBACK_URDF = WORKTREE / 'src/arm_description/urdf/Arm.urdf'
 DEV_GOAL_LIMITS_PATH = R37 / 'P4/dev_goal_limits.json'
+GEN_ACCEPTED_DIR = STUDY / 'viscdf_round25/GEN_versions/v1_native50/accepted/GEN'
+PREREG_LOCK_PATH = OUT / 'PREREG/prereg_lock.json'
 TASKS_POOL_PATH = (
     ROOT
     / 'experiments/phase_e_static_baseline_20261030/template/fixed/runtime_inputs/'
@@ -731,10 +734,137 @@ def validate_dev_set(output_path=None):
     return report
 
 
+def _require_prereg_lock(lock_path=PREREG_LOCK_PATH):
+    """Fail-closed guard: refuse any sealed test-scene access unless PREREG/prereg_lock.json is committed."""
+    lp = Path(lock_path)
+    if not lp.is_file():
+        raise RuntimeError(f'PREREG LOCK MISSING: refusing test-scene access before {lp} exists!')
+    lock = read(lp)
+    locked_ns = int(lock.get('prereg_locked_wall_ns') or 0)
+    if locked_ns <= 0 or lock.get('test_file_access_count_at_lock') != 0:
+        raise RuntimeError(f'INVALID PREREG LOCK: {lock}')
+    now_ns = time.time_ns()
+    if now_ns <= locked_ns:
+        raise RuntimeError(f'Clock ordering violation: now_ns={now_ns} <= prereg_locked_wall_ns={locked_ns}')
+    return lock
+
+
+def screen_test_29(output_path=None, *, actor='goal_limit_gate39', purpose='p3_endpoint_limit_gate', testlog_path=TESTLOG_PATH):
+    """Screen all 29 sealed GEN test scenes under locked §11 rule AFTER prereg_lock.json, logging every file read."""
+    lock = _require_prereg_lock()
+    fk = URDFKinematics()
+    pool_doc = read(TASKS_POOL_PATH)
+    pool_by_case = {c['case_id']: c for c in pool_doc['cases']}
+
+    layouts = []
+    for scene_idx in SEALED_TEST_SCENES:
+        scene_dir = GEN_ACCEPTED_DIR / f'{scene_idx:02d}'
+        res_path = scene_dir / 'result.json'
+        world_path = scene_dir / 'scene.world'
+        if not res_path.is_file() or not world_path.is_file():
+            raise FileNotFoundError(f'Missing sealed test scene files for GEN/{scene_idx:02d}: {res_path}, {world_path}')
+
+        # Log EVERY test file read via common39.log_test_access()
+        res_sha = sha(res_path)
+        log_test_access(actor, res_path, f'{purpose}:read_result_json', file_sha256=res_sha, log_path=testlog_path)
+        meta = read(res_path)
+
+        world_sha = sha(world_path)
+        log_test_access(actor, world_path, f'{purpose}:verify_scene_world', file_sha256=world_sha, log_path=testlog_path)
+        if meta.get('scene_sha256') and meta['scene_sha256'] != world_sha:
+            raise RuntimeError(f'GEN/{scene_idx:02d} world SHA mismatch: {world_sha} != {meta["scene_sha256"]}')
+        if meta.get('split') != 'test':
+            raise RuntimeError(f'GEN/{scene_idx:02d} unexpected split={meta.get("split")} (expected test)')
+
+        case_num = str(meta['case']).zfill(3)
+        case_id = f'phase_e_goal_{case_num}'
+        task = pool_by_case[case_id]
+        obstacles = [
+            dict(
+                center_m=[float(v) for v in ob['center_m']],
+                size_m=[float(v) for v in ob['size_m']],
+                name=ob.get('name', f'generated_box_{i:02d}'),
+            )
+            for i, ob in enumerate(meta.get('obstacles') or [])
+        ]
+        layouts.append(
+            dict(
+                layout=int(scene_idx),
+                name=f'{scene_idx:02d}',
+                group='sealed_test',
+                case=case_num,
+                case_id=case_id,
+                category=meta.get('category'),
+                split='test',
+                world=str(world_path),
+                world_sha256=world_sha,
+                result_json=str(res_path),
+                result_json_sha256=res_sha,
+                obstacles=obstacles,
+                q_start=[float(v) for v in task['initial_q']],
+                q_goal=[float(v) for v in task['terminal_best_q']],
+                goal_position=[float(v) for v in task['goal_position']],
+                goal_orientation=[float(v) for v in task['goal_orientation']],
+            )
+        )
+
+    screen = screen_layouts(layouts, fk_model=fk)
+    enriched = []
+    for meta_row, res_row in zip(layouts, screen['results']):
+        merged = dict(meta_row)
+        merged.update(res_row)
+        merged['admitted'] = not res_row['exclude_prelaunch']
+        enriched.append(merged)
+
+    admitted_scenes = [r['layout'] for r in enriched if r['admitted']]
+    excluded_scenes = [r['layout'] for r in enriched if not r['admitted']]
+    clamped_scenes = [r['layout'] for r in enriched if r['verdict'] == VERDICT_CLAMP]
+
+    report = dict(
+        round=39,
+        task='P3_GOALGATE_test_29_endpoint_limit_screening',
+        protocol_section='PROTOCOL_STANDING.md §11 (Round 39 P1.2 locked)',
+        wall_ns=time.time_ns(),
+        beijing_time=beijing_now(),
+        prereg_lock_file=str(PREREG_LOCK_PATH),
+        prereg_lock_sha256=sha(PREREG_LOCK_PATH),
+        prereg_locked_wall_ns=int(lock['prereg_locked_wall_ns']),
+        testlog_path=str(testlog_path),
+        tasks_pool_path=str(TASKS_POOL_PATH),
+        tasks_pool_sha256=sha(TASKS_POOL_PATH),
+        urdf_path=str(fk.urdf_path),
+        urdf_sha256=fk.urdf_sha256,
+        total_test_scenes=len(enriched),
+        verdict_counts=screen['verdict_counts'],
+        admitted_count=len(admitted_scenes),
+        excluded_count=len(excluded_scenes),
+        clamped_count=len(clamped_scenes),
+        in_bounds_count=screen['verdict_counts'][VERDICT_PASS],
+        admitted_scenes=admitted_scenes,
+        clamped_scenes=clamped_scenes,
+        excluded_scenes=excluded_scenes,
+        q_start_all_in_native_bounds=all(r['q_start_in_native_bounds'] for r in enriched),
+        scenes=enriched,
+        program_sha256=sha(Path(__file__)),
+    )
+
+    out_path = Path(output_path) if output_path else (OUT / 'GOALGATE/test_29_screening.json')
+    save(out_path, report)
+    print(
+        f'GOALGATE_TEST_29_DONE total={report["total_test_scenes"]} '
+        f'in_bounds={report["in_bounds_count"]} clamped={report["clamped_count"]} '
+        f'excluded={report["excluded_count"]} admitted={report["admitted_count"]} '
+        f'out={out_path} sha={sha(out_path)}',
+        flush=True,
+    )
+    return report
+
+
 def main():
     ap = argparse.ArgumentParser(description='Round 39 P1.2 Finalized Endpoint-Limit Screening Gate (§11)')
     ap.add_argument('--run-tests', action='store_true', help='Run unit tests including 1e-6 rad boundary & TESTLOG hook')
     ap.add_argument('--validate-dev', action='store_true', help='Re-verify all 26 dev layouts and write P1 report')
+    ap.add_argument('--screen-test-29', action='store_true', help='Screen all 29 sealed GEN test scenes AFTER PREREG lock (writes GOALGATE/test_29_screening.json)')
     ap.add_argument('--screen-json', type=str, default='', help='Generic pre-launch screening of a layouts JSON file')
     ap.add_argument('--log-test-access', action='store_true', help='Record test-file access into TESTLOG/test_file_access.jsonl')
     ap.add_argument('--actor', type=str, default='goal_limit_gate39')
@@ -745,13 +875,21 @@ def main():
     ap.add_argument('--ee-ori-tol-rad', type=float, default=EE_GOAL_ORIENTATION_TOLERANCE_RAD)
     args = ap.parse_args()
 
-    if args.run_tests and not args.validate_dev and not args.screen_json:
+    if args.run_tests and not args.validate_dev and not args.screen_json and not args.screen_test_29:
         res = run_unit_tests()
         print(json.dumps(res, indent=2))
         return
 
     if args.validate_dev:
         validate_dev_set(output_path=args.output or None)
+        return
+
+    if args.screen_test_29:
+        screen_test_29(
+            output_path=args.output or None,
+            actor=args.actor,
+            purpose=args.purpose,
+        )
         return
 
     if args.screen_json:
