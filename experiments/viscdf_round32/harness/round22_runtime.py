@@ -17,8 +17,9 @@ def install(root,runtime,row,controls):
     mode=row['report_stack']
     for key in ('CARE_VISCDF_AUDIT_LOG','CARE_COMMAND_AUDIT_LOG','CARE_MAP_USE_AUDIT_LOG'):env[key]=str(recorded).lower()
     env.update(CARE_AV_NO_VIEW_SEARCH=str(mode=='AV-N').lower(),CARE_AV_ANALYTIC_SCORE=str(mode=='AV-A').lower(),
-        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG','AV-O3S','EtP')).lower(),
-        CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG','EtP')).lower(),
+        CARE_AV_RANDOM_VIEW=str(mode in('AV-R','AV-RG','AV-O3S','EtP','Cand-AV-R','Cand-AV-O3S')).lower(),
+        CARE_AV_GEOMETRIC_GUIDANCE=str(mode in('AV-G','AV-RG','EtP','Cand-AV-G')).lower(),
+        CARE_AV_O3S_ENABLED='false',
         CARE_ETP_BASELINE=str(mode=='EtP').lower(),
         CARE_AV_SCOPE_VERSION='2',
         CARE_SENSOR_WRITE_AUDIT_LOG='true',CARE_SENSOR_WRITE_AUDIT_DIR=str(folder/'sensor_write_audit'),
@@ -43,6 +44,8 @@ def install(root,runtime,row,controls):
         CARE_F3B_GUIDANCE_ENABLED='false',
         CARE_STOCK_GATE_LIBRARY=json.loads((OUT/'build/stock_output_gate.json').read_text())['file'])
     env.pop('CARE_F3B_TRACE_FILE',None)
+    env.pop('CARE_AV_O3S_K',None)
+    env.pop('CARE_ETP_NATIVE_CACHE',None)
     if row['stack']=='Fplus':raise RuntimeError('TB3 has no qualified method; F+M deployment forbidden')
     # Only old deployment/clock/identity plumbing is imported. Never install
     # or run the archived612 planning policy, model search, or its windows.
@@ -67,19 +70,28 @@ def install(root,runtime,row,controls):
     if mode=='EtP':
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         env.update(CARE_ETP_WORLD=str(dest),CARE_ETP_NATIVE_CACHE=native['EtP_native_cache'])
-    if mode=='AV-O3S':
-        native=json.loads((OUT/'c'/row['native_record']).read_text())
-        env.update(CARE_AV_O3S_ENABLED='true',CARE_AV_O3S_K=str(native['av_o3s_k']),
-            CARE_ETP_NATIVE_CACHE=native['av_o3s_native_cache'],
-            OMP_NUM_THREADS=str(native.get('av_o3s_omp_num_threads',1)))
-    if mode in ('F3a','F3ab','F3ap','F3abp') or row.get('user_stack') in ('F3a','F3ab','F3ap','F3abp') or row.get('p2_occupied_metric_qp') is True:
+    if mode in ('F3a','F3ab','F3ap','F3abp','Cand-AV-R','Cand-AV-O3S','Cand-AV-G') or row.get('user_stack') in ('F3a','F3ab','F3ap','F3abp','Cand-AV-R','Cand-AV-O3S','Cand-AV-G') or row.get('p2_occupied_metric_qp') is True:
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         if native.get('p2_occupied_metric_qp') is not True:
             raise RuntimeError('Manifest does not enable p2_occupied_metric_qp: '+str(row['native_record']))
-        if (mode in ('F3ap','F3abp') or row.get('user_stack') in ('F3ap','F3abp') or row.get('p2_trust_region_fix') is True) and native.get('p2_trust_region_fix') is not True:
+        if (mode in ('F3ap','F3abp','Cand-AV-R','Cand-AV-O3S','Cand-AV-G') or row.get('user_stack') in ('F3ap','F3abp','Cand-AV-R','Cand-AV-O3S','Cand-AV-G') or row.get('p2_trust_region_fix') is True) and native.get('p2_trust_region_fix') is not True:
             raise RuntimeError('Manifest does not enable p2_trust_region_fix: '+str(row['native_record']))
+        if mode in ('Cand-AV-R','Cand-AV-O3S','Cand-AV-G') and native.get('mode')!=mode:
+            raise RuntimeError('Manifest mode mismatch for '+mode+': '+str(native.get('mode')))
         env['CARE_P2_OCCUPIED_METRIC_QP']='true'
+    if mode in ('AV-O3S','Cand-AV-O3S'):
+        native=json.loads((OUT/'c'/row['native_record']).read_text())
+        if mode=='Cand-AV-O3S':
+            if native.get('av_o3s_k')!=4:
+                raise RuntimeError('Manifest for Cand-AV-O3S must have av_o3s_k==4: '+str(row['native_record']))
+            if not native.get('av_o3s_native_cache'):
+                raise RuntimeError('Manifest for Cand-AV-O3S missing av_o3s_native_cache: '+str(row['native_record']))
+        env.update(CARE_AV_O3S_ENABLED='true',CARE_AV_O3S_K=str(native['av_o3s_k']),
+            CARE_ETP_NATIVE_CACHE=native['av_o3s_native_cache'],
+            OMP_NUM_THREADS=str(native.get('av_o3s_omp_num_threads',1)))
     if mode in ('F3b','F3ab','F3abp') or row.get('user_stack') in ('F3b','F3ab','F3abp') or row.get('f3b_guidance') is True or row.get('f3b_guidance_layer') is True:
+        if mode in ('Cand-AV-R','Cand-AV-O3S','Cand-AV-G'):
+            raise RuntimeError(mode+' must keep CARE_F3B_GUIDANCE_ENABLED disabled')
         native=json.loads((OUT/'c'/row['native_record']).read_text())
         if not (native.get('f3b_guidance') is True or native.get('f3b_guidance_layer') is True):
             raise RuntimeError('Manifest does not enable f3b_guidance: '+str(row['native_record']))
