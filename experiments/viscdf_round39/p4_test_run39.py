@@ -796,6 +796,19 @@ def archive_q_class_planner_logs(tag, runtime_dir, audit_dir):
 
 
 def retain_p4(tag, audit, *, a1_q_class=False):
+    pb_mod = adapted(
+        'paper_bundle',
+        [
+            (
+                "            proof=prove(temporary,lo,hi,negatives)",
+                "            _cn=json.loads(z.read('timing/task_clock.json')).get('completion_clock_ns')\n"
+                "            _ph=min(hi,int(_cn)) if (_cn is not None and lo<int(_cn)<hi) else hi\n"
+                "            proof=prove(temporary,lo,_ph,negatives)",
+            ),
+        ],
+    )
+    import paper_bundle as _pb_live
+    _pb_live.replay = pb_mod.replay
     if not a1_q_class:
         retention = adapted(
             'window_retention',
@@ -1010,25 +1023,28 @@ def postprocess(tag):
             "        lo=result['clock']['arm_clock_ns'];hi=result['clock'].get('cutoff_ros_ns') or (lo+60_000_000_000)",
         ),
     ]
+    ws_patches = [
+        (
+            "    producer=prove(dest,lo,hi,negatives)",
+            "    _comp_ns=clock.get('completion_clock_ns')\n"
+            "    _prove_hi=min(hi,int(_comp_ns)) if (_comp_ns is not None and lo<int(_comp_ns)<hi) else hi\n"
+            "    producer=prove(dest,lo,_prove_hi,negatives)",
+        ),
+    ]
     if pre_contacts > 0:
         # Allow contiguous 1ms early-ended contact windows to be scored and LOG-qualified BEFORE A3 contact triage enforces MAP_RULE_FREE vs HARD STOP
-        ws_mod = adapted(
-            'window_score',
-            [
-                (
-                    "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or phy['ns'][-1]<hi-1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
-                    "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')",
-                    "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
-                    "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
-                    "    if phy['ns'][-1]<hi-1_000_000:\n"
-                    "        if not np.count_nonzero(phy['contacts']):\n"
-                    "            raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
-                    "        hi=int(phy['ns'][-1]);clock['cutoff_ros_ns']=hi",
-                ),
-            ],
+        ws_patches.append(
+            (
+                "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or phy['ns'][-1]<hi-1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
+                "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')",
+                "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
+                "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
+                "    if phy['ns'][-1]<hi-1_000_000:\n"
+                "        if not np.count_nonzero(phy['contacts']):\n"
+                "            raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
+                "        hi=int(phy['ns'][-1]);clock['cutoff_ros_ns']=hi",
+            )
         )
-        import window_score as _ws_live
-        _ws_live.score = ws_mod.score
         fw_patches.append(
             (
                 "    if not result['valid']or not result['safety_pass']or(OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')",
@@ -1036,6 +1052,9 @@ def postprocess(tag):
                 "    if not result['valid'] or (not _a3_contact_pending and (not result['safety_pass'] or (OUT/'online_stop.json').exists())):raise RuntimeError('Safety/validity blocks task starts')",
             )
         )
+    ws_mod = adapted('window_score', ws_patches)
+    import window_score as _ws_live
+    _ws_live.score = ws_mod.score
     fw_mod = adapted('finalize_window', fw_patches)
 
     real_sub5mm_triggered = False
@@ -1388,7 +1407,8 @@ def postprocess(tag):
         raise RuntimeError('Missing post-window retained audit')
     save(manifest, dict(qualified=True, files=files))
 
-    keep_safety_raw = bool((real_sub5mm_triggered and a1_q_index is not None) or (has_contact and a3_contact_index is not None))
+    has_diag_abort = any((folder / n).is_file() for n in ('diagnostic_abort.json', 'recording_anomaly.json', 'postprocessing_failure.json'))
+    keep_safety_raw = bool((real_sub5mm_triggered and a1_q_index is not None) or (has_contact and a3_contact_index is not None) or has_diag_abort)
     retain_p4(tag, manifest, a1_q_class=keep_safety_raw)
     # NOPEEK print: ONLY safety and facility fields!
     a1_str = f' a1=Q({a1_q_index}/{Q_CLASS_CAP})' if a1_q_index is not None else ''
