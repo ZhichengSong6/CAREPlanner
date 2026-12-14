@@ -117,10 +117,14 @@ def check_q_cap(existing_count, cap=Q_CLASS_CAP):
     exceeded = new_count > int(cap)
     return dict(
         existing_count=int(existing_count),
+        existing_q_count=int(existing_count),
         new_count=new_count,
+        next_q_index=new_count,
         q_cap=int(cap),
         exceeded=exceeded,
+        allowed=not exceeded,
         action='HARD_STOP' if exceeded else 'RECORD_AND_CONTINUE',
+        reason='within_q_class_cap' if not exceeded else f'cumulative_q_class_cap_exceeded ({new_count} > {cap})',
     )
 from reuse35 import adapted
 
@@ -156,6 +160,8 @@ EXTRA_FORBIDDEN_NAMES = frozenset((
     'prereg_lock.json',
     'prereg_amendment_a1_lock.json',
     'PREREG_AMENDMENT_A1.md',
+    'prereg_amendment_a2_lock.json',
+    'PREREG_AMENDMENT_A2.md',
     'preregistration_GEN.json',
     'preregistration_TEST_R1.json',
     'preregistration_TEST_R2.json',
@@ -562,11 +568,13 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
 
     q_idx = int(cap_res['next_q_index'])
     vs = verdict.get('object_voxel_states') or {}
+    lvs = verdict.get('local_close_voxel_states') or {}
+    amendment = verdict.get('amendment', 'A2')
     now_ns = time.time_ns()
     now_bj = beijing_now()
     receipt_doc = dict(
         round=39,
-        amendment='A1',
+        amendment=amendment,
         q_index=q_idx,
         q_cap=Q_CLASS_CAP,
         slot=row.get('test_slot'),
@@ -580,6 +588,7 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
         link=real.get('link'),
         object=real.get('object'),
         instant_ns=real.get('instant_ns'),
+        local_close_voxel_states=lvs,
         object_voxel_states=vs,
         tracking_error_mm=verdict.get('tracking_error_mm'),
         worst_link_fk_error_mm=verdict.get('worst_link_fk_error_mm'),
@@ -593,6 +602,7 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
 
     event_line = dict(
         q_index=q_idx,
+        amendment=amendment,
         slot=row.get('test_slot'),
         rep=row.get('formal_repeat', row.get('repeat')),
         block=row.get('test_block'),
@@ -602,6 +612,14 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
         real_object_min_mm=round(float(real['minimum_m']) * 1000.0, 4),
         link=real.get('link'),
         object=real.get('object'),
+        local_close_voxel_states=dict(
+            total=lvs.get('total_voxels'),
+            unknown=lvs.get('unknown_voxels'),
+            free=lvs.get('free_voxels'),
+            occupied=lvs.get('occupied_voxels'),
+            closest_voxel_states=lvs.get('closest_voxel_states'),
+            summary=lvs.get('summary'),
+        ),
         object_voxel_states=dict(
             total=vs.get('total_voxels'),
             unknown=vs.get('unknown_voxels'),
@@ -764,7 +782,7 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
             next_index = int(r['index'])
     doc = dict(
         round=39,
-        amendment='A1',
+        amendment='A2',
         repeat=int(repeat),
         cohort=cohort,
         total_slots=len(rows),
@@ -933,10 +951,12 @@ def postprocess(tag):
         if stop_p.is_file():
             stop_p.unlink()
         real.update(
+            a1_amendment=a1_verdict.get('amendment', 'A2'),
             a1_classification='Q',
             a1_q_index=int(a1_q_index),
             a1_q_cap=Q_CLASS_CAP,
             a1_receipt=cap_res['receipt_path'],
+            a1_local_close_voxel_states=a1_verdict.get('local_close_voxel_states'),
             a1_object_voxel_states=a1_verdict.get('object_voxel_states'),
             a1_tracking_error_mm=a1_verdict.get('tracking_error_mm'),
             a1_worst_link_fk_error_mm=a1_verdict.get('worst_link_fk_error_mm'),
@@ -1630,6 +1650,25 @@ def run_self_test():
             except RuntimeError:
                 failed_as_expected = True
             assert failed_as_expected, f'Expected A1 hard stop for {bad_ps}'
+
+        # Also verify record_q_class_event + check_q_cap idempotency and local_close_voxel_states recording
+        qi1, cr1 = record_q_class_event(
+            't_q_rec',
+            dict(test_slot=95, formal_repeat=1, test_block=19, user_stack='Cand-AV-R', generated_scene_index=27),
+            dict(minimum_m=0.00274, link='wrist_link3', object='generated_box_01/body', instant_ns=25580000000),
+            dict(
+                amendment='A2',
+                local_close_voxel_states=dict(total_voxels=2, unknown_voxels=2, free_voxels=0, occupied_voxels=0, closest_voxel_states=['UNKNOWN'], summary='2/2U(0F,0O)'),
+                object_voxel_states=dict(total_voxels=80, unknown_voxels=50, free_voxels=4, occupied_voxels=26),
+                tracking_error_mm=0.0259,
+                worst_link_fk_error_mm=0.2429,
+                all_gates_passed=True,
+            ),
+            out_dir=tmp_out,
+        )
+        assert qi1 == 1 and cr1['allowed'] is True
+        evs_tmp = load_q_class_events(tmp_out)
+        assert len(evs_tmp) == 1 and evs_tmp[0]['local_close_voxel_states']['summary'] == '2/2U(0F,0O)'
 
     # 3. Facility fault detection check
     f1, _ = detect_prelisted_facility_fault({'status': 'LAUNCH_EXCEPTION', 'error': 'gzserver died unexpectedly'})

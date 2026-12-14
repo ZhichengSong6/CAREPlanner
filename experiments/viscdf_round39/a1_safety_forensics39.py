@@ -483,16 +483,21 @@ def _scan_p2_occ_metric_qp(sources: dict):
             if not m:
                 continue
             sim_s = float(m.group(1) or m.group(2))
-            body = m.group(3)
+            body = re.split(r'\x1b|\[(?:INFO|WARN|ERROR|DEBUG|FATAL)\]', m.group(3), maxsplit=1)[0]
             kv = _parse_kv(body)
             if 'nl_ok' in kv and 'lip_ok' in kv:
+                nl_m = re.match(r'^([01])$', kv['nl_ok'])
+                lip_m = re.match(r'^([01])$', kv['lip_ok'])
+                if not (nl_m and lip_m):
+                    continue
+                occ_m = re.match(r'^(\d+)$', kv['occ_pts']) if 'occ_pts' in kv else None
                 entries.append(
                     dict(
                         sim_s=sim_s,
-                        nl_ok=int(kv['nl_ok']),
-                        lip_ok=int(kv['lip_ok']),
+                        nl_ok=int(nl_m.group(1)),
+                        lip_ok=int(lip_m.group(1)),
                         mode=kv.get('mode'),
-                        occ_pts=int(kv['occ_pts']) if 'occ_pts' in kv else None,
+                        occ_pts=int(occ_m.group(1)) if occ_m else None,
                         source=fname,
                         line=body[:240],
                     )
@@ -501,31 +506,188 @@ def _scan_p2_occ_metric_qp(sources: dict):
     return entries
 
 
+def _compute_local_close_voxels(
+    geom,
+    q_act: np.ndarray,
+    world: dict,
+    obj_name: str,
+    state: np.ndarray,
+    actual_min_m: float,
+    *,
+    map_valid: bool,
+    threshold_m: float = REAL_OBJECT_MIN_THRESHOLD_M,
+) -> dict:
+    """Amendment A2 local Condition 1: exact FCL distance from moving arm to ∂B ∩ V_i for every 5 cm voxel V_i."""
+    if not map_valid or obj_name == 'physical_ground':
+        return dict(
+            map_valid=bool(map_valid),
+            threshold_mm=round(float(threshold_m) * 1000.0, 3),
+            patch_global_min_mm=None,
+            total_voxels=0,
+            unknown_voxels=0,
+            free_voxels=0,
+            occupied_voxels=0,
+            closest_cids=[],
+            closest_voxel_states=[],
+            voxels=[],
+            summary='invalid_or_ground',
+        )
+
+    boxes = [b for b in world['boxes'] if b['name'] == obj_name]
+    if not boxes:
+        raise RuntimeError(f'Object {obj_name} not found in world boxes for local A2 check')
+
+    obj_cells = sorted({int(x['cell']) for x in intersections(world) if x['name'] == obj_name})
+    if not obj_cells:
+        raise RuntimeError(f'No intersecting 5 cm voxels found for {obj_name}')
+
+    patches = []
+    patch_cids = []
+    eps = 1e-6
+    thick = 1e-7
+    for b in boxes:
+        bc = np.asarray(b['center'], dtype=np.float64)
+        bh = np.asarray(b['size'], dtype=np.float64) / 2.0
+        bmin, bmax = bc - bh, bc + bh
+        for cid in obj_cells:
+            vc = CENTERS[cid]
+            vmin, vmax = vc - 0.025, vc + 0.025
+            for axis in range(3):
+                u, v = [k for k in range(3) if k != axis]
+                lo_u, hi_u = max(bmin[u], vmin[u]), min(bmax[u], vmax[u])
+                lo_v, hi_v = max(bmin[v], vmin[v]), min(bmax[v], vmax[v])
+                if hi_u < lo_u - eps or hi_v < lo_v - eps:
+                    continue
+                su = max(hi_u - lo_u, thick)
+                sv = max(hi_v - lo_v, thick)
+                cu = 0.5 * (lo_u + hi_u)
+                cv = 0.5 * (lo_v + hi_v)
+                for is_max, side_coord in ((False, float(bmin[axis])), (True, float(bmax[axis]))):
+                    if vmin[axis] - eps <= side_coord <= vmax[axis] + eps:
+                        ctr = [0.0, 0.0, 0.0]
+                        sz = [0.0, 0.0, 0.0]
+                        # Shift inward by half-thickness so patch stays strictly inside B (zero underestimation)
+                        ctr[axis] = side_coord - 0.5 * thick if is_max else side_coord + 0.5 * thick
+                        sz[axis] = thick
+                        ctr[u], sz[u] = float(cu), float(su)
+                        ctr[v], sz[v] = float(cv), float(sv)
+                        patches.append(dict(name=f'p_{len(patches)}', center=ctr, size=sz))
+                        patch_cids.append(cid)
+
+    if not patches:
+        raise RuntimeError(f'No surface patches generated for {obj_name}')
+
+    _, vals, _ = geom.distances(q_act, dict(boxes=patches, ground_plane_z=None))
+    dists = vals[0]
+    min_by_cid = {}
+    for p_idx, cid in enumerate(patch_cids):
+        d = float(dists[p_idx])
+        if cid not in min_by_cid or d < min_by_cid[cid]:
+            min_by_cid[cid] = d
+
+    patch_global_min_m = min(min_by_cid.values())
+    if abs(patch_global_min_m - float(actual_min_m)) > 1e-4:
+        raise RuntimeError(
+            f'Surface-patch global min ({patch_global_min_m:.6f} m) disagrees with actual_min_m ({actual_min_m:.6f} m)'
+        )
+
+    st_map = {0: 'UNKNOWN', 1: 'FREE', 2: 'OCCUPIED'}
+    close_rows = []
+    for cid, d in sorted(min_by_cid.items(), key=lambda kv: kv[1]):
+        is_closest = d <= patch_global_min_m + 1e-6
+        is_close = (d < float(threshold_m)) or is_closest
+        if is_close:
+            st_code = int(state[cid])
+            close_rows.append(
+                dict(
+                    cid=int(cid),
+                    ijk=[int(x) for x in np.unravel_index(cid, (38, 38, 23))],
+                    dist_mm=round(d * 1000.0, 4),
+                    state=st_map.get(st_code, str(st_code)),
+                    state_code=st_code,
+                    is_closest=bool(is_closest),
+                )
+            )
+
+    u_cnt = sum(1 for r in close_rows if r['state_code'] == 0)
+    f_cnt = sum(1 for r in close_rows if r['state_code'] == 1)
+    o_cnt = sum(1 for r in close_rows if r['state_code'] == 2)
+    tot = len(close_rows)
+    closest_rows = [r for r in close_rows if r['is_closest']]
+    return dict(
+        map_valid=True,
+        threshold_mm=round(float(threshold_m) * 1000.0, 3),
+        patch_global_min_mm=round(patch_global_min_m * 1000.0, 4),
+        total_voxels=tot,
+        unknown_voxels=u_cnt,
+        free_voxels=f_cnt,
+        occupied_voxels=o_cnt,
+        closest_cids=[r['cid'] for r in closest_rows],
+        closest_voxel_states=sorted({r['state'] for r in closest_rows}),
+        voxels=close_rows,
+        summary=f'{u_cnt}/{tot}U({f_cnt}F,{o_cnt}O)',
+    )
+
+
 def evaluate_a1_rules(evidence: dict) -> dict:
-    """Pure deterministic Amendment A1 evaluator (Conditions 1, 2, 3) on extracted forensic evidence."""
+    """Pure deterministic Amendment A2 evaluator (Local Cond 1, Gates Cond 2, Tracking Cond 3)."""
     failed = []
 
-    # Condition 1: All intersecting 5 cm voxels of the offending real object are UNKNOWN at instant_ns
+    # Whole-object voxel states (retained for auditability)
     vs = evidence.get('object_voxel_states') or {}
     total_v = int(vs.get('total_voxels') or 0)
     unk_v = int(vs.get('unknown_voxels') or 0)
     free_v = int(vs.get('free_voxels') or 0)
     occ_v = int(vs.get('occupied_voxels') or 0)
     obj_name = str(evidence.get('object') or '')
-    map_valid = bool(vs.get('map_valid'))
-    cond1_ok = (
-        map_valid
+    whole_map_valid = bool(vs.get('map_valid'))
+    whole_all_unknown = (
+        whole_map_valid
         and obj_name != 'physical_ground'
         and total_v > 0
         and unk_v == total_v
         and free_v == 0
         and occ_v == 0
     )
+
+    # Condition 1 (Amendment A2 Local): ALL voxels containing object surface points < 5 mm (incl. closest point) are UNKNOWN
+    lvs = evidence.get('local_close_voxel_states') or {}
+    l_map_valid = bool(lvs.get('map_valid')) and whole_map_valid
+    l_total = int(lvs.get('total_voxels') or 0)
+    l_unk = int(lvs.get('unknown_voxels') or 0)
+    l_free = int(lvs.get('free_voxels') or 0)
+    l_occ = int(lvs.get('occupied_voxels') or 0)
+    cond1_ok = (
+        l_map_valid
+        and obj_name != 'physical_ground'
+        and l_total > 0
+        and l_unk == l_total
+        and l_free == 0
+        and l_occ == 0
+    )
+    other_category = None
     if not cond1_ok:
-        failed.append(
-            f'cond1_object_voxels_not_all_unknown(map_valid={map_valid},obj={obj_name},'
-            f'total={total_v},U={unk_v},F={free_v},O={occ_v})'
-        )
+        if l_free > 0 and l_occ > 0:
+            other_category = 'map_rule_free_and_guard_failure_occupied'
+            failed.append(
+                f'cond1_local_close_free_and_occupied(obj={obj_name},total={l_total},U={l_unk},F={l_free},O={l_occ})'
+            )
+        elif l_free > 0:
+            other_category = 'map_rule_free'
+            failed.append(
+                f'cond1_local_close_free_map_rule(obj={obj_name},total={l_total},U={l_unk},F={l_free},O={l_occ})'
+            )
+        elif l_occ > 0:
+            other_category = 'guard_failure_occupied'
+            failed.append(
+                f'cond1_local_close_occupied_guard_failure(obj={obj_name},total={l_total},U={l_unk},F={l_free},O={l_occ})'
+            )
+        else:
+            other_category = 'local_voxel_invalid_or_missing'
+            failed.append(
+                f'cond1_local_close_voxels_invalid(map_valid={l_map_valid},obj={obj_name},'
+                f'total={l_total},U={l_unk},F={l_free},O={l_occ})'
+            )
 
     # Condition 2: All safety gates passed
     gates = evidence.get('safety_gates') or {}
@@ -559,6 +721,8 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         failed.append('cond2_execution_vbc_10mm_failed_or_missing')
     if not p2_ok:
         failed.append('cond2_p2_occ_metric_qp_failed_or_missing')
+    if not cond2_ok and other_category is None:
+        other_category = 'safety_gate_failed'
 
     # Condition 3: Controller tracking error <= 2.0 mm (both clearance shift and worst-link FK error)
     trk = evidence.get('tracking') or {}
@@ -575,17 +739,22 @@ def evaluate_a1_rules(evidence: dict) -> dict:
             failed.append(f'cond3_clearance_shift_gt_2mm({shift_m})')
         if not fk_ok:
             failed.append(f'cond3_worst_link_fk_error_gt_2mm({fk_err_m})')
+    if not cond3_ok and other_category is None:
+        other_category = 'tracking_error_gt_2mm'
 
     is_q = cond1_ok and cond2_ok and cond3_ok
     classification = 'Q' if is_q else 'OTHER'
-    reason = 'all_a1_q_class_conditions_satisfied' if is_q else '; '.join(failed)
+    reason = 'all_a2_q_class_conditions_satisfied' if is_q else '; '.join(failed)
 
     return dict(
+        amendment='A2',
         classification=classification,
+        other_category=other_category,
         is_q_class=is_q,
         all_gates_passed=cond2_ok,
         conditions=dict(
-            cond1_all_object_voxels_unknown=cond1_ok,
+            cond1_local_close_voxels_unknown=cond1_ok,
+            cond1_all_object_voxels_unknown=whole_all_unknown,
             cond2_all_safety_gates_passed=cond2_ok,
             cond3_tracking_error_le_2mm=cond3_ok,
         ),
@@ -597,6 +766,7 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         object=obj_name,
         real_object_min_m=evidence.get('real_object_min_m'),
         real_object_min_mm=round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None,
+        local_close_voxel_states=lvs,
         object_voxel_states=vs,
         safety_gates=gates,
         tracking=trk,
@@ -605,6 +775,9 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         nopeek_enforced=True,
         read_only_forensics=True,
     )
+
+
+evaluate_a2_rules = evaluate_a1_rules
 
 
 def classify(
@@ -706,6 +879,16 @@ def classify(
             unknown_voxels=int(np.count_nonzero(vals == 0)),
             free_voxels=int(np.count_nonzero(vals == 1)),
             occupied_voxels=int(np.count_nonzero(vals == 2)),
+        )
+        local_voxel_states = _compute_local_close_voxels(
+            geom,
+            q_act,
+            world,
+            obj_name,
+            state,
+            actual_min_m,
+            map_valid=map_valid,
+            threshold_m=REAL_OBJECT_MIN_THRESHOLD_M,
         )
 
         # 3. Condition 2: Safety gates at active commit/seq covering instant_ns
@@ -908,6 +1091,7 @@ def classify(
             real_object_min_m=actual_min_m,
             world_path=str(scene_world_path),
             world_sha256=world['sha256'],
+            local_close_voxel_states=local_voxel_states,
             object_voxel_states=voxel_states,
             safety_gates=safety_gates,
             tracking=tracking,
@@ -925,10 +1109,13 @@ def classify(
         return verdict
     except Exception as exc:
         return dict(
+            amendment='A2',
             classification='OTHER',
+            other_category='forensics_inconclusive_or_error',
             is_q_class=False,
             all_gates_passed=False,
             conditions=dict(
+                cond1_local_close_voxels_unknown=False,
                 cond1_all_object_voxels_unknown=False,
                 cond2_all_safety_gates_passed=False,
                 cond3_tracking_error_le_2mm=False,
@@ -941,6 +1128,7 @@ def classify(
             object=obj_name,
             real_object_min_m=actual_min_m,
             real_object_min_mm=round(actual_min_m * 1000.0, 4),
+            local_close_voxel_states=None,
             object_voxel_states=None,
             safety_gates=None,
             tracking=None,
@@ -954,18 +1142,24 @@ def classify(
 
 
 def run_self_test():
-    """Unit tests: real Window 42 (c642r39t1cavr10007e1) -> Q + 6 synthetic negative tests."""
+    """Unit tests (Amendment A2): Window 42 -> Q, Window 95 -> Q, original 6 neg tests + 2 new local closest-voxel neg tests."""
     tag42 = 'c642r39t1cavr10007e1'
     safety42_path = OUT / 'SAFETY' / f'{tag42}.json'
     wdir42 = OUT / 'windows' / tag42
     rt42 = ROOT / '.runtime_tmp' / tag42
     wo42 = read(wdir42 / 'world_observer.json')
 
+    tag95 = 'c642r39t1cavr27023e1'
+    safety95_path = OUT / 'SAFETY' / f'{tag95}.json'
+    wdir95 = OUT / 'windows' / tag95
+    rt95 = ROOT / '.runtime_tmp' / tag95
+    wo95 = read(wdir95 / 'world_observer.json')
+
     # Use a temporary testlog during self-test so self-test doesn't spam real TESTLOG
-    with tempfile.TemporaryDirectory(prefix='a1_selftest_') as td:
+    with tempfile.TemporaryDirectory(prefix='a2_selftest_') as td:
         tmp_testlog = Path(td) / 'selftest_testlog.jsonl'
 
-        # 1. Real Window 42 -> MUST deterministically return Q (36/36 UNKNOWN, all gates pass, tracking 0.537 mm <= 2.0 mm)
+        # 1. Real Window 42 -> MUST deterministically return Q under A2 (1/1 local U, 36/36 whole U)
         v42 = classify(
             tag42,
             safety42_path,
@@ -975,26 +1169,49 @@ def run_self_test():
             log_access=True,
             testlog_path=tmp_testlog,
         )
-        assert v42['classification'] == 'Q', f'Expected Q on Window 42, got {v42}'
+        assert v42['classification'] == 'Q' and v42['amendment'] == 'A2', f'Expected Q on Window 42, got {v42}'
         vs42 = v42['object_voxel_states']
+        lvs42 = v42['local_close_voxel_states']
         assert vs42['total_voxels'] == 36 and vs42['unknown_voxels'] == 36 and vs42['free_voxels'] == 0 and vs42['occupied_voxels'] == 0, vs42
+        assert lvs42['total_voxels'] == 1 and lvs42['unknown_voxels'] == 1 and lvs42['free_voxels'] == 0 and lvs42['occupied_voxels'] == 0, lvs42
         assert v42['all_gates_passed'] is True
         assert abs(v42['tracking_error_mm'] - 0.5367) < 0.01, v42['tracking_error_mm']
         assert v42['worst_link_fk_error_mm'] <= 2.0, v42['worst_link_fk_error_mm']
         assert tmp_testlog.is_file() and 'a1_safety_forensics_world_read' in tmp_testlog.read_text(encoding='utf-8')
 
-        # Build clean synthetic base evidence modeled after Window 42
+        # 2. Real Window 95 -> MUST deterministically return Q under A2 (2/2 local U despite 50U/4F/26O whole box)
+        v95 = classify(
+            tag95,
+            safety95_path,
+            wdir95,
+            rt95 if rt95.is_dir() else None,
+            Path(wo95['source_world']),
+            log_access=True,
+            testlog_path=tmp_testlog,
+            return_map_snapshot=True,
+        )
+        snap95 = v95.pop('_map_snapshot')
+        assert v95['classification'] == 'Q' and v95['amendment'] == 'A2', f'Expected Q on Window 95 under A2, got {v95}'
+        vs95 = v95['object_voxel_states']
+        lvs95 = v95['local_close_voxel_states']
+        assert vs95['total_voxels'] == 80 and vs95['unknown_voxels'] == 50 and vs95['free_voxels'] == 4 and vs95['occupied_voxels'] == 26, vs95
+        assert lvs95['total_voxels'] == 2 and lvs95['unknown_voxels'] == 2 and lvs95['free_voxels'] == 0 and lvs95['occupied_voxels'] == 0, lvs95
+        assert v95['all_gates_passed'] is True
+        assert v95['tracking_error_mm'] <= 2.0 and v95['worst_link_fk_error_mm'] <= 2.0, v95
+
+        # Build clean synthetic base evidence modeled after Window 95 (partially observed box, local close voxels all U -> Q)
         base_ev = dict(
             tag='c642r39_synthetic',
-            instant_ns=30348000000,
+            instant_ns=25580000000,
             link='wrist_link3',
-            object='generated_box_00/body',
-            real_object_min_m=0.000968,
-            object_voxel_states=dict(map_valid=True, total_voxels=36, unknown_voxels=36, free_voxels=0, occupied_voxels=0),
+            object='generated_box_01/body',
+            real_object_min_m=0.00274,
+            local_close_voxel_states=dict(map_valid=True, total_voxels=2, unknown_voxels=2, free_voxels=0, occupied_voxels=0),
+            object_voxel_states=dict(map_valid=True, total_voxels=80, unknown_voxels=50, free_voxels=4, occupied_voxels=26),
             safety_gates=dict(
                 contacts=0,
-                unknown_min_m=0.012,
-                unknown_min_at_instant_m=0.014,
+                unknown_min_m=0.016,
+                unknown_min_at_instant_m=0.035,
                 final_gcdf_safe=True,
                 candidate_vbc_pass=True,
                 execution_vbc_pass=True,
@@ -1003,27 +1220,27 @@ def run_self_test():
             ),
             tracking=dict(
                 reference_available=True,
-                clearance_shift_m=0.000537,
-                worst_link_fk_error_m=0.000796,
+                clearance_shift_m=0.000026,
+                worst_link_fk_error_m=0.000243,
             ),
         )
         assert evaluate_a1_rules(base_ev)['classification'] == 'Q'
 
-        # Negative (a): FREE voxel on box -> OTHER
+        # Original Negative (1): FREE voxel in local <5mm region -> OTHER (map_rule_free)
         ev_free = json.loads(json.dumps(base_ev))
-        ev_free['object_voxel_states']['unknown_voxels'] = 35
-        ev_free['object_voxel_states']['free_voxels'] = 1
+        ev_free['local_close_voxel_states']['unknown_voxels'] = 1
+        ev_free['local_close_voxel_states']['free_voxels'] = 1
         r_free = evaluate_a1_rules(ev_free)
-        assert r_free['classification'] == 'OTHER' and not r_free['conditions']['cond1_all_object_voxels_unknown'], r_free
+        assert r_free['classification'] == 'OTHER' and r_free['other_category'] == 'map_rule_free' and not r_free['conditions']['cond1_local_close_voxels_unknown'], r_free
 
-        # Negative (b): OCCUPIED voxel on box -> OTHER
+        # Original Negative (2): OCCUPIED voxel in local <5mm region -> OTHER (guard_failure_occupied)
         ev_occ = json.loads(json.dumps(base_ev))
-        ev_occ['object_voxel_states']['unknown_voxels'] = 35
-        ev_occ['object_voxel_states']['occupied_voxels'] = 1
+        ev_occ['local_close_voxel_states']['unknown_voxels'] = 1
+        ev_occ['local_close_voxel_states']['occupied_voxels'] = 1
         r_occ = evaluate_a1_rules(ev_occ)
-        assert r_occ['classification'] == 'OTHER' and not r_occ['conditions']['cond1_all_object_voxels_unknown'], r_occ
+        assert r_occ['classification'] == 'OTHER' and r_occ['other_category'] == 'guard_failure_occupied' and not r_occ['conditions']['cond1_local_close_voxels_unknown'], r_occ
 
-        # Negative (c): Safety gate failed (each gate individually) -> OTHER
+        # Original Negative (3): Safety gate failed (each gate individually) -> OTHER
         for gate_field, bad_val in (
             ('contacts', 1),
             ('unknown_min_m', 0.0049),
@@ -1037,7 +1254,7 @@ def run_self_test():
             r_g = evaluate_a1_rules(ev_g)
             assert r_g['classification'] == 'OTHER' and not r_g['conditions']['cond2_all_safety_gates_passed'], (gate_field, r_g)
 
-        # Negative (d): Tracking error 2.5 mm > 2.0 mm (clearance shift AND FK error) -> OTHER
+        # Original Negative (4): Tracking error 2.5 mm > 2.0 mm (clearance shift AND FK error) -> OTHER
         ev_t1 = json.loads(json.dumps(base_ev))
         ev_t1['tracking']['clearance_shift_m'] = 0.0025
         r_t1 = evaluate_a1_rules(ev_t1)
@@ -1048,7 +1265,7 @@ def run_self_test():
         r_t2 = evaluate_a1_rules(ev_t2)
         assert r_t2['classification'] == 'OTHER' and not r_t2['conditions']['cond3_tracking_error_le_2mm'], r_t2
 
-        # Negative (e): Missing/corrupt map (both rule-level and end-to-end missing bag) -> OTHER
+        # Original Negative (5): Missing/corrupt map (both rule-level and end-to-end missing bag) -> OTHER
         ev_map = json.loads(json.dumps(base_ev))
         ev_map['object_voxel_states']['map_valid'] = False
         r_map = evaluate_a1_rules(ev_map)
@@ -1066,18 +1283,53 @@ def run_self_test():
         )
         assert r_corrupt['classification'] == 'OTHER' and 'forensics_inconclusive_or_error' in r_corrupt['reason'], r_corrupt
 
-        # Negative (f): Cumulative Q-class count 16 > 15 -> HARD_STOP
+        # Original Negative (6): Cumulative Q-class count 16 > 15 -> HARD_STOP
         cap15 = check_q_cap(14, cap=Q_CLASS_CAP)
         cap16 = check_q_cap(15, cap=Q_CLASS_CAP)
         assert cap15['allowed'] is True and cap15['next_q_index'] == 15 and cap15['action'] == 'RECORD_AND_CONTINUE', cap15
         assert cap16['allowed'] is False and cap16['next_q_index'] == 16 and cap16['action'] == 'HARD_STOP', cap16
 
+        # New A2 Geometric Negative (7) & (8): End-to-end _compute_local_close_voxels on real Window 95 geometry
+        # mutating the exact closest witness voxel cid=21455 to FREE (1) and OCCUPIED (2)
+        geom = _get_fcl_geometry()
+        s95 = read(safety95_path)
+        world95 = parse_world_file(Path(wo95['source_world']), expected_sha256=s95.get('world_sha256'))
+        phy95 = np.memmap(wdir95 / 'physics.bin', mode='r', dtype=PHYSICS)
+        t95 = np.repeat(phy95['ns'], 2)
+        t95[::2] -= 1_000_000
+        q95_all = np.ascontiguousarray(phy95['states'].reshape(-1, 14)[:, :7])
+        m95 = np.flatnonzero(t95 == int(s95['instant_ns']))
+        o95, va95, _ = geom.distances(q95_all[m95], world95)
+        j95 = o95.index(s95['object'])
+        bk95 = int(np.argmin(va95[:, j95]))
+        q95_act = np.ascontiguousarray(q95_all[m95[bk95]:m95[bk95] + 1], dtype=np.float64)
+        closest_cid = int(lvs95['closest_cids'][0])
+
+        # New Negative (7): Closest point in FREE voxel -> OTHER (map_rule_free)
+        st_mut_free = np.array(snap95['state'], dtype=np.uint8, copy=True)
+        st_mut_free[closest_cid] = 1
+        lvs_mut_free = _compute_local_close_voxels(geom, q95_act, world95, s95['object'], st_mut_free, float(s95['minimum_m']), map_valid=True)
+        ev_closest_free = json.loads(json.dumps(base_ev))
+        ev_closest_free['local_close_voxel_states'] = lvs_mut_free
+        r_cf = evaluate_a1_rules(ev_closest_free)
+        assert r_cf['classification'] == 'OTHER' and r_cf['other_category'] == 'map_rule_free' and 'FREE' in lvs_mut_free['closest_voxel_states'], r_cf
+
+        # New Negative (8): Closest point in OCCUPIED voxel -> OTHER (guard_failure_occupied)
+        st_mut_occ = np.array(snap95['state'], dtype=np.uint8, copy=True)
+        st_mut_occ[closest_cid] = 2
+        lvs_mut_occ = _compute_local_close_voxels(geom, q95_act, world95, s95['object'], st_mut_occ, float(s95['minimum_m']), map_valid=True)
+        ev_closest_occ = json.loads(json.dumps(base_ev))
+        ev_closest_occ['local_close_voxel_states'] = lvs_mut_occ
+        r_co = evaluate_a1_rules(ev_closest_occ)
+        assert r_co['classification'] == 'OTHER' and r_co['other_category'] == 'guard_failure_occupied' and 'OCCUPIED' in lvs_mut_occ['closest_voxel_states'], r_co
+
     print(
-        f'A1_SAFETY_FORENSICS_SELF_TEST_PASS '
-        f'win42={v42["classification"]}(voxels={vs42["unknown_voxels"]}/{vs42["total_voxels"]}U,'
-        f'shift_mm={v42["tracking_error_mm"]:.3f},fk_mm={v42["worst_link_fk_error_mm"]:.3f},'
-        f'unk_min_mm={v42["safety_gates"]["unknown_min_mm"]:.3f}) '
-        f'neg_tests=6/6(free=OTHER,occ=OTHER,gates6=OTHER,trk2.5mm=OTHER,corrupt_map=OTHER,q16=HARD_STOP)',
+        f'A2_SAFETY_FORENSICS_SELF_TEST_PASS '
+        f'win42={v42["classification"]}(local={lvs42["summary"]},whole={vs42["unknown_voxels"]}/{vs42["total_voxels"]}U,'
+        f'shift_mm={v42["tracking_error_mm"]:.3f},fk_mm={v42["worst_link_fk_error_mm"]:.3f}) '
+        f'win95={v95["classification"]}(local={lvs95["summary"]},whole={vs95["unknown_voxels"]}U/{vs95["free_voxels"]}F/{vs95["occupied_voxels"]}O,'
+        f'shift_mm={v95["tracking_error_mm"]:.3f},fk_mm={v95["worst_link_fk_error_mm"]:.3f}) '
+        f'neg_tests=8/8(orig6=OTHER/HARD_STOP,closest_free=OTHER[map_rule_free],closest_occ=OTHER[guard_failure_occupied])',
         flush=True,
     )
 
