@@ -947,14 +947,37 @@ def classify(
                 and (not risk_at_commit)
             )
 
-        # 3b. candidate_vbc 20 mm pass for active commit
+        # 3b. candidate_vbc 20 mm pass for active commit (match exact audited_trajectory_stamp_ns when present;
+        # a single context_request_sequence may have an earlier untrimmed proposal rejected by VBC before the
+        # trimmed trajectory passes VBC and is committed).
         cand_vbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_vbc_summary.csv'))
         cand_vbc_matches = []
+        cand_vbc_prior_rejected = 0
         if active_commit is not None:
             seq_tok = f"context_request_sequence={active_commit['sequence']}"
-            aud_tok = f'trajectory_stamp_ns:"{active_commit["audited_trajectory_stamp_ns"]}"' if active_commit.get('audited_trajectory_stamp_ns') else None
+            aud_ns = active_commit.get('audited_trajectory_stamp_ns')
+            aud_tok_json = f'trajectory_stamp_ns:"{aud_ns}"' if aud_ns else None
+            aud_tok_kv = f'trajectory_stamp_ns={aud_ns}' if aud_ns else None
             for ts, txt in cand_vbc_rows:
-                if ts <= instant_ns + 50_000_000 and (seq_tok in txt or (aud_tok and aud_tok in txt)):
+                if ts > instant_ns + 50_000_000:
+                    continue
+                if aud_ns is not None:
+                    is_committed_match = (aud_tok_json in txt) or (aud_tok_kv in txt)
+                    if is_committed_match:
+                        kv = _parse_kv(txt)
+                        cand_vbc_matches.append(
+                            dict(
+                                ts_ns=ts,
+                                success=int(kv.get('success', -1)),
+                                has_violation=int(kv.get('has_violation', -1)),
+                                violation_count=int(kv.get('violation_count', -1)),
+                            )
+                        )
+                    elif seq_tok in txt:
+                        kv = _parse_kv(txt)
+                        if int(kv.get('has_violation', 0)) != 0:
+                            cand_vbc_prior_rejected += 1
+                elif seq_tok in txt:
                     kv = _parse_kv(txt)
                     cand_vbc_matches.append(
                         dict(
@@ -1026,6 +1049,7 @@ def classify(
             final_gcdf_safe=final_gcdf_safe,
             candidate_vbc_pass=candidate_vbc_pass,
             candidate_vbc_matches=len(cand_vbc_matches),
+            candidate_vbc_seq_prior_rejected=cand_vbc_prior_rejected,
             execution_vbc_pass=execution_vbc_pass,
             execution_vbc_rows_checked=len(exec_in_window),
             execution_vbc_violations=exec_violations,
@@ -1198,6 +1222,30 @@ def run_self_test():
         assert lvs95['total_voxels'] == 2 and lvs95['unknown_voxels'] == 2 and lvs95['free_voxels'] == 0 and lvs95['occupied_voxels'] == 0, lvs95
         assert v95['all_gates_passed'] is True
         assert v95['tracking_error_mm'] <= 2.0 and v95['worst_link_fk_error_mm'] <= 2.0, v95
+
+        # 2b. Real Window 126 (c642r39t1cavo34021e1): trimmed sequence=10 commit passed candidate_vbc 20mm
+        # (audited_trajectory_stamp_ns=23533000000), local=3/3U, Gazebo contacts=0 (STL mesh >=7.10mm) -> Q
+        tag126 = 'c642r39t1cavo34021e1'
+        safety126_path = OUT / 'SAFETY' / f'{tag126}.json'
+        wdir126 = OUT / 'windows' / tag126
+        if safety126_path.is_file() and (wdir126 / 'world_observer.json').is_file():
+            rt126 = ROOT / '.runtime_tmp' / tag126
+            wo126 = read(wdir126 / 'world_observer.json')
+            v126 = classify(
+                tag126,
+                safety126_path,
+                wdir126,
+                rt126 if rt126.is_dir() else None,
+                Path(wo126['source_world']),
+                log_access=True,
+                testlog_path=tmp_testlog,
+            )
+            assert v126['classification'] == 'Q' and v126['amendment'] == 'A2', f'Expected Q on Window 126, got {v126}'
+            lvs126 = v126['local_close_voxel_states']
+            assert lvs126['total_voxels'] == 3 and lvs126['unknown_voxels'] == 3 and lvs126['free_voxels'] == 0 and lvs126['occupied_voxels'] == 0, lvs126
+            assert v126['safety_gates']['candidate_vbc_pass'] is True
+            assert v126['safety_gates']['candidate_vbc_matches'] == 1
+            assert v126['safety_gates']['candidate_vbc_seq_prior_rejected'] == 1
 
         # Build clean synthetic base evidence modeled after Window 95 (partially observed box, local close voxels all U -> Q)
         base_ev = dict(
