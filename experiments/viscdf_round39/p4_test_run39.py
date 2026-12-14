@@ -533,7 +533,20 @@ def p4_inherited_runner(m, row, tag):
 
 def enable_r39_qualify_helpers():
     """Enable BOTH ProducerHistory (Cand-AV-R, Cand-AV-O3S) and PersistentObligationFilterHistory (all arms)."""
-    from avr_provenance35 import ProducerHistory
+    avr_mod = adapted(
+        'avr_provenance35',
+        [
+            (
+                '        added=target-old_target\n'
+                '        later=[]\n'
+                '        for receipt in self.filters.values():',
+                '        added=target-old_target\n'
+                '        later=[]\n'
+                '        for receipt in (self.filters.values() if added else ()):',
+            ),
+        ],
+    )
+    ProducerHistory = avr_mod.ProducerHistory
     from p3_filter_history37 import PersistentObligationFilterHistory
 
     qmod = adapted(
