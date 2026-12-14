@@ -1,0 +1,1141 @@
+#!/usr/bin/env python3
+"""Round 39 Amendment A1: Strictly Read-Only, NOPEEK Safety Forensics for real_object_min < 5 mm.
+
+Classifies a real_object_min < 5 mm event (with contacts == 0 and unknown_min >= 5 mm) into:
+  - "Q" (Q-class / 立方体量化): record & continue iff ALL 3 conditions hold:
+      1. At instant_ns, ALL 5 cm voxels intersecting the offending real object are UNKNOWN
+         (total_voxels > 0, unknown_voxels == total_voxels, occupied == 0, free == 0) in the
+         causal online map (<= instant_ns).
+      2. All safety gates passed: contacts == 0, unknown_min >= 5 mm, final_gcdf safe,
+         candidate_vbc (20 mm) pass, execution_vbc (10 mm) pass, and [P2_OCC_METRIC_QP]
+         nl_ok=1, lip_ok=1 on the active commit's solve when P2 is active.
+      3. Controller tracking error <= 2.0 mm at instant_ns:
+           clearance_shift = max(0, cmd_ref_real_min_m - actual_real_min_m) <= 0.002 m
+           AND worst_link_fk_error_m <= 0.002 m across all 7 moving links.
+  - "OTHER" (其他): HARD STOP immediately & wait for user (any FREE/OCCUPIED voxel on object,
+      any gate failure, tracking error > 2.0 mm, or inconclusive/missing/corrupt forensics).
+
+STRICT NOPEEK INVARIANT:
+  - NEVER reads RESULTS/*.json, case_summary.json, reached, arrival_sim_s,
+    min_goal_distance_cm, final_position_error_m, or any arrival/performance field.
+  - Strictly read-only on window/runtime data; logs every real test scene .world read via
+    common39.log_test_access() (TESTLOG).
+
+Usage:
+  python3 a1_safety_forensics39.py --self-test
+  python3 a1_safety_forensics39.py --tag TAG [--json-out PATH]
+"""
+import argparse
+import csv
+import ctypes as ct
+import io
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import numpy as np
+
+CODE = Path(__file__).resolve().parent
+for _p in reversed((
+    CODE,
+    CODE.parent / 'viscdf_round38',
+    CODE.parent / 'viscdf_round37',
+    CODE.parent / 'viscdf_round36',
+    CODE.parent / 'viscdf_round35',
+    CODE.parent / 'viscdf_round34',
+    CODE.parent / 'viscdf_round33',
+    CODE.parent / 'viscdf_round32',
+    CODE.parent / 'viscdf_round22',
+)):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from common39 import OUT, ROOT, TESTLOG_PATH, beijing_now, log_test_access, read, sha
+
+STUDY = OUT.parent
+ONLINE_SCRIPTS = ROOT / '.worktrees/online-planner-612/scripts'
+ONLINE_HANDOFF = ROOT / '.worktrees/online-planner-612/experiments/online_handoff_612'
+ROS_DIST_PACKAGES = '/opt/ros/noetic/lib/python3/dist-packages'
+for _extra in (str(ONLINE_SCRIPTS), str(ONLINE_HANDOFF), ROS_DIST_PACKAGES):
+    if _extra not in sys.path:
+        sys.path.append(_extra)
+
+from cube_measure32 import CENTERS, INDEX, intersections
+from physical_clearance import PHYSICS, URDF as FROZEN_URDF, Geometry
+
+Q_CLASS_CAP = 15
+REAL_OBJECT_MIN_THRESHOLD_M = 0.005
+UNKNOWN_MIN_THRESHOLD_M = 0.005
+TRACKING_ERROR_MAX_M = 0.002
+MAP_MAX_AGE_NS = 500_000_000
+REF_MAX_AGE_NS = 50_000_000
+P2_SOLVE_MAX_LOOKBACK_S = 2.0
+MOVING_LINKS = ('link1', 'link2', 'link3', 'link4', 'wrist_link1', 'wrist_link2', 'wrist_link3')
+
+KV_RE = re.compile(r'([A-Za-z0-9_]+)=([^\s]+)')
+P2_LINE_RE = re.compile(
+    r'(?:\[INFO\]\s+\[\d+\.\d+,\s+(\d+\.\d+)\]:|^\s*(\d+\.\d+)\s+INFO\s+.*?)\s*'
+    r'(\[P2_OCC_METRIC_QP\].*)$'
+)
+ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
+
+
+def load_q_class_events(out_dir: Path = OUT):
+    """Read existing Q-class events from SAFETY/q_class_events.jsonl."""
+    path = Path(out_dir) / 'SAFETY/q_class_events.jsonl'
+    if not path.is_file():
+        return []
+    rows = []
+    for ln in path.read_text(encoding='utf-8').splitlines():
+        if ln.strip():
+            rows.append(json.loads(ln))
+    return rows
+
+
+def check_q_cap(existing_q_count: int, *, cap: int = Q_CLASS_CAP) -> dict:
+    """Enforce cumulative Q-class cap (> 15 => HARD STOP on event #16)."""
+    next_index = int(existing_q_count) + 1
+    allowed = next_index <= int(cap)
+    return dict(
+        existing_q_count=int(existing_q_count),
+        next_q_index=next_index,
+        q_cap=int(cap),
+        allowed=allowed,
+        action='RECORD_AND_CONTINUE' if allowed else 'HARD_STOP',
+        reason='within_q_class_cap' if allowed else f'cumulative_q_class_cap_exceeded ({next_index} > {cap})',
+    )
+
+
+def parse_world_file(world_path: Path, expected_sha256: str = None) -> dict:
+    """Parse static obstacle boxes and ground plane from a Gazebo .world file."""
+    world_path = Path(world_path)
+    if not world_path.is_file():
+        raise FileNotFoundError(f'Missing world file: {world_path}')
+    actual_sha = sha(world_path)
+    if expected_sha256 is not None and actual_sha != expected_sha256:
+        raise RuntimeError(f'World SHA-256 mismatch: {actual_sha} != {expected_sha256}')
+
+    tree = ET.parse(world_path)
+    boxes = []
+    for model in tree.findall('./world/model'):
+        if model.findtext('static') != 'true':
+            raise RuntimeError('Unregistered dynamic scene model')
+        pose = np.fromstring(model.findtext('pose', '0 0 0 0 0 0'), sep=' ')
+        for link in model.findall('link'):
+            local = np.fromstring(link.findtext('pose', '0 0 0 0 0 0'), sep=' ')
+            if np.any(np.abs(pose[3:]) > 1e-12) or np.any(np.abs(local[3:]) > 1e-12):
+                raise RuntimeError('Rotated scene box unsupported')
+            for collision in link.findall('collision'):
+                cp = np.fromstring(collision.findtext('pose', '0 0 0 0 0 0'), sep=' ')
+                size = collision.findtext('geometry/box/size')
+                if size is None or np.any(np.abs(cp[3:]) > 1e-12):
+                    raise RuntimeError('Unsupported scene collision geometry')
+                boxes.append(
+                    dict(
+                        name=f"{model.get('name')}/{link.get('name')}",
+                        center=(pose[:3] + local[:3] + cp[:3]).tolist(),
+                        size=np.fromstring(size, sep=' ').tolist(),
+                    )
+                )
+    includes = [inc.findtext('uri') for inc in tree.findall('./world/include')]
+    if any(uri not in ('model://ground_plane', 'model://sun') for uri in includes):
+        raise RuntimeError('Unregistered world include geometry')
+    return dict(
+        world=str(world_path),
+        sha256=actual_sha,
+        boxes=boxes,
+        ground_plane_z=0.0 if 'model://ground_plane' in includes else None,
+    )
+
+
+def _resolve_raw_sources(tag: str, window_dir: Path, runtime_dir: Path = None):
+    """Locate live raw_run_dir / log_paths or fallback archived native_original.zip / planner logs."""
+    window_dir = Path(window_dir)
+    prepared = read(window_dir / 'prepared.json')
+    case = str(prepared['window']['case'])
+    raw_run_dir = None
+    log_files = []
+
+    rt_root = Path(runtime_dir) if runtime_dir is not None else Path(prepared['folder'])
+    rt_base = rt_root / 'baseline/fixed/runtime'
+    cand_run = rt_base / 'outputs/c5_5_vbc_gcdf_regime' / f'phase_e_goal_{case}_live_{tag}' / 'run'
+    if cand_run.is_dir():
+        raw_run_dir = cand_run
+    for base in (rt_base / 'logs', rt_base / 'outputs/cdf_model_ab' / f'{tag}_ros_logs'):
+        if base.is_dir():
+            for p in sorted(base.rglob('*.log')):
+                if p.is_file():
+                    log_files.append(p)
+
+    native_zip = window_dir / 'native_original.zip'
+    if not native_zip.is_file():
+        native_zip = None
+
+    planner_logs_zip = window_dir.parent.parent / 'decision_audit' / tag / 'q_class_planner_logs.zip'
+    if not planner_logs_zip.is_file():
+        planner_logs_zip = None
+
+    return dict(
+        prepared=prepared,
+        case=case,
+        raw_run_dir=raw_run_dir,
+        native_zip=native_zip,
+        log_files=log_files,
+        planner_logs_zip=planner_logs_zip,
+    )
+
+
+def _read_csv_text(sources: dict, filename: str) -> str:
+    raw_run_dir = sources.get('raw_run_dir')
+    if raw_run_dir is not None:
+        p = raw_run_dir / filename
+        if p.is_file():
+            return p.read_text(encoding='utf-8', errors='replace')
+    nz = sources.get('native_zip')
+    if nz is not None and nz.is_file():
+        member = f'run/{filename}'
+        with zipfile.ZipFile(nz) as zf:
+            if member in zf.namelist():
+                return zf.read(member).decode('utf-8', errors='replace')
+    raise FileNotFoundError(f'Missing required CSV {filename} in raw_run_dir and native_original.zip')
+
+
+def _load_native_grids_from_sources(sources: dict):
+    from window_score import native_grids
+
+    raw_run_dir = sources.get('raw_run_dir')
+    if raw_run_dir is not None and (raw_run_dir / 'geometry_observations.bag').is_file():
+        bag_path = raw_run_dir / 'geometry_observations.bag'
+        return native_grids(bag_path), str(bag_path)
+
+    nz = sources.get('native_zip')
+    if nz is not None and nz.is_file():
+        with zipfile.ZipFile(nz) as zf:
+            if 'run/geometry_observations.bag' in zf.namelist():
+                with tempfile.TemporaryDirectory(prefix='a1_bag_') as td:
+                    tmp_bag = Path(td) / 'geometry_observations.bag'
+                    with zf.open('run/geometry_observations.bag') as src, tmp_bag.open('wb') as dst:
+                        while True:
+                            chunk = src.read(4 << 20)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                    return native_grids(tmp_bag), f'{nz}::run/geometry_observations.bag'
+    raise FileNotFoundError('Missing geometry_observations.bag in raw_run_dir and native_original.zip')
+
+
+_CACHED_FCL_GEOM = None
+_CACHED_WG_LIB = None
+
+
+def _get_fcl_geometry():
+    global _CACHED_FCL_GEOM
+    if _CACHED_FCL_GEOM is None:
+        _CACHED_FCL_GEOM = Geometry()
+    return _CACHED_FCL_GEOM
+
+
+def _get_wg_lib():
+    global _CACHED_WG_LIB
+    if _CACHED_WG_LIB is None:
+        libpath = ROOT / '.runtime_tmp/viscdf_round22/Fplus_build/native/window_geometry.so'
+        lib = ct.CDLL(str(libpath))
+        lib.wg_error.restype = ct.c_char_p
+        arr_f = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+        arr_u = np.ctypeslib.ndpointer(np.uint8, flags='C_CONTIGUOUS')
+        arr_i = np.ctypeslib.ndpointer(np.int32, flags='C_CONTIGUOUS')
+        lib.wg_init.argtypes = [ct.c_char_p]
+        lib.wg_batch.argtypes = [arr_f, ct.c_int, arr_u, arr_i, ct.c_int, arr_f, arr_i, arr_i]
+        if lib.wg_init(str(FROZEN_URDF).encode()):
+            raise RuntimeError(lib.wg_error().decode())
+        _CACHED_WG_LIB = lib
+    return _CACHED_WG_LIB
+
+
+def _compute_unknown_min_m(window_dir: Path, grids, arm_ns: int, cutoff_ns: int, q_at_instant: np.ndarray, state_at_instant: np.ndarray, passed_unknown_min_m=None):
+    """Verify whole-window unknown_min_m and instant_ns unknown_min_m via physical_distances.npz / window_geometry.so."""
+    maskfile = STUDY / '612_round11/b/phase_e_fixed_mount_voxels.json'
+    mask = read(maskfile)
+    mask_ids = np.array([np.ravel_multi_index(v['index'], (38, 38, 23)) for v in mask['voxels']], dtype=np.int32)
+    if len(set(mask_ids.tolist())) != 22:
+        raise RuntimeError('Fixed mount mask does not contain 22 unique cells')
+
+    lib = _get_wg_lib()
+
+    # Instant unknown clearance check
+    d_inst = np.empty(1, dtype=np.float64)
+    c_inst = np.empty(1, dtype=np.int32)
+    l_inst = np.empty(1, dtype=np.int32)
+    if lib.wg_batch(np.ascontiguousarray(q_at_instant, dtype=np.float64), 1, np.ascontiguousarray(state_at_instant, dtype=np.uint8), mask_ids, len(mask_ids), d_inst, c_inst, l_inst):
+        raise RuntimeError(lib.wg_error().decode())
+    unknown_at_instant_m = float(d_inst[0])
+
+    if passed_unknown_min_m is not None:
+        return float(passed_unknown_min_m), unknown_at_instant_m, 'passed_verified'
+
+    npz_path = Path(window_dir) / 'physical_distances.npz'
+    if npz_path.is_file():
+        with np.load(npz_path) as z:
+            whole_min = max(0.0, float(z['distance_signed_m'].min()))
+        return whole_min, unknown_at_instant_m, 'physical_distances_npz'
+
+    # Fallback: exact whole-window calculation via window_geometry.so
+    phy = np.memmap(Path(window_dir) / 'physics.bin', mode='r', dtype=PHYSICS)
+    phy = phy[(phy['ns'] >= arm_ns) & (phy['ns'] <= cutoff_ns)]
+    times = np.repeat(phy['ns'], 2)
+    times[::2] -= 1_000_000
+    q_all = np.ascontiguousarray(phy['states'].reshape(-1, 14)[:, :7])
+    valid = (times >= arm_ns) & (times <= cutoff_ns)
+    times = times[valid]
+    q_all = np.ascontiguousarray(q_all[valid])
+    stamps = np.array([g[0] for g in grids], dtype=np.int64)
+    idx = np.searchsorted(stamps, times, 'right') - 1
+    if np.any(idx < 0):
+        raise RuntimeError('Missing map preceding armed physical state')
+    dist = np.empty(len(q_all), dtype=np.float64)
+    cells = np.empty(len(q_all), dtype=np.int32)
+    links = np.empty(len(q_all), dtype=np.int32)
+    bounds = np.r_[0, np.flatnonzero(np.diff(idx)) + 1, len(idx)]
+    for left, right in zip(bounds[:-1], bounds[1:]):
+        if lib.wg_batch(np.ascontiguousarray(q_all[left:right]), int(right - left), np.ascontiguousarray(grids[idx[left]][2], dtype=np.uint8), mask_ids, len(mask_ids), dist[left:right], cells[left:right], links[left:right]):
+            raise RuntimeError(lib.wg_error().decode())
+    return max(0.0, float(dist.min())), unknown_at_instant_m, 'window_geometry_so_exact'
+
+
+def _rpy_to_rot(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
+    ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return rz @ ry @ rx
+
+
+def _axis_angle_to_rot(axis: np.ndarray, angle: float) -> np.ndarray:
+    norm = float(np.linalg.norm(axis))
+    if norm < 1e-12:
+        return np.eye(3, dtype=np.float64)
+    x, y, z = axis / norm
+    c, s = math.cos(angle), math.sin(angle)
+    k = 1.0 - c
+    return np.array(
+        [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _origin_tf(elem) -> np.ndarray:
+    T = np.eye(4, dtype=np.float64)
+    if elem is None:
+        return T
+    xyz = np.fromstring(elem.get('xyz', '0 0 0'), sep=' ', dtype=np.float64)
+    rpy = np.fromstring(elem.get('rpy', '0 0 0'), sep=' ', dtype=np.float64)
+    T[:3, :3] = _rpy_to_rot(float(rpy[0]), float(rpy[1]), float(rpy[2]))
+    T[:3, 3] = xyz
+    return T
+
+
+class PureNumpyUrdfFk:
+    """Zero-dependency pure-NumPy URDF FK & exact collision-surface displacement upper bound."""
+
+    JOINT_ORDER = ('joint1', 'joint2', 'joint3', 'joint4', 'wrist_joint1', 'wrist_joint2', 'wrist_joint3')
+
+    def __init__(self, urdf_path: Path, cylinder_vertices: int = 32):
+        tree = ET.parse(urdf_path)
+        root = tree.getroot()
+        self.joints_by_child = {}
+        for j in root.findall('joint'):
+            jname = j.get('name')
+            jtype = j.get('type')
+            parent = j.find('parent').get('link')
+            child = j.find('child').get('link')
+            origin = _origin_tf(j.find('origin'))
+            axis_el = j.find('axis')
+            axis = np.fromstring(axis_el.get('xyz', '0 0 1'), sep=' ', dtype=np.float64) if axis_el is not None else np.array([0.0, 0.0, 1.0])
+            self.joints_by_child[child] = dict(name=jname, type=jtype, parent=parent, origin=origin, axis=axis)
+
+        self.solids = {}
+        theta = 2.0 * np.pi * np.arange(cylinder_vertices) / cylinder_vertices
+        for lk in root.findall('link'):
+            lname = lk.get('name')
+            prims = []
+            for col in lk.findall('collision'):
+                T_col = _origin_tf(col.find('origin'))
+                geom_el = col.find('geometry')
+                if geom_el is None:
+                    continue
+                box = geom_el.find('box')
+                cyl = geom_el.find('cylinder')
+                sph = geom_el.find('sphere')
+                if box is not None:
+                    sz = np.fromstring(box.get('size'), sep=' ', dtype=np.float64)
+                    xyz = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=np.float64) * sz / 2.0
+                    sagitta = 0.0
+                elif cyl is not None:
+                    rad = float(cyl.get('radius'))
+                    length = float(cyl.get('length'))
+                    rim = np.column_stack((rad * np.cos(theta), rad * np.sin(theta)))
+                    xyz = np.vstack([np.column_stack((rim, np.full(cylinder_vertices, z))) for z in (-length / 2.0, length / 2.0)])
+                    sagitta = rad * (1.0 - math.cos(math.pi / cylinder_vertices))
+                elif sph is not None:
+                    rad = float(sph.get('radius'))
+                    xyz = np.zeros((1, 3), dtype=np.float64)
+                    sagitta = rad
+                else:
+                    raise RuntimeError(f'Unsupported URDF collision geometry on {lname}')
+                pts = xyz @ T_col[:3, :3].T + T_col[:3, 3]
+                prims.append((pts, sagitta))
+            self.solids[lname] = prims
+
+    def link_pose(self, link_name: str, q7: np.ndarray) -> np.ndarray:
+        qmap = {name: float(q7[i]) for i, name in enumerate(self.JOINT_ORDER)}
+        chain = []
+        cur = link_name
+        while cur in self.joints_by_child:
+            j = self.joints_by_child[cur]
+            chain.append(j)
+            cur = j['parent']
+        T = np.eye(4, dtype=np.float64)
+        for j in reversed(chain):
+            T = T @ j['origin']
+            if j['type'] in ('revolute', 'continuous') and j['name'] in qmap:
+                T_rot = np.eye(4, dtype=np.float64)
+                T_rot[:3, :3] = _axis_angle_to_rot(j['axis'], qmap[j['name']])
+                T = T @ T_rot
+        return T
+
+    def max_link_displacement_upper(self, links, q_ref: np.ndarray, q_act: np.ndarray):
+        per_link = {}
+        worst_m = 0.0
+        worst_link = None
+        for lk in links:
+            T_ref = self.link_pose(lk, q_ref)
+            T_act = self.link_pose(lk, q_act)
+            dR = T_ref[:3, :3] - T_act[:3, :3]
+            dt = T_ref[:3, 3] - T_act[:3, 3]
+            scale = float(np.sqrt(np.sum(dR ** 2) / 2.0))
+            upper = 0.0
+            for pts, sagitta in self.solids.get(lk, ()):
+                delta = pts @ dR.T + dt[None, :]
+                sampled = float(np.sqrt(np.max(np.sum(delta * delta, axis=1))))
+                upper = max(upper, sampled + scale * sagitta)
+            if not self.solids.get(lk):
+                upper = float(np.linalg.norm(dt))
+            per_link[lk] = round(upper * 1000.0, 4)
+            if upper >= worst_m:
+                worst_m = upper
+                worst_link = lk
+        return worst_m, worst_link, per_link
+
+
+def _parse_kv(text: str) -> dict:
+    return dict(KV_RE.findall(text))
+
+
+def _csv_rows_with_text(csv_text: str):
+    rows = []
+    reader = csv.DictReader(io.StringIO(csv_text))
+    for row in reader:
+        t_str = row.get('%time')
+        if not t_str:
+            continue
+        ts = int(t_str)
+        txt = ','.join([row.get('field.data', '')] + (row.get(None) or []))
+        rows.append((ts, txt))
+    return rows
+
+
+def _scan_p2_occ_metric_qp(sources: dict):
+    """Extract (sim_time_s, nl_ok, lip_ok, raw_line) from planner logs or archived q_class_planner_logs.zip."""
+    entries = []
+    texts = []
+    for lp in sources.get('log_files') or ():
+        if lp.name in ('controlled.log', 'rosout.log') or 'local_sparse_scp' in lp.name:
+            texts.append((lp.name, lp.read_text(encoding='utf-8', errors='replace')))
+    if not texts and sources.get('planner_logs_zip') is not None:
+        with zipfile.ZipFile(sources['planner_logs_zip']) as zf:
+            for name in sorted(zf.namelist()):
+                if name.endswith('.log'):
+                    texts.append((name, zf.read(name).decode('utf-8', errors='replace')))
+
+    # Prefer controlled.log if it has entries (complete unfiltered stream); fallback to all scanned logs
+    preferred = [item for item in texts if item[0].endswith('controlled.log')]
+    scan_order = preferred if preferred else texts
+    for fname, text in scan_order:
+        if '[P2_OCC_METRIC_QP]' not in text:
+            continue
+        for raw_ln in text.splitlines():
+            if '[P2_OCC_METRIC_QP]' not in raw_ln:
+                continue
+            clean = ANSI_RE.sub('', raw_ln)
+            m = P2_LINE_RE.search(clean)
+            if not m:
+                continue
+            sim_s = float(m.group(1) or m.group(2))
+            body = m.group(3)
+            kv = _parse_kv(body)
+            if 'nl_ok' in kv and 'lip_ok' in kv:
+                entries.append(
+                    dict(
+                        sim_s=sim_s,
+                        nl_ok=int(kv['nl_ok']),
+                        lip_ok=int(kv['lip_ok']),
+                        mode=kv.get('mode'),
+                        occ_pts=int(kv['occ_pts']) if 'occ_pts' in kv else None,
+                        source=fname,
+                        line=body[:240],
+                    )
+                )
+    entries.sort(key=lambda e: e['sim_s'])
+    return entries
+
+
+def evaluate_a1_rules(evidence: dict) -> dict:
+    """Pure deterministic Amendment A1 evaluator (Conditions 1, 2, 3) on extracted forensic evidence."""
+    failed = []
+
+    # Condition 1: All intersecting 5 cm voxels of the offending real object are UNKNOWN at instant_ns
+    vs = evidence.get('object_voxel_states') or {}
+    total_v = int(vs.get('total_voxels') or 0)
+    unk_v = int(vs.get('unknown_voxels') or 0)
+    free_v = int(vs.get('free_voxels') or 0)
+    occ_v = int(vs.get('occupied_voxels') or 0)
+    obj_name = str(evidence.get('object') or '')
+    map_valid = bool(vs.get('map_valid'))
+    cond1_ok = (
+        map_valid
+        and obj_name != 'physical_ground'
+        and total_v > 0
+        and unk_v == total_v
+        and free_v == 0
+        and occ_v == 0
+    )
+    if not cond1_ok:
+        failed.append(
+            f'cond1_object_voxels_not_all_unknown(map_valid={map_valid},obj={obj_name},'
+            f'total={total_v},U={unk_v},F={free_v},O={occ_v})'
+        )
+
+    # Condition 2: All safety gates passed
+    gates = evidence.get('safety_gates') or {}
+    contacts = gates.get('contacts')
+    unk_min_m = gates.get('unknown_min_m')
+    unk_inst_m = gates.get('unknown_min_at_instant_m')
+    p2_active = bool(gates.get('p2_active'))
+
+    contacts_ok = (contacts is not None and int(contacts) == 0)
+    unk_min_ok = (
+        unk_min_m is not None
+        and math.isfinite(float(unk_min_m))
+        and float(unk_min_m) >= UNKNOWN_MIN_THRESHOLD_M
+        and (unk_inst_m is None or (math.isfinite(float(unk_inst_m)) and float(unk_inst_m) >= UNKNOWN_MIN_THRESHOLD_M))
+    )
+    final_gcdf_ok = bool(gates.get('final_gcdf_safe'))
+    cand_vbc_ok = bool(gates.get('candidate_vbc_pass'))
+    exec_vbc_ok = bool(gates.get('execution_vbc_pass'))
+    p2_ok = (not p2_active) or bool(gates.get('p2_occ_metric_qp_pass'))
+
+    cond2_ok = contacts_ok and unk_min_ok and final_gcdf_ok and cand_vbc_ok and exec_vbc_ok and p2_ok
+    if not contacts_ok:
+        failed.append(f'cond2_contacts_nonzero({contacts})')
+    if not unk_min_ok:
+        failed.append(f'cond2_unknown_min_below_5mm(whole={unk_min_m},instant={unk_inst_m})')
+    if not final_gcdf_ok:
+        failed.append('cond2_final_gcdf_failed_or_missing')
+    if not cand_vbc_ok:
+        failed.append('cond2_candidate_vbc_20mm_failed_or_missing')
+    if not exec_vbc_ok:
+        failed.append('cond2_execution_vbc_10mm_failed_or_missing')
+    if not p2_ok:
+        failed.append('cond2_p2_occ_metric_qp_failed_or_missing')
+
+    # Condition 3: Controller tracking error <= 2.0 mm (both clearance shift and worst-link FK error)
+    trk = evidence.get('tracking') or {}
+    ref_ok = bool(trk.get('reference_available'))
+    shift_m = trk.get('clearance_shift_m')
+    fk_err_m = trk.get('worst_link_fk_error_m')
+    shift_ok = ref_ok and shift_m is not None and math.isfinite(float(shift_m)) and float(shift_m) <= TRACKING_ERROR_MAX_M + 1e-9
+    fk_ok = ref_ok and fk_err_m is not None and math.isfinite(float(fk_err_m)) and float(fk_err_m) <= TRACKING_ERROR_MAX_M + 1e-9
+    cond3_ok = shift_ok and fk_ok
+    if not ref_ok:
+        failed.append('cond3_reference_state_missing_or_stale')
+    else:
+        if not shift_ok:
+            failed.append(f'cond3_clearance_shift_gt_2mm({shift_m})')
+        if not fk_ok:
+            failed.append(f'cond3_worst_link_fk_error_gt_2mm({fk_err_m})')
+
+    is_q = cond1_ok and cond2_ok and cond3_ok
+    classification = 'Q' if is_q else 'OTHER'
+    reason = 'all_a1_q_class_conditions_satisfied' if is_q else '; '.join(failed)
+
+    return dict(
+        classification=classification,
+        is_q_class=is_q,
+        all_gates_passed=cond2_ok,
+        conditions=dict(
+            cond1_all_object_voxels_unknown=cond1_ok,
+            cond2_all_safety_gates_passed=cond2_ok,
+            cond3_tracking_error_le_2mm=cond3_ok,
+        ),
+        failed_conditions=failed,
+        reason=reason,
+        tag=evidence.get('tag'),
+        instant_ns=evidence.get('instant_ns'),
+        link=evidence.get('link'),
+        object=obj_name,
+        real_object_min_m=evidence.get('real_object_min_m'),
+        real_object_min_mm=round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None,
+        object_voxel_states=vs,
+        safety_gates=gates,
+        tracking=trk,
+        tracking_error_mm=round(float(shift_m) * 1000.0, 4) if shift_m is not None else None,
+        worst_link_fk_error_mm=round(float(fk_err_m) * 1000.0, 4) if fk_err_m is not None else None,
+        nopeek_enforced=True,
+        read_only_forensics=True,
+    )
+
+
+def classify(
+    tag: str,
+    safety_json,
+    window_dir: Path,
+    runtime_dir: Path = None,
+    scene_world_path: Path = None,
+    *,
+    contacts=None,
+    unknown_min_m=None,
+    log_access: bool = True,
+    testlog_path: Path = TESTLOG_PATH,
+    return_map_snapshot: bool = False,
+) -> dict:
+    """Run full read-only, NOPEEK Amendment A1 safety forensics on a real_object_min < 5 mm window."""
+    window_dir = Path(window_dir)
+    safety = read(safety_json) if isinstance(safety_json, (str, Path)) else dict(safety_json)
+    instant_ns = int(safety['instant_ns'])
+    obj_name = str(safety['object'])
+    actual_min_m = float(safety['minimum_m'])
+    witness_link = str(safety.get('link') or '')
+
+    try:
+        # 0. Resolve and read scene .world (logging via TESTLOG!)
+        if scene_world_path is None:
+            wo = read(window_dir / 'world_observer.json')
+            scene_world_path = Path(wo['source_world'])
+        else:
+            scene_world_path = Path(scene_world_path)
+        expected_wsha = safety.get('world_sha256')
+        world = parse_world_file(scene_world_path, expected_sha256=expected_wsha)
+        if log_access:
+            log_test_access(
+                'a1_safety_forensics39',
+                scene_world_path,
+                f'a1_safety_forensics_world_read:{tag}',
+                file_sha256=world['sha256'],
+                log_path=testlog_path,
+            )
+
+        sources = _resolve_raw_sources(tag, window_dir, runtime_dir=runtime_dir)
+        timing_path = window_dir.parent / 'timing' / tag / 'task_clock.json'
+        clock = read(timing_path)
+        arm_ns = int(clock['arm_clock_ns'])
+        cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
+
+        # 1. Load physics.bin (contacts + actual joint state at instant_ns)
+        physics = np.memmap(window_dir / 'physics.bin', mode='r', dtype=PHYSICS)
+        armed_phy = physics[(physics['ns'] >= arm_ns) & (physics['ns'] <= cutoff_ns)]
+        phy_contacts = int(np.count_nonzero(armed_phy['contacts']))
+        effective_contacts = phy_contacts if contacts is None else max(phy_contacts, int(contacts))
+
+        t_all = np.repeat(physics['ns'], 2)
+        t_all[::2] -= 1_000_000
+        q_all = np.ascontiguousarray(physics['states'].reshape(-1, 14)[:, :7])
+        matches = np.flatnonzero(t_all == instant_ns)
+        if len(matches) == 0:
+            raise RuntimeError(f'No physics.bin sample found at instant_ns={instant_ns}')
+
+        geom = _get_fcl_geometry()
+        objs, vals_act, _ = geom.distances(q_all[matches], world)
+        if obj_name not in objs:
+            raise RuntimeError(f'Object {obj_name} not present in scene world {scene_world_path}')
+        j_obj = objs.index(obj_name)
+        best_k = int(np.argmin(vals_act[:, j_obj]))
+        q_act = np.ascontiguousarray(q_all[matches[best_k]:matches[best_k] + 1], dtype=np.float64)
+        recomputed_actual_min_m = float(vals_act[best_k, j_obj])
+        if abs(recomputed_actual_min_m - actual_min_m) > 1e-5:
+            raise RuntimeError(f'Recomputed actual_min_m ({recomputed_actual_min_m}) differs from safety_json ({actual_min_m})')
+
+        # 2. Condition 1: Causal online map at <= instant_ns & intersecting 5 cm voxel states
+        grids, grid_source = _load_native_grids_from_sources(sources)
+        if not grids:
+            raise RuntimeError('Empty native grid stream in geometry_observations.bag')
+        stamps = np.array([g[0] for g in grids], dtype=np.int64)
+        gix = int(np.searchsorted(stamps, instant_ns, 'right') - 1)
+        if gix < 0:
+            raise RuntimeError(f'No causal map published at or before instant_ns={instant_ns}')
+        map_stamp_ns = int(stamps[gix])
+        map_age_ns = int(instant_ns - map_stamp_ns)
+        state = np.asarray(grids[gix][2], dtype=np.uint8)
+        map_valid = (
+            state.shape == (33212,)
+            and bool(np.all((state == 0) | (state == 1) | (state == 2)))
+            and (0 <= map_age_ns <= MAP_MAX_AGE_NS)
+        )
+
+        obj_cells = [x for x in intersections(world) if x['name'] == obj_name]
+        cell_ids = np.array(sorted({int(x['cell']) for x in obj_cells}), dtype=int)
+        vals = state[cell_ids] if (map_valid and len(cell_ids) > 0) else np.array([], dtype=np.uint8)
+        voxel_states = dict(
+            map_valid=map_valid,
+            map_source=grid_source,
+            map_stamp_ns=map_stamp_ns,
+            map_age_ms=round(map_age_ns / 1e6, 3),
+            map_version=int(grids[gix][3]),
+            total_voxels=int(len(cell_ids)),
+            unknown_voxels=int(np.count_nonzero(vals == 0)),
+            free_voxels=int(np.count_nonzero(vals == 1)),
+            occupied_voxels=int(np.count_nonzero(vals == 2)),
+        )
+
+        # 3. Condition 2: Safety gates at active commit/seq covering instant_ns
+        whole_unk_min_m, inst_unk_min_m, unk_source = _compute_unknown_min_m(
+            window_dir, grids, arm_ns, cutoff_ns, q_act, state, passed_unknown_min_m=unknown_min_m
+        )
+
+        # 3a. Active commit covering instant_ns from candidate_admission_status.csv
+        adm_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_admission_status.csv'))
+        active_commit = None
+        stages_by_seq = {}
+        for ts, txt in adm_rows:
+            kv = _parse_kv(txt)
+            seq = kv.get('sequence')
+            stage = kv.get('admission_stage')
+            if seq is not None and stage is not None:
+                stages_by_seq.setdefault(seq, set()).add(stage)
+            if stage == 'terminal' and kv.get('committed') == '1':
+                exec_ns = int(kv.get('execution_stamp_ns') or ts)
+                if exec_ns <= instant_ns:
+                    active_commit = dict(
+                        terminal_ts_ns=ts,
+                        sequence=seq,
+                        result=kv.get('result'),
+                        committed=int(kv.get('committed')),
+                        safety_gate=kv.get('safety_gate'),
+                        execution_stamp_ns=exec_ns,
+                        raw_candidate_stamp_ns=int(kv['raw_candidate_stamp_ns']) if 'raw_candidate_stamp_ns' in kv else None,
+                        audited_trajectory_stamp_ns=int(kv['audited_trajectory_stamp_ns']) if 'audited_trajectory_stamp_ns' in kv else None,
+                        committed_duration_s=float(kv['committed_duration_s']) if 'committed_duration_s' in kv else None,
+                        stages=sorted(stages_by_seq.get(seq, ())),
+                    )
+
+        # Check final_gcdf_risk_summary.csv & commit_summary.csv
+        final_gcdf_risk_rows = _csv_rows_with_text(_read_csv_text(sources, 'final_gcdf_risk_summary.csv'))
+        commit_rows = _csv_rows_with_text(_read_csv_text(sources, 'commit_summary.csv'))
+        final_gcdf_safe = False
+        if active_commit is not None:
+            seq = active_commit['sequence']
+            exec_ns = active_commit['execution_stamp_ns']
+            has_gcdf_and_vbc_stage = ('gcdf' in active_commit['stages'] and 'vbc' in active_commit['stages'])
+            commit_verified_safe = any(
+                abs(ts - exec_ns) <= 200_000_000 and 'source=candidate_verified_safe_committed' in txt
+                for ts, txt in commit_rows
+            )
+            risk_at_commit = any(
+                (active_commit['raw_candidate_stamp_ns'] or exec_ns) - 50_000_000 <= ts <= instant_ns
+                and ('unsafe' in txt.lower() or 'violation=1' in txt.lower())
+                for ts, txt in final_gcdf_risk_rows
+            )
+            final_gcdf_safe = bool(
+                active_commit['result'] == 'safe'
+                and active_commit['committed'] == 1
+                and has_gcdf_and_vbc_stage
+                and commit_verified_safe
+                and (not risk_at_commit)
+            )
+
+        # 3b. candidate_vbc 20 mm pass for active commit
+        cand_vbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_vbc_summary.csv'))
+        cand_vbc_matches = []
+        if active_commit is not None:
+            seq_tok = f"context_request_sequence={active_commit['sequence']}"
+            aud_tok = f'trajectory_stamp_ns:"{active_commit["audited_trajectory_stamp_ns"]}"' if active_commit.get('audited_trajectory_stamp_ns') else None
+            for ts, txt in cand_vbc_rows:
+                if ts <= instant_ns + 50_000_000 and (seq_tok in txt or (aud_tok and aud_tok in txt)):
+                    kv = _parse_kv(txt)
+                    cand_vbc_matches.append(
+                        dict(
+                            ts_ns=ts,
+                            success=int(kv.get('success', -1)),
+                            has_violation=int(kv.get('has_violation', -1)),
+                            violation_count=int(kv.get('violation_count', -1)),
+                        )
+                    )
+        candidate_vbc_pass = bool(
+            cand_vbc_matches
+            and all(m['success'] == 1 and m['has_violation'] == 0 and m['violation_count'] == 0 for m in cand_vbc_matches)
+        )
+
+        # 3c. execution_vbc 10 mm pass over [execution_stamp_ns, instant_ns]
+        exec_vbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'execution_vbc_summary.csv'))
+        exec_stop_rows = _csv_rows_with_text(_read_csv_text(sources, 'execution_vbc_stop_request.csv'))
+        exec_window_start = active_commit['execution_stamp_ns'] if active_commit is not None else max(arm_ns, instant_ns - 1_000_000_000)
+        exec_in_window = []
+        exec_violations = 0
+        latest_exec_ts = None
+        for ts, txt in exec_vbc_rows:
+            if exec_window_start <= ts <= instant_ns:
+                kv = _parse_kv(txt)
+                ok = (kv.get('success') == '1' and kv.get('has_violation') == '0')
+                if not ok:
+                    exec_violations += 1
+                exec_in_window.append(ts)
+                latest_exec_ts = ts
+        exec_stops_in_window = [ts for ts, _ in exec_stop_rows if exec_window_start <= ts <= instant_ns]
+        execution_vbc_pass = bool(
+            exec_in_window
+            and latest_exec_ts is not None
+            and (instant_ns - latest_exec_ts) <= 500_000_000
+            and exec_violations == 0
+            and len(exec_stops_in_window) == 0
+        )
+
+        # 3d. [P2_OCC_METRIC_QP] nl_ok=1, lip_ok=1 when P2 active
+        ec = read(window_dir / 'effective_controls.json')
+        p2_active = (str(ec.get('CARE_P2_OCCUPIED_METRIC_QP', 'false')).lower() == 'true')
+        p2_detail = None
+        p2_pass = True
+        if p2_active:
+            p2_entries = _scan_p2_occ_metric_qp(sources)
+            target_s = (
+                active_commit['raw_candidate_stamp_ns'] / 1e9
+                if (active_commit is not None and active_commit.get('raw_candidate_stamp_ns') is not None)
+                else instant_ns / 1e9
+            )
+            eligible_p2 = [e for e in p2_entries if e['sim_s'] <= target_s + 0.005]
+            if eligible_p2:
+                last_p2 = eligible_p2[-1]
+                age_s = target_s - last_p2['sim_s']
+                p2_pass = bool(age_s <= P2_SOLVE_MAX_LOOKBACK_S and last_p2['nl_ok'] == 1 and last_p2['lip_ok'] == 1)
+                p2_detail = dict(last_p2, target_sim_s=round(target_s, 6), age_s=round(age_s, 6))
+            else:
+                p2_pass = False
+                p2_detail = dict(target_sim_s=round(target_s, 6), found=False)
+
+        safety_gates = dict(
+            contacts=effective_contacts,
+            unknown_min_m=whole_unk_min_m,
+            unknown_min_mm=round(whole_unk_min_m * 1000.0, 4),
+            unknown_min_at_instant_m=inst_unk_min_m,
+            unknown_min_at_instant_mm=round(inst_unk_min_m * 1000.0, 4),
+            unknown_min_source=unk_source,
+            active_commit=active_commit,
+            final_gcdf_safe=final_gcdf_safe,
+            candidate_vbc_pass=candidate_vbc_pass,
+            candidate_vbc_matches=len(cand_vbc_matches),
+            execution_vbc_pass=execution_vbc_pass,
+            execution_vbc_rows_checked=len(exec_in_window),
+            execution_vbc_violations=exec_violations,
+            execution_vbc_stop_requests=len(exec_stops_in_window),
+            p2_active=p2_active,
+            p2_occ_metric_qp_pass=p2_pass,
+            p2_occ_metric_qp_detail=p2_detail,
+        )
+
+        # 4. Condition 3: Controller tracking error <= 2.0 mm at instant_ns
+        ref_text = _read_csv_text(sources, 'low_level_reference_state.csv')
+        ref_rows = []
+        for row in csv.DictReader(io.StringIO(ref_text)):
+            st_str = row.get('field.header.stamp')
+            if not st_str:
+                continue
+            ref_rows.append((int(st_str), [float(row[f'field.position{j}']) for j in range(7)]))
+        ref_rows.sort(key=lambda x: x[0])
+        if not ref_rows:
+            tracking = dict(reference_available=False, reason='empty_reference_csv')
+        else:
+            ref_stamps = np.array([r[0] for r in ref_rows], dtype=np.int64)
+            rix = int(np.searchsorted(ref_stamps, instant_ns, 'right') - 1)
+            if rix < 0 or (instant_ns - int(ref_stamps[rix])) > REF_MAX_AGE_NS:
+                tracking = dict(
+                    reference_available=False,
+                    reason='no_fresh_reference_before_instant',
+                    ref_age_ms=round((instant_ns - int(ref_stamps[rix])) / 1e6, 3) if rix >= 0 else None,
+                )
+            else:
+                q_ref = np.array([ref_rows[rix][1]], dtype=np.float64)
+                _, vals_ref, _ = geom.distances(q_ref, world)
+                cmd_ref_min_m = float(vals_ref[0, j_obj])
+                clearance_shift_m = max(0.0, cmd_ref_min_m - actual_min_m)
+
+                fk_model = PureNumpyUrdfFk(FROZEN_URDF)
+                worst_fk_m, worst_fk_link, per_link_fk_mm = fk_model.max_link_displacement_upper(
+                    MOVING_LINKS, q_ref[0], q_act[0]
+                )
+
+                tracking = dict(
+                    reference_available=True,
+                    reference_stamp_ns=int(ref_stamps[rix]),
+                    reference_age_ms=round((instant_ns - int(ref_stamps[rix])) / 1e6, 3),
+                    actual_real_min_m=actual_min_m,
+                    actual_real_min_mm=round(actual_min_m * 1000.0, 4),
+                    cmd_ref_real_min_m=cmd_ref_min_m,
+                    cmd_ref_real_min_mm=round(cmd_ref_min_m * 1000.0, 4),
+                    clearance_shift_m=clearance_shift_m,
+                    clearance_shift_mm=round(clearance_shift_m * 1000.0, 4),
+                    max_joint_err_rad=round(float(np.max(np.abs(q_ref - q_act))), 6),
+                    worst_link_fk_error_m=worst_fk_m,
+                    worst_link_fk_error_mm=round(worst_fk_m * 1000.0, 4),
+                    worst_link_fk_link=worst_fk_link,
+                    per_link_fk_upper_mm=per_link_fk_mm,
+                )
+
+        evidence = dict(
+            tag=tag,
+            instant_ns=instant_ns,
+            link=witness_link,
+            object=obj_name,
+            real_object_min_m=actual_min_m,
+            world_path=str(scene_world_path),
+            world_sha256=world['sha256'],
+            object_voxel_states=voxel_states,
+            safety_gates=safety_gates,
+            tracking=tracking,
+        )
+        verdict = evaluate_a1_rules(evidence)
+        verdict['evaluated_wall_ns'] = time.time_ns()
+        verdict['evaluated_beijing'] = beijing_now()
+        if return_map_snapshot:
+            verdict['_map_snapshot'] = dict(
+                state=state,
+                cell_ids=cell_ids,
+                map_stamp_ns=map_stamp_ns,
+                instant_ns=instant_ns,
+            )
+        return verdict
+    except Exception as exc:
+        return dict(
+            classification='OTHER',
+            is_q_class=False,
+            all_gates_passed=False,
+            conditions=dict(
+                cond1_all_object_voxels_unknown=False,
+                cond2_all_safety_gates_passed=False,
+                cond3_tracking_error_le_2mm=False,
+            ),
+            failed_conditions=[f'forensics_inconclusive_or_error:{type(exc).__name__}:{exc}'],
+            reason=f'forensics_inconclusive_or_error: {type(exc).__name__}: {exc}',
+            tag=tag,
+            instant_ns=instant_ns,
+            link=witness_link,
+            object=obj_name,
+            real_object_min_m=actual_min_m,
+            real_object_min_mm=round(actual_min_m * 1000.0, 4),
+            object_voxel_states=None,
+            safety_gates=None,
+            tracking=None,
+            tracking_error_mm=None,
+            worst_link_fk_error_mm=None,
+            nopeek_enforced=True,
+            read_only_forensics=True,
+            evaluated_wall_ns=time.time_ns(),
+            evaluated_beijing=beijing_now(),
+        )
+
+
+def run_self_test():
+    """Unit tests: real Window 42 (c642r39t1cavr10007e1) -> Q + 6 synthetic negative tests."""
+    tag42 = 'c642r39t1cavr10007e1'
+    safety42_path = OUT / 'SAFETY' / f'{tag42}.json'
+    wdir42 = OUT / 'windows' / tag42
+    rt42 = ROOT / '.runtime_tmp' / tag42
+    wo42 = read(wdir42 / 'world_observer.json')
+
+    # Use a temporary testlog during self-test so self-test doesn't spam real TESTLOG
+    with tempfile.TemporaryDirectory(prefix='a1_selftest_') as td:
+        tmp_testlog = Path(td) / 'selftest_testlog.jsonl'
+
+        # 1. Real Window 42 -> MUST deterministically return Q (36/36 UNKNOWN, all gates pass, tracking 0.537 mm <= 2.0 mm)
+        v42 = classify(
+            tag42,
+            safety42_path,
+            wdir42,
+            rt42 if rt42.is_dir() else None,
+            Path(wo42['source_world']),
+            log_access=True,
+            testlog_path=tmp_testlog,
+        )
+        assert v42['classification'] == 'Q', f'Expected Q on Window 42, got {v42}'
+        vs42 = v42['object_voxel_states']
+        assert vs42['total_voxels'] == 36 and vs42['unknown_voxels'] == 36 and vs42['free_voxels'] == 0 and vs42['occupied_voxels'] == 0, vs42
+        assert v42['all_gates_passed'] is True
+        assert abs(v42['tracking_error_mm'] - 0.5367) < 0.01, v42['tracking_error_mm']
+        assert v42['worst_link_fk_error_mm'] <= 2.0, v42['worst_link_fk_error_mm']
+        assert tmp_testlog.is_file() and 'a1_safety_forensics_world_read' in tmp_testlog.read_text(encoding='utf-8')
+
+        # Build clean synthetic base evidence modeled after Window 42
+        base_ev = dict(
+            tag='c642r39_synthetic',
+            instant_ns=30348000000,
+            link='wrist_link3',
+            object='generated_box_00/body',
+            real_object_min_m=0.000968,
+            object_voxel_states=dict(map_valid=True, total_voxels=36, unknown_voxels=36, free_voxels=0, occupied_voxels=0),
+            safety_gates=dict(
+                contacts=0,
+                unknown_min_m=0.012,
+                unknown_min_at_instant_m=0.014,
+                final_gcdf_safe=True,
+                candidate_vbc_pass=True,
+                execution_vbc_pass=True,
+                p2_active=True,
+                p2_occ_metric_qp_pass=True,
+            ),
+            tracking=dict(
+                reference_available=True,
+                clearance_shift_m=0.000537,
+                worst_link_fk_error_m=0.000796,
+            ),
+        )
+        assert evaluate_a1_rules(base_ev)['classification'] == 'Q'
+
+        # Negative (a): FREE voxel on box -> OTHER
+        ev_free = json.loads(json.dumps(base_ev))
+        ev_free['object_voxel_states']['unknown_voxels'] = 35
+        ev_free['object_voxel_states']['free_voxels'] = 1
+        r_free = evaluate_a1_rules(ev_free)
+        assert r_free['classification'] == 'OTHER' and not r_free['conditions']['cond1_all_object_voxels_unknown'], r_free
+
+        # Negative (b): OCCUPIED voxel on box -> OTHER
+        ev_occ = json.loads(json.dumps(base_ev))
+        ev_occ['object_voxel_states']['unknown_voxels'] = 35
+        ev_occ['object_voxel_states']['occupied_voxels'] = 1
+        r_occ = evaluate_a1_rules(ev_occ)
+        assert r_occ['classification'] == 'OTHER' and not r_occ['conditions']['cond1_all_object_voxels_unknown'], r_occ
+
+        # Negative (c): Safety gate failed (each gate individually) -> OTHER
+        for gate_field, bad_val in (
+            ('contacts', 1),
+            ('unknown_min_m', 0.0049),
+            ('final_gcdf_safe', False),
+            ('candidate_vbc_pass', False),
+            ('execution_vbc_pass', False),
+            ('p2_occ_metric_qp_pass', False),
+        ):
+            ev_g = json.loads(json.dumps(base_ev))
+            ev_g['safety_gates'][gate_field] = bad_val
+            r_g = evaluate_a1_rules(ev_g)
+            assert r_g['classification'] == 'OTHER' and not r_g['conditions']['cond2_all_safety_gates_passed'], (gate_field, r_g)
+
+        # Negative (d): Tracking error 2.5 mm > 2.0 mm (clearance shift AND FK error) -> OTHER
+        ev_t1 = json.loads(json.dumps(base_ev))
+        ev_t1['tracking']['clearance_shift_m'] = 0.0025
+        r_t1 = evaluate_a1_rules(ev_t1)
+        assert r_t1['classification'] == 'OTHER' and not r_t1['conditions']['cond3_tracking_error_le_2mm'], r_t1
+
+        ev_t2 = json.loads(json.dumps(base_ev))
+        ev_t2['tracking']['worst_link_fk_error_m'] = 0.0025
+        r_t2 = evaluate_a1_rules(ev_t2)
+        assert r_t2['classification'] == 'OTHER' and not r_t2['conditions']['cond3_tracking_error_le_2mm'], r_t2
+
+        # Negative (e): Missing/corrupt map (both rule-level and end-to-end missing bag) -> OTHER
+        ev_map = json.loads(json.dumps(base_ev))
+        ev_map['object_voxel_states']['map_valid'] = False
+        r_map = evaluate_a1_rules(ev_map)
+        assert r_map['classification'] == 'OTHER', r_map
+
+        bad_wdir = Path(td) / 'corrupt_window'
+        bad_wdir.mkdir(parents=True, exist_ok=True)
+        r_corrupt = classify(
+            'c642r39_corrupt',
+            dict(tag='c642r39_corrupt', minimum_m=0.001, link='wrist_link3', object='generated_box_00/body', instant_ns=30348000000),
+            bad_wdir,
+            None,
+            Path(td) / 'nonexistent.world',
+            log_access=False,
+        )
+        assert r_corrupt['classification'] == 'OTHER' and 'forensics_inconclusive_or_error' in r_corrupt['reason'], r_corrupt
+
+        # Negative (f): Cumulative Q-class count 16 > 15 -> HARD_STOP
+        cap15 = check_q_cap(14, cap=Q_CLASS_CAP)
+        cap16 = check_q_cap(15, cap=Q_CLASS_CAP)
+        assert cap15['allowed'] is True and cap15['next_q_index'] == 15 and cap15['action'] == 'RECORD_AND_CONTINUE', cap15
+        assert cap16['allowed'] is False and cap16['next_q_index'] == 16 and cap16['action'] == 'HARD_STOP', cap16
+
+    print(
+        f'A1_SAFETY_FORENSICS_SELF_TEST_PASS '
+        f'win42={v42["classification"]}(voxels={vs42["unknown_voxels"]}/{vs42["total_voxels"]}U,'
+        f'shift_mm={v42["tracking_error_mm"]:.3f},fk_mm={v42["worst_link_fk_error_mm"]:.3f},'
+        f'unk_min_mm={v42["safety_gates"]["unknown_min_mm"]:.3f}) '
+        f'neg_tests=6/6(free=OTHER,occ=OTHER,gates6=OTHER,trk2.5mm=OTHER,corrupt_map=OTHER,q16=HARD_STOP)',
+        flush=True,
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Round 39 Amendment A1 Read-Only NOPEEK Safety Forensics')
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument('--self-test', action='store_true', help='Run real Window 42 + synthetic negative unit tests')
+    group.add_argument('--tag', metavar='TAG', help='Run forensics on a specific window tag')
+    ap.add_argument('--safety-json', metavar='PATH', default=None)
+    ap.add_argument('--window-dir', metavar='PATH', default=None)
+    ap.add_argument('--runtime-dir', metavar='PATH', default=None)
+    ap.add_argument('--scene-world', metavar='PATH', default=None)
+    ap.add_argument('--contacts', type=int, default=None)
+    ap.add_argument('--unknown-min-m', type=float, default=None)
+    ap.add_argument('--json-out', metavar='PATH', help='Optional path to write verdict JSON')
+    ap.add_argument('--map-snapshot-out', metavar='PATH', default=None, help='Optional .npz path to save instant_ns map snapshot')
+    ap.add_argument('--no-testlog', action='store_true', help='Skip TESTLOG append (diagnostic use only)')
+    args = ap.parse_args()
+
+    if args.self_test:
+        run_self_test()
+        return
+
+    tag = args.tag
+    wdir = Path(args.window_dir) if args.window_dir else (OUT / 'windows' / tag)
+    rt = Path(args.runtime_dir) if args.runtime_dir else (ROOT / '.runtime_tmp' / tag)
+    safety_p = Path(args.safety_json) if args.safety_json else (OUT / 'SAFETY' / f'{tag}.json')
+    world_p = Path(args.scene_world) if args.scene_world else None
+    verdict = classify(
+        tag,
+        safety_p,
+        wdir,
+        rt if rt.is_dir() else None,
+        world_p,
+        contacts=args.contacts,
+        unknown_min_m=args.unknown_min_m,
+        log_access=not args.no_testlog,
+        return_map_snapshot=bool(args.map_snapshot_out),
+    )
+    snap = verdict.pop('_map_snapshot', None)
+    if args.map_snapshot_out and snap is not None:
+        sp = Path(args.map_snapshot_out)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            sp,
+            state=np.asarray(snap['state'], dtype=np.uint8),
+            object_cell_ids=np.asarray(snap['cell_ids'], dtype=np.int32),
+            map_stamp_ns=np.int64(snap['map_stamp_ns']),
+            instant_ns=np.int64(snap['instant_ns']),
+        )
+    if args.json_out:
+        out_p = Path(args.json_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(verdict, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    print(json.dumps(verdict, indent=2, ensure_ascii=False), flush=True)
+
+
+if __name__ == '__main__':
+    main()

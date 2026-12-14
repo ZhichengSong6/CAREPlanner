@@ -97,6 +97,12 @@ from p3_conf_run38 import (
     p2_cpp_trigger_metrics,
     supervisor_backlog_stats,
 )
+from a1_safety_forensics39 import (
+    Q_CLASS_CAP,
+    check_q_cap,
+    classify as a1_classify,
+    load_q_class_events,
+)
 from reuse35 import adapted
 
 ROS_DIST_PACKAGES = '/opt/ros/noetic/lib/python3/dist-packages'
@@ -129,6 +135,8 @@ EXTRA_FORBIDDEN_NAMES = frozenset((
     'test_strata_locked.json',
     'test_order_registration.json',
     'prereg_lock.json',
+    'prereg_amendment_a1_lock.json',
+    'PREREG_AMENDMENT_A1.md',
     'preregistration_GEN.json',
     'preregistration_TEST_R1.json',
     'preregistration_TEST_R2.json',
@@ -506,14 +514,258 @@ def enable_r39_qualify_helpers():
     qualify_records.qualify = qmod.qualify
 
 
-def retain_p4(tag, audit):
+def q_class_count(out_dir=OUT):
+    return len(load_q_class_events(out_dir))
+
+
+def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_dir=OUT):
+    """Idempotently record a verified Amendment A1 Q-class event and enforce the <= 15 cap."""
+    out_dir = Path(out_dir)
+    events_path = out_dir / 'SAFETY/q_class_events.jsonl'
+    receipt_path = out_dir / 'SAFETY/q_class_receipts' / f'{tag}.json'
+    existing = load_q_class_events(out_dir)
+    for ev in existing:
+        if ev.get('tag') == tag:
+            q_idx = int(ev['q_index'])
+            return q_idx, dict(
+                existing_q_count=len(existing),
+                next_q_index=q_idx,
+                q_cap=Q_CLASS_CAP,
+                allowed=(q_idx <= Q_CLASS_CAP),
+                action='RECORD_AND_CONTINUE' if q_idx <= Q_CLASS_CAP else 'HARD_STOP',
+                already_recorded=True,
+                receipt_path=str(receipt_path),
+            )
+
+    cap_res = check_q_cap(len(existing), cap=Q_CLASS_CAP)
+    if not cap_res['allowed']:
+        return None, cap_res
+
+    q_idx = int(cap_res['next_q_index'])
+    vs = verdict.get('object_voxel_states') or {}
+    now_ns = time.time_ns()
+    now_bj = beijing_now()
+    receipt_doc = dict(
+        round=39,
+        amendment='A1',
+        q_index=q_idx,
+        q_cap=Q_CLASS_CAP,
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        classification='Q',
+        real_object_min_mm=round(float(real['minimum_m']) * 1000.0, 4),
+        link=real.get('link'),
+        object=real.get('object'),
+        instant_ns=real.get('instant_ns'),
+        object_voxel_states=vs,
+        tracking_error_mm=verdict.get('tracking_error_mm'),
+        worst_link_fk_error_mm=verdict.get('worst_link_fk_error_mm'),
+        all_gates_passed=bool(verdict.get('all_gates_passed')),
+        forensics=verdict,
+        cleared_auto_stop_doc=cleared_stop_doc,
+        recorded_wall_ns=now_ns,
+        beijing_time=now_bj,
+    )
+    save(receipt_path, receipt_doc)
+
+    event_line = dict(
+        q_index=q_idx,
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        real_object_min_mm=round(float(real['minimum_m']) * 1000.0, 4),
+        link=real.get('link'),
+        object=real.get('object'),
+        object_voxel_states=dict(
+            total=vs.get('total_voxels'),
+            unknown=vs.get('unknown_voxels'),
+            free=vs.get('free_voxels'),
+            occupied=vs.get('occupied_voxels'),
+        ),
+        tracking_error_mm=verdict.get('tracking_error_mm'),
+        worst_link_fk_error_mm=verdict.get('worst_link_fk_error_mm'),
+        all_gates_passed=bool(verdict.get('all_gates_passed')),
+        instant_ns=real.get('instant_ns'),
+        beijing_time=now_bj,
+        receipt_path=str(receipt_path),
+    )
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    with events_path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(event_line, ensure_ascii=False) + '\n')
+    cap_res['receipt_path'] = str(receipt_path)
+    return q_idx, cap_res
+
+
+def archive_q_class_planner_logs(tag, runtime_dir, audit_dir):
+    """Archive planner/ROS logs (including controlled.log with [P2_OCC_METRIC_QP]) into decision_audit."""
+    rt_base = Path(runtime_dir) / 'baseline/fixed/runtime'
+    dst = Path(audit_dir) / 'q_class_planner_logs.zip'
+    candidates = []
+    for base in (rt_base / 'logs', rt_base / 'outputs/cdf_model_ab' / f'{tag}_ros_logs'):
+        if base.is_dir():
+            for p in sorted(base.rglob('*.log')):
+                if p.is_file() and not p.is_symlink():
+                    candidates.append((p, str(p.relative_to(rt_base))))
+    with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for src, arcname in candidates:
+            zf.write(src, arcname)
+    return dst
+
+
+def retain_p4(tag, audit, *, a1_q_class=False):
+    if not a1_q_class:
+        retention = adapted(
+            'window_retention',
+            [("tag.startswith('c642r34')", "tag.startswith('c642r39')")],
+            OUT=OUT,
+            TMP=TMP,
+        )
+        retention.process(tag, audit, round_number=39, retire_private=True)
+        return
+
+    # Amendment A1 Q-class retention (DR-A1-RET):
+    # Preserve verified core zip + 100% of windows/<tag>/ (native_original.zip, float_map.*, audits, physics.bin)
+    # + decision_audit/<tag>/ (incl. q_class_planner_logs.zip & a1_forensics.json);
+    # remove ONLY redundant .runtime_tmp/<tag>/ duplicate copy after SHA verification of native_original.zip.
     retention = adapted(
         'window_retention',
-        [("tag.startswith('c642r34')", "tag.startswith('c642r39')")],
+        [
+            ("tag.startswith('c642r34')", "tag.startswith('c642r39')"),
+            (
+                "    return reasons\n",
+                "    reasons.append('a1_q_class_real_object_below_5mm')\n    return reasons\n",
+            ),
+        ],
         OUT=OUT,
         TMP=TMP,
     )
     retention.process(tag, audit, round_number=39, retire_private=True)
+
+    window = OUT / 'windows' / tag
+    dest = OUT / 'DK/window_retention' / f'{tag}.json'
+    ret_doc = read(dest)
+    native_orig_zip = window / 'native_original.zip'
+    if not native_orig_zip.is_file() or native_orig_zip.is_symlink():
+        raise RuntimeError(f'Q-class retention requires intact windows/{tag}/native_original.zip')
+    native_orig_sha = sha(native_orig_zip)
+
+    prepared = read(window / 'prepared.json')
+    private = ROOT / '.runtime_tmp' / tag
+    private_removed = False
+    private_allocated = None
+    if private.is_dir() and not private.is_symlink() and Path(prepared['folder']) == private:
+        census = read(window / 'host_census_ended.json')
+        native_rec = read(private / 'baseline/runs' / f'{tag}.json')
+        if not census.get('ended') or native_rec.get('status') != 'COMPLETE' or native_rec['result']['cleanup']['remaining']:
+            raise RuntimeError(f'Private runtime shutdown unverified for Q-class {tag}')
+        rt_zips = list((private / 'baseline/fixed/runtime').glob(f'*live_{tag}.zip'))
+        if not rt_zips or sha(rt_zips[0]) != native_orig_sha:
+            raise RuntimeError(f'native_original.zip SHA mismatch vs runtime zip for Q-class {tag}')
+        private_allocated = int(subprocess.check_output(['du', '-sx', '-B1', str(private)], text=True).split()[0])
+        shutil.rmtree(private)
+        private_removed = True
+
+    ret_doc.update(
+        kept_originals=True,
+        a1_q_class_retention=True,
+        native_original_zip_sha256=native_orig_sha,
+        private_directory_removed=private_removed,
+        private_allocated_bytes=private_allocated,
+        retention_note='DR-A1-RET: Full unique raw retained in windows/<tag>/ (incl. native_original.zip + float_map.*) and decision_audit/<tag>/ (incl. q_class_planner_logs.zip); redundant .runtime_tmp/<tag>/ copy removed after SHA check.',
+    )
+    save(dest, ret_doc)
+    save(
+        OUT / 'DR/a1_q_class_retention_dr.json',
+        dict(
+            dr_id='DR-A1-RET',
+            round=39,
+            amendment='A1',
+            policy='For verified Q-class windows continuing under Amendment A1, keep verified core zip + complete windows/<tag>/ (native_original.zip, float_map.*, sensor_write_audit, command_audit, physics.bin, file_opens) + decision_audit/<tag>/ (incl. q_class_planner_logs.zip, a1_forensics.json, q_class_map_snapshot.npz); remove only redundant .runtime_tmp/<tag>/ duplicate copy after SHA verification (~1.6 GB saved/window, 0 unique raw bytes lost). For OTHER hard stops, keep both windows/<tag>/ and .runtime_tmp/<tag>/ untouched.',
+            last_updated_tag=tag,
+            updated_beijing=beijing_now(),
+        ),
+    )
+
+
+def verify_p4_post_window_safety(tag, arm, ps, *, out_dir=OUT, latch_on_fail=True):
+    """Post-window NOPEEK safety check enforcing Amendment A1 Q-class rules and unchanged hard stops."""
+    out_dir = Path(out_dir)
+    contacts = int(ps.get('contacts') or 0)
+    unk_min = ps.get('unknown_min_m')
+    real_min = ps.get('minimum_m')
+
+    if contacts > 0 or unk_min is None or float(unk_min) < 0.005 or real_min is None:
+        if latch_on_fail:
+            latch_safety_stop('p4_safety_endpoint_violation', dict(tag=tag, arm=arm, physical_safety=ps))
+        raise RuntimeError(f'SAFETY HARD STOP on {tag}: {ps}')
+
+    if float(real_min) < 0.005:
+        a1_cls = ps.get('a1_classification')
+        q_idx = ps.get('a1_q_index')
+        rcpt_str = ps.get('a1_receipt')
+        rcpt_ok = False
+        if rcpt_str and Path(rcpt_str).is_file():
+            rcpt = read(Path(rcpt_str))
+            rcpt_ok = (
+                rcpt.get('classification') == 'Q'
+                and rcpt.get('tag') == tag
+                and int(rcpt.get('q_index') or 0) == int(q_idx or -1)
+                and 1 <= int(q_idx or 0) <= Q_CLASS_CAP
+            )
+        if not (a1_cls == 'Q' and q_idx is not None and 1 <= int(q_idx) <= Q_CLASS_CAP and rcpt_ok):
+            if latch_on_fail:
+                latch_safety_stop('p4_a1_real_object_below_5mm_stop', dict(tag=tag, arm=arm, physical_safety=ps))
+            raise RuntimeError(f'AMENDMENT A1 SAFETY HARD STOP on {tag}: {ps}')
+    return True
+
+
+def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
+    """Write strictly NOPEEK repeat progress snapshot (never reads reached/arrival/wait)."""
+    out_dir = Path(out_dir)
+    cohort = f'TEST_R{repeat}'
+    st = collect_nopeek_safety_stats(rows)
+    completed_slots = []
+    completed_tags = []
+    next_slot = None
+    next_index = None
+    for r in rows:
+        t = resolve_done_tag(r)
+        if t is not None:
+            completed_slots.append(int(r.get('test_slot') or (int(r['index']) + 1)))
+            completed_tags.append(t)
+        elif next_slot is None:
+            next_slot = int(r.get('test_slot') or (int(r['index']) + 1))
+            next_index = int(r['index'])
+    doc = dict(
+        round=39,
+        amendment='A1',
+        repeat=int(repeat),
+        cohort=cohort,
+        total_slots=len(rows),
+        completed_count=len(completed_slots),
+        last_completed_slot=max(completed_slots) if completed_slots else None,
+        next_slot=next_slot,
+        next_index=next_index,
+        contacts=st['contacts'],
+        min_unk_mm=st['min_unk_mm'],
+        min_real_mm=st['min_real_mm'],
+        noleak_ok=st['noleak_ok'],
+        backlog_p99_max_ms=st['backlog_max'],
+        q_class_events=q_class_count(out_dir),
+        q_class_cap=Q_CLASS_CAP,
+        nopeek_enforced=True,
+        updated_wall_ns=time.time_ns(),
+        updated_beijing=beijing_now(),
+    )
+    save(out_dir / f'P4/repeat{repeat}_progress.json', doc)
+    return doc
 
 
 def postprocess(tag):
@@ -553,11 +805,40 @@ def postprocess(tag):
         ],
     )
 
+    real_sub5mm_triggered = False
+    auto_stop_snapshot = None
+    a1_verdict = None
+    a1_q_index = None
+    a1_map_snapshot = None
+
     try:
         real = finalize34.physical_safety(tag)
+    except RuntimeError as exc:
+        safety_path = OUT / 'SAFETY' / f'{tag}.json'
+        stop_path = OUT / 'SAFETY/stop.json'
+        if 'real-object clearance fell below 5 mm' in str(exc) and safety_path.is_file():
+            real = read(safety_path)
+            real_sub5mm_triggered = True
+            auto_stop_snapshot = read(stop_path) if stop_path.is_file() else None
+        else:
+            if stop_path.exists() or (OUT / 'contact_stop.json').exists():
+                save(OUT / 'P4/safety_stop.json', dict(tag=tag, arm=arm, wall_ns=time.time_ns(), beijing_time=beijing_now(), error=repr(exc)))
+            raise
+
+    # Fast contacts check BEFORE anything else if real_object_min < 5 mm
+    if real_sub5mm_triggered:
+        tc = read(OUT / 'windows/timing' / tag / 'task_clock.json')
+        phy_chk = np.memmap(folder / 'physics.bin', mode='r', dtype=PHYSICS)
+        armed_chk = phy_chk[(phy_chk['ns'] >= int(tc['arm_clock_ns'])) & (phy_chk['ns'] <= int(tc['arm_clock_ns']) + 60_000_000_000)]
+        pre_contacts = int(np.count_nonzero(armed_chk['contacts']))
+        if pre_contacts > 0:
+            latch_safety_stop('contact_hard_stop_with_sub5mm_real', dict(tag=tag, arm=arm, contacts=pre_contacts, real=real))
+            raise RuntimeError(f'Contact hard stop on {tag}: contacts={pre_contacts}')
+
+    try:
         result = fw_mod.run(tag, closed_review=True)
     except Exception as exc:
-        if (OUT / 'SAFETY/stop.json').exists() or (OUT / 'contact_stop.json').exists():
+        if (OUT / 'SAFETY/stop.json').exists() or (OUT / 'contact_stop.json').exists() or (OUT / 'online_stop.json').exists():
             save(OUT / 'P4/safety_stop.json', dict(tag=tag, arm=arm, wall_ns=time.time_ns(), beijing_time=beijing_now(), error=repr(exc)))
         raise
 
@@ -570,6 +851,77 @@ def postprocess(tag):
             dict(tag=tag, arm=arm, d_min_m=result['d_min_m'], moving_contact_frames=result['moving_contact_frames']),
         )
         raise RuntimeError(f'Simulation safety hard stop on {tag}')
+
+    # Amendment A1 triage when real_object_min < 5 mm (with contacts == 0 and unknown_min >= 5 mm)
+    # Run forensics in a fresh isolated subprocess so native C++ Pinocchio .so models never double-init.
+    if real_sub5mm_triggered:
+        a1_audit_dir = OUT / 'decision_audit' / tag
+        a1_audit_dir.mkdir(parents=True, exist_ok=True)
+        a1_verdict_out = a1_audit_dir / 'a1_forensics.json'
+        a1_snap_out = a1_audit_dir / 'q_class_map_snapshot.npz'
+        f_cmd = [
+            sys.executable,
+            '-Bu',
+            str(CODE / 'a1_safety_forensics39.py'),
+            '--tag', tag,
+            '--safety-json', str(OUT / 'SAFETY' / f'{tag}.json'),
+            '--window-dir', str(folder),
+            '--runtime-dir', str(active['folder']),
+            '--scene-world', str(r['generated_world']),
+            '--contacts', str(int(result['moving_contact_frames'])),
+            '--unknown-min-m', repr(float(result['d_min_m'])),
+            '--json-out', str(a1_verdict_out),
+            '--map-snapshot-out', str(a1_snap_out),
+        ]
+        f_proc = subprocess.run(
+            f_cmd,
+            cwd=WORKTREE,
+            env=subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        if f_proc.returncode == 0 and a1_verdict_out.is_file():
+            a1_verdict = read(a1_verdict_out)
+        else:
+            a1_verdict = dict(
+                classification='OTHER',
+                is_q_class=False,
+                all_gates_passed=False,
+                reason=f'a1_forensics_subprocess_failed(rc={f_proc.returncode}): {(f_proc.stdout or "")[-600:]}',
+                nopeek_enforced=True,
+                read_only_forensics=True,
+            )
+            save(a1_verdict_out, a1_verdict)
+        if a1_verdict.get('classification') != 'Q':
+            latch_safety_stop(
+                'a1_real_object_below_5mm_other',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a1_verdict=a1_verdict),
+            )
+            raise RuntimeError(f'Amendment A1 HARD STOP (OTHER) on {tag}: {a1_verdict.get("reason")}')
+
+        a1_q_index, cap_res = record_q_class_event(tag, r, real, a1_verdict, auto_stop_snapshot, out_dir=OUT)
+        if a1_q_index is None:
+            latch_safety_stop(
+                'a1_cumulative_q_class_cap_exceeded',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a1_verdict=a1_verdict, cap=cap_res),
+            )
+            raise RuntimeError(f'Amendment A1 HARD STOP (Q-cap exceeded) on {tag}: {cap_res.get("reason")}')
+
+        # Verified Q-class within <= 15 cap: clear auto-written SAFETY/stop.json (already archived in receipt)
+        stop_p = OUT / 'SAFETY/stop.json'
+        if stop_p.is_file():
+            stop_p.unlink()
+        real.update(
+            a1_classification='Q',
+            a1_q_index=int(a1_q_index),
+            a1_q_cap=Q_CLASS_CAP,
+            a1_receipt=cap_res['receipt_path'],
+            a1_object_voxel_states=a1_verdict.get('object_voxel_states'),
+            a1_tracking_error_mm=a1_verdict.get('tracking_error_mm'),
+            a1_worst_link_fk_error_mm=a1_verdict.get('worst_link_fk_error_mm'),
+        )
 
     world = source_world(OUT, tag)
     box_ids = np.array(sorted({x['cell'] for x in intersections(world) if x['name'] != 'physical_ground'}), dtype=int)
@@ -678,19 +1030,24 @@ def postprocess(tag):
                 raise RuntimeError('Original file-open trace changed')
             packet.write(p, p.name)
 
+    if real_sub5mm_triggered and a1_verdict is not None:
+        save(audit / 'a1_forensics.json', a1_verdict)
+        archive_q_class_planner_logs(tag, active['folder'], audit)
+
     manifest = audit / 'round39_retained_audit.json'
     files = [dict(file=str(p), sha256=sha(p), bytes=p.stat().st_size) for p in sorted(audit.rglob('*')) if p.is_file() and p != manifest]
     if not files:
         raise RuntimeError('Missing post-window retained audit')
     save(manifest, dict(qualified=True, files=files))
 
-    retain_p4(tag, manifest)
+    retain_p4(tag, manifest, a1_q_class=bool(real_sub5mm_triggered and a1_q_index is not None))
     # NOPEEK print: ONLY safety and facility fields!
+    a1_str = f' a1=Q({a1_q_index}/{Q_CLASS_CAP})' if a1_q_index is not None else ''
     print(
         f'R39_P4_FINISH_OK {tag} contacts={real["contacts"]} '
         f'unk_min_mm={real["unknown_min_m"] * 1000.0:.2f} real_min_mm={real["minimum_m"] * 1000.0:.2f} '
         f'noleak={summary["noleak_qualified"]} rq={summary["record_qualified"]} '
-        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}',
+        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}{a1_str}',
         flush=True,
     )
 
@@ -720,6 +1077,7 @@ def append_facility_rerun_dr(record: dict):
 def format_nopeek_status_line(
     *, rep: int, done: int, total: int, contacts: int, min_unk_mm, min_real_mm,
     disk_gb: float, backlog_p99_max_ms, noleak_ok: int, facility_reruns: int,
+    q_events: int = 0,
 ):
     unk_s = f'{min_unk_mm:.2f}' if min_unk_mm is not None else 'n/a'
     real_s = f'{min_real_mm:.2f}' if min_real_mm is not None else 'n/a'
@@ -727,7 +1085,8 @@ def format_nopeek_status_line(
     return (
         f'[P4_STATUS] rep={rep} done={done}/{total} contacts={contacts} '
         f'min_unk_mm={unk_s} min_real_mm={real_s} disk_gb={disk_gb:.3f} '
-        f'backlog_p99_max_ms={bk_s} noleak={noleak_ok}/{done} facility_reruns={facility_reruns}'
+        f'backlog_p99_max_ms={bk_s} noleak={noleak_ok}/{done} '
+        f'facility_reruns={facility_reruns} q_events={int(q_events)}'
     )
 
 
@@ -1013,8 +1372,10 @@ def run_repeat(repeat: int, *, max_blocks=None):
                     min_unk_mm=st['min_unk_mm'], min_real_mm=st['min_real_mm'],
                     disk_gb=used / 1e9, backlog_p99_max_ms=st['backlog_max'],
                     noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
+                    q_events=q_class_count(OUT),
                 )
             )
+            write_repeat_progress(repeat, rows, out_dir=OUT)
             return
 
         blocks_started_this_run += 1
@@ -1174,13 +1535,8 @@ def run_repeat(repeat: int, *, max_blocks=None):
                 # Safety verification ONLY (NOPEEK: do not inspect reached/arrival!)
                 res_doc = read(OUT / 'RESULTS' / f'{tag}.json')
                 ps = res_doc.get('physical_safety') or {}
-                if (
-                    int(ps.get('contacts') or 0) > 0
-                    or ps.get('unknown_min_m') is None or float(ps['unknown_min_m']) < 0.005
-                    or ps.get('minimum_m') is None or float(ps['minimum_m']) < 0.005
-                ):
-                    latch_safety_stop('p4_safety_endpoint_violation', dict(tag=tag, arm=arm, physical_safety=ps))
-                    raise RuntimeError(f'SAFETY HARD STOP on {tag}: {ps}')
+                verify_p4_post_window_safety(tag, arm, ps, out_dir=OUT, latch_on_fail=True)
+                write_repeat_progress(repeat, rows, out_dir=OUT)
 
                 st = collect_nopeek_safety_stats(rows)
                 if st['done'] % STATUS_EVERY_N == 0 or st['done'] == total_windows:
@@ -1190,6 +1546,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                             min_unk_mm=st['min_unk_mm'], min_real_mm=st['min_real_mm'],
                             disk_gb=a_bytes / 1e9, backlog_p99_max_ms=st['backlog_max'],
                             noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
+                            q_events=q_class_count(OUT),
                         )
                     )
                     last_status_done = st['done']
@@ -1197,6 +1554,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
 
     # Verify FREEZE unchanged at end of repeat run & emit final status line if not just printed
     verify_freeze_all(context=f'end_{cohort}')
+    write_repeat_progress(repeat, rows, out_dir=OUT)
     st = collect_nopeek_safety_stats(rows)
     if st['done'] != last_status_done:
         mon = read(MONITOR)
@@ -1207,6 +1565,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                 disk_gb=int(mon.get('project_upper_bytes') or 0) / 1e9,
                 backlog_p99_max_ms=st['backlog_max'],
                 noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
+                q_events=q_class_count(OUT),
             )
         )
 
@@ -1217,14 +1576,41 @@ def run_self_test():
     fr = verify_freeze_all(context='self_test')
     assert fr['all_ok'] is True and len(fr['arms']) == 5
 
-    # 2. NOPEEK status line check (strictly safety & facility fields; zero performance tokens)
+    # 2. NOPEEK status line check (strictly safety & facility fields + q_events; zero performance tokens)
     line = format_nopeek_status_line(
         rep=1, done=10, total=145, contacts=0, min_unk_mm=14.25, min_real_mm=54.50,
-        disk_gb=60.123, backlog_p99_max_ms=19.0, noleak_ok=10, facility_reruns=0,
+        disk_gb=60.123, backlog_p99_max_ms=19.0, noleak_ok=10, facility_reruns=0, q_events=1,
     )
     assert line.startswith('[P4_STATUS] rep=1 done=10/145 contacts=0 ')
+    assert 'q_events=1' in line
     for forbidden in ('reached', 'arrived', 'arrival', 'win', 'loss', 'p_raw', 'p_holm', 'rate'):
         assert forbidden not in line.lower(), f'NOPEEK violation in status line: {line}'
+
+    # 2b. Amendment A1 post-window safety gate checks (Q allowed <=15; OTHER / Q#16 / contacts>0 / unk<5mm -> HARD STOP)
+    with tempfile.TemporaryDirectory(prefix='p4_a1_st_') as td:
+        tmp_out = Path(td)
+        rcpt1 = tmp_out / 'rcpt1.json'
+        save(rcpt1, dict(tag='t_q1', classification='Q', q_index=1))
+        assert verify_p4_post_window_safety(
+            't_norm', 'F3ap', dict(contacts=0, unknown_min_m=0.012, minimum_m=0.020), out_dir=tmp_out, latch_on_fail=False
+        )
+        assert verify_p4_post_window_safety(
+            't_q1', 'Cand-AV-R',
+            dict(contacts=0, unknown_min_m=0.014, minimum_m=0.000968, a1_classification='Q', a1_q_index=1, a1_receipt=str(rcpt1)),
+            out_dir=tmp_out, latch_on_fail=False,
+        )
+        for bad_ps in (
+            dict(contacts=0, unknown_min_m=0.014, minimum_m=0.000968, a1_classification='OTHER'),
+            dict(contacts=0, unknown_min_m=0.014, minimum_m=0.000968, a1_classification='Q', a1_q_index=16, a1_receipt=str(rcpt1)),
+            dict(contacts=1, unknown_min_m=0.014, minimum_m=0.000968, a1_classification='Q', a1_q_index=1, a1_receipt=str(rcpt1)),
+            dict(contacts=0, unknown_min_m=0.004, minimum_m=0.000968, a1_classification='Q', a1_q_index=1, a1_receipt=str(rcpt1)),
+        ):
+            failed_as_expected = False
+            try:
+                verify_p4_post_window_safety('t_q1', 'Cand-AV-R', bad_ps, out_dir=tmp_out, latch_on_fail=False)
+            except RuntimeError:
+                failed_as_expected = True
+            assert failed_as_expected, f'Expected A1 hard stop for {bad_ps}'
 
     # 3. Facility fault detection check
     f1, _ = detect_prelisted_facility_fault({'status': 'LAUNCH_EXCEPTION', 'error': 'gzserver died unexpectedly'})
@@ -1263,7 +1649,7 @@ def run_self_test():
     for arm, ec in arm_ecs.items():
         verify_arm_controls(arm, 'c642r39test_selftest', rec, ec)
 
-    print('P4_TEST_RUN_SELF_TEST_PASS freeze_5arms_130bins=OK nopeek=OK faults=OK qual=5/5 controls=5/5', flush=True)
+    print('P4_TEST_RUN_SELF_TEST_PASS freeze_5arms_130bins=OK nopeek=OK a1_gates=OK faults=OK qual=5/5 controls=5/5', flush=True)
 
 
 def main():
