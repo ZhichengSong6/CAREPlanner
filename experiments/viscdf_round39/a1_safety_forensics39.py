@@ -52,7 +52,6 @@ for _p in reversed((
     CODE.parent / 'viscdf_round34',
     CODE.parent / 'viscdf_round33',
     CODE.parent / 'viscdf_round32',
-    CODE.parent / 'viscdf_round22',
 )):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))

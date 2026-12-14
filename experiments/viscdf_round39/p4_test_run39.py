@@ -97,12 +97,31 @@ from p3_conf_run38 import (
     p2_cpp_trigger_metrics,
     supervisor_backlog_stats,
 )
-from a1_safety_forensics39 import (
-    Q_CLASS_CAP,
-    check_q_cap,
-    classify as a1_classify,
-    load_q_class_events,
-)
+Q_CLASS_CAP = 15
+
+
+def load_q_class_events(out_dir=OUT):
+    path = Path(out_dir) / 'SAFETY/q_class_events.jsonl'
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line:
+            out.append(json.loads(line))
+    return out
+
+
+def check_q_cap(existing_count, cap=Q_CLASS_CAP):
+    new_count = int(existing_count) + 1
+    exceeded = new_count > int(cap)
+    return dict(
+        existing_count=int(existing_count),
+        new_count=new_count,
+        q_cap=int(cap),
+        exceeded=exceeded,
+        action='HARD_STOP' if exceeded else 'RECORD_AND_CONTINUE',
+    )
 from reuse35 import adapted
 
 ROS_DIST_PACKAGES = '/opt/ros/noetic/lib/python3/dist-packages'
