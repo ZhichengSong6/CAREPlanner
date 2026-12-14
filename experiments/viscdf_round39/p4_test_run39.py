@@ -98,6 +98,33 @@ from p3_conf_run38 import (
     supervisor_backlog_stats,
 )
 Q_CLASS_CAP = 15
+CONTACT_CLASS_CAP = 5
+
+
+def load_contact_events(out_dir=OUT):
+    path = Path(out_dir) / 'SAFETY/contact_events.jsonl'
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line:
+            out.append(json.loads(line))
+    return out
+
+
+def check_contact_cap(existing_count, cap=CONTACT_CLASS_CAP):
+    new_count = int(existing_count) + 1
+    exceeded = new_count > int(cap)
+    return dict(
+        existing_contact_count=int(existing_count),
+        next_contact_index=new_count,
+        contact_cap=int(cap),
+        exceeded=exceeded,
+        allowed=not exceeded,
+        action='HARD_STOP' if exceeded else 'RECORD_AND_CONTINUE',
+        reason='within_contact_cap' if not exceeded else f'cumulative_contact_cap_exceeded ({new_count} > {cap})',
+    )
 
 
 def load_q_class_events(out_dir=OUT):
@@ -162,6 +189,8 @@ EXTRA_FORBIDDEN_NAMES = frozenset((
     'PREREG_AMENDMENT_A1.md',
     'prereg_amendment_a2_lock.json',
     'PREREG_AMENDMENT_A2.md',
+    'prereg_amendment_a3_lock.json',
+    'PREREG_AMENDMENT_A3.md',
     'preregistration_GEN.json',
     'preregistration_TEST_R1.json',
     'preregistration_TEST_R2.json',
@@ -543,6 +572,99 @@ def q_class_count(out_dir=OUT):
     return len(load_q_class_events(out_dir))
 
 
+def contact_event_count(out_dir=OUT):
+    return len(load_contact_events(out_dir))
+
+
+def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out_dir=OUT):
+    """Idempotently record a verified Amendment A3 MAP_RULE_FREE contact window and enforce <= 5 cap."""
+    out_dir = Path(out_dir)
+    events_path = out_dir / 'SAFETY/contact_events.jsonl'
+    receipt_path = out_dir / 'SAFETY/contact_receipts' / f'{tag}.json'
+    existing = load_contact_events(out_dir)
+    for ev in existing:
+        if ev.get('tag') == tag:
+            c_idx = int(ev['contact_index'])
+            return c_idx, dict(
+                existing_contact_count=len(existing),
+                next_contact_index=c_idx,
+                contact_cap=CONTACT_CLASS_CAP,
+                allowed=(c_idx <= CONTACT_CLASS_CAP),
+                action='RECORD_AND_CONTINUE' if c_idx <= CONTACT_CLASS_CAP else 'HARD_STOP',
+                already_recorded=True,
+                receipt_path=str(receipt_path),
+            )
+
+    cap_res = check_contact_cap(len(existing), cap=CONTACT_CLASS_CAP)
+    if not cap_res['allowed']:
+        return None, cap_res
+
+    c_idx = int(cap_res['next_contact_index'])
+    lvs = verdict.get('local_close_voxel_states') or {}
+    now_ns = time.time_ns()
+    now_bj = beijing_now()
+    receipt_doc = dict(
+        round=39,
+        amendment='A3',
+        contact_index=c_idx,
+        contact_cap=CONTACT_CLASS_CAP,
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        classification='MAP_RULE_FREE',
+        category='map_rule_free',
+        contact_frames=verdict.get('contact_frames'),
+        contact_duration_s=verdict.get('contact_duration_s'),
+        first_contact_ns=verdict.get('first_contact_ns'),
+        last_contact_ns=verdict.get('last_contact_ns'),
+        link=verdict.get('link'),
+        object=verdict.get('object'),
+        protrusion_depth_mm=verdict.get('protrusion_depth_mm'),
+        protrusion=verdict.get('protrusion'),
+        local_close_voxel_states=lvs,
+        max_pre50ms_clearance_shift_mm=verdict.get('max_pre50ms_clearance_shift_mm'),
+        cmd_ref_real_min_at_contact_mm=verdict.get('cmd_ref_real_min_at_contact_mm'),
+        interp_fk_at_contact_mm=verdict.get('interp_fk_at_contact_mm'),
+        all_gates_passed=bool(verdict.get('all_gates_passed')),
+        forensics=verdict,
+        cleared_stop_docs=cleared_stop_docs,
+        recorded_wall_ns=now_ns,
+        beijing_time=now_bj,
+    )
+    save(receipt_path, receipt_doc)
+
+    event_line = dict(
+        contact_index=c_idx,
+        amendment='A3',
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        category='map_rule_free',
+        contact_frames=verdict.get('contact_frames'),
+        contact_duration_s=verdict.get('contact_duration_s'),
+        link=verdict.get('link'),
+        object=verdict.get('object'),
+        protrusion_depth_mm=verdict.get('protrusion_depth_mm'),
+        closest_voxel_states=lvs.get('closest_voxel_states'),
+        max_pre50ms_clearance_shift_mm=verdict.get('max_pre50ms_clearance_shift_mm'),
+        all_gates_passed=bool(verdict.get('all_gates_passed')),
+        first_contact_ns=verdict.get('first_contact_ns'),
+        beijing_time=now_bj,
+        receipt_path=str(receipt_path),
+    )
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    with events_path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(event_line, ensure_ascii=False) + '\n')
+    cap_res['receipt_path'] = str(receipt_path)
+    return c_idx, cap_res
+
+
 def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_dir=OUT):
     """Idempotently record a verified Amendment A1 Q-class event and enforce the <= 15 cap."""
     out_dir = Path(out_dir)
@@ -732,16 +854,35 @@ def retain_p4(tag, audit, *, a1_q_class=False):
 
 
 def verify_p4_post_window_safety(tag, arm, ps, *, out_dir=OUT, latch_on_fail=True):
-    """Post-window NOPEEK safety check enforcing Amendment A1 Q-class rules and unchanged hard stops."""
+    """Post-window NOPEEK safety check enforcing Amendment A1/A2 Q-class & Amendment A3 contact triage."""
     out_dir = Path(out_dir)
     contacts = int(ps.get('contacts') or 0)
     unk_min = ps.get('unknown_min_m')
     real_min = ps.get('minimum_m')
 
-    if contacts > 0 or unk_min is None or float(unk_min) < 0.005 or real_min is None:
+    if unk_min is None or float(unk_min) < 0.005 or real_min is None:
         if latch_on_fail:
             latch_safety_stop('p4_safety_endpoint_violation', dict(tag=tag, arm=arm, physical_safety=ps))
         raise RuntimeError(f'SAFETY HARD STOP on {tag}: {ps}')
+
+    if contacts > 0:
+        a3_cls = ps.get('a3_contact_classification')
+        c_idx = ps.get('a3_contact_index')
+        c_rcpt_str = ps.get('a3_contact_receipt')
+        c_rcpt_ok = False
+        if c_rcpt_str and Path(c_rcpt_str).is_file():
+            rcpt = read(Path(c_rcpt_str))
+            c_rcpt_ok = (
+                rcpt.get('classification') == 'MAP_RULE_FREE'
+                and rcpt.get('tag') == tag
+                and int(rcpt.get('contact_index') or 0) == int(c_idx or -1)
+                and 1 <= int(c_idx or 0) <= CONTACT_CLASS_CAP
+            )
+        if not (a3_cls == 'MAP_RULE_FREE' and c_idx is not None and 1 <= int(c_idx) <= CONTACT_CLASS_CAP and c_rcpt_ok):
+            if latch_on_fail:
+                latch_safety_stop('p4_a3_contact_hard_stop', dict(tag=tag, arm=arm, physical_safety=ps))
+            raise RuntimeError(f'AMENDMENT A3 CONTACT HARD STOP on {tag}: {ps}')
+        return True
 
     if float(real_min) < 0.005:
         a1_cls = ps.get('a1_classification')
@@ -782,7 +923,7 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
             next_index = int(r['index'])
     doc = dict(
         round=39,
-        amendment='A2',
+        amendment='A3',
         repeat=int(repeat),
         cohort=cohort,
         total_slots=len(rows),
@@ -791,6 +932,8 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
         next_slot=next_slot,
         next_index=next_index,
         contacts=st['contacts'],
+        contact_windows=contact_event_count(out_dir),
+        contact_cap=CONTACT_CLASS_CAP,
         min_unk_mm=st['min_unk_mm'],
         min_real_mm=st['min_real_mm'],
         noleak_ok=st['noleak_ok'],
@@ -831,22 +974,60 @@ def postprocess(tag):
     # Log test scene .world read during postprocess physical safety evaluation
     log_test_access('p4_test_run39', r['generated_world'], f'p4_postprocess_safety:{tag}', file_sha256=r['generated_world_sha256'])
 
-    # Suppress finalize_window's reached stdout line for airtight NOPEEK
-    fw_mod = adapted(
-        'finalize_window',
-        [
+    # Detect armed contacts up front so Amendment A3 contact triage can safely score/qualify early-terminated contact windows
+    tc_pre = read(OUT / 'windows/timing' / tag / 'task_clock.json')
+    phy_pre = np.memmap(folder / 'physics.bin', mode='r', dtype=PHYSICS)
+    arm_pre_ns = int(tc_pre['arm_clock_ns'])
+    armed_pre = phy_pre[(phy_pre['ns'] >= arm_pre_ns) & (phy_pre['ns'] <= arm_pre_ns + 60_000_000_000)]
+    pre_contacts = int(np.count_nonzero(armed_pre['contacts'])) if len(armed_pre) else 0
+    pre_phy_end_ns = int(armed_pre['ns'][-1]) if len(armed_pre) else (arm_pre_ns + 60_000_000_000)
+
+    # Suppress finalize_window's reached stdout line for airtight NOPEEK, and support A3 contact windows cleanly
+    fw_patches = [
+        (
+            "    print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)",
+            "    print(tag,'finalized_nopeek',mode,'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)",
+        ),
+        (
+            "        lo=result['clock']['arm_clock_ns'];hi=result['clock']['cutoff_ros_ns']",
+            "        lo=result['clock']['arm_clock_ns'];hi=result['clock'].get('cutoff_ros_ns') or (lo+60_000_000_000)",
+        ),
+    ]
+    if pre_contacts > 0:
+        # Allow contiguous 1ms early-ended contact windows to be scored and LOG-qualified BEFORE A3 contact triage enforces MAP_RULE_FREE vs HARD STOP
+        ws_mod = adapted(
+            'window_score',
+            [
+                (
+                    "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or phy['ns'][-1]<hi-1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
+                    "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')",
+                    "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
+                    "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
+                    "    if phy['ns'][-1]<hi-1_000_000:\n"
+                    "        if not np.count_nonzero(phy['contacts']):\n"
+                    "            raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
+                    "        hi=int(phy['ns'][-1]);clock['cutoff_ros_ns']=hi",
+                ),
+            ],
+        )
+        import window_score as _ws_live
+        _ws_live.score = ws_mod.score
+        fw_patches.append(
             (
-                "    print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)",
-                "    print(tag,'finalized_nopeek',mode,'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)",
-            ),
-        ],
-    )
+                "    if not result['valid']or not result['safety_pass']or(OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')",
+                "    _a3_contact_pending=(result.get('moving_contact_frames',0)>0 and (result.get('d_min_m') or 0)>=0.005 and result.get('original_continuations')==0 and (result.get('producer_proof') or {}).get('negative_decisions')==0)\n"
+                "    if not result['valid'] or (not _a3_contact_pending and (not result['safety_pass'] or (OUT/'online_stop.json').exists())):raise RuntimeError('Safety/validity blocks task starts')",
+            )
+        )
+    fw_mod = adapted('finalize_window', fw_patches)
 
     real_sub5mm_triggered = False
     auto_stop_snapshot = None
+    contact_stop_snapshot = None
     a1_verdict = None
     a1_q_index = None
-    a1_map_snapshot = None
+    a3_contact_verdict = None
+    a3_contact_index = None
 
     try:
         real = finalize34.physical_safety(tag)
@@ -862,16 +1043,6 @@ def postprocess(tag):
                 save(OUT / 'P4/safety_stop.json', dict(tag=tag, arm=arm, wall_ns=time.time_ns(), beijing_time=beijing_now(), error=repr(exc)))
             raise
 
-    # Fast contacts check BEFORE anything else if real_object_min < 5 mm
-    if real_sub5mm_triggered:
-        tc = read(OUT / 'windows/timing' / tag / 'task_clock.json')
-        phy_chk = np.memmap(folder / 'physics.bin', mode='r', dtype=PHYSICS)
-        armed_chk = phy_chk[(phy_chk['ns'] >= int(tc['arm_clock_ns'])) & (phy_chk['ns'] <= int(tc['arm_clock_ns']) + 60_000_000_000)]
-        pre_contacts = int(np.count_nonzero(armed_chk['contacts']))
-        if pre_contacts > 0:
-            latch_safety_stop('contact_hard_stop_with_sub5mm_real', dict(tag=tag, arm=arm, contacts=pre_contacts, real=real))
-            raise RuntimeError(f'Contact hard stop on {tag}: contacts={pre_contacts}')
-
     try:
         result = fw_mod.run(tag, closed_review=True)
     except Exception as exc:
@@ -882,16 +1053,108 @@ def postprocess(tag):
     active = read(folder / 'prepared.json')
     raw = Path(result['raw_run_directory'])
 
-    if (result['d_min_m'] is not None and result['d_min_m'] < 0.005) or result['moving_contact_frames']:
+    # Unchanged hard stop: unknown_min < 5 mm ALWAYS halts immediately
+    if result['d_min_m'] is not None and result['d_min_m'] < 0.005:
         latch_safety_stop(
-            'simulation_safety_endpoint',
+            'simulation_safety_endpoint_unknown_below_5mm',
             dict(tag=tag, arm=arm, d_min_m=result['d_min_m'], moving_contact_frames=result['moving_contact_frames']),
         )
-        raise RuntimeError(f'Simulation safety hard stop on {tag}')
+        raise RuntimeError(f'Unknown-distance safety hard stop on {tag}: d_min_m={result["d_min_m"]}')
 
-    # Amendment A1 triage when real_object_min < 5 mm (with contacts == 0 and unknown_min >= 5 mm)
+    has_contact = int(result.get('moving_contact_frames') or 0) > 0
+
+    # Amendment A3 contact triage when contacts > 0 (takes precedence over Q-class triage)
+    if has_contact:
+        cstop_p = OUT / 'contact_stop.json'
+        if cstop_p.is_file():
+            contact_stop_snapshot = read(cstop_p)
+        a3_audit_dir = OUT / 'decision_audit' / tag
+        a3_audit_dir.mkdir(parents=True, exist_ok=True)
+        a3_verdict_out = a3_audit_dir / 'a3_contact_forensics.json'
+        a3_snap_out = a3_audit_dir / 'contact_map_snapshot.npz'
+        c_cmd = [
+            sys.executable,
+            '-Bu',
+            str(CODE / 'a1_safety_forensics39.py'),
+            '--contact',
+            '--tag', tag,
+            '--window-dir', str(folder),
+            '--runtime-dir', str(active['folder']),
+            '--scene-world', str(r['generated_world']),
+            '--unknown-min-m', repr(float(result['d_min_m'])),
+            '--json-out', str(a3_verdict_out),
+            '--map-snapshot-out', str(a3_snap_out),
+        ]
+        c_proc = subprocess.run(
+            c_cmd,
+            cwd=WORKTREE,
+            env=subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        if c_proc.returncode == 0 and a3_verdict_out.is_file():
+            a3_contact_verdict = read(a3_verdict_out)
+        else:
+            a3_contact_verdict = dict(
+                amendment='A3',
+                mode='contact_triage',
+                classification='OTHER',
+                category='contact_forensics_subprocess_failed',
+                is_map_rule_free=False,
+                all_gates_passed=False,
+                reason=f'a3_contact_forensics_failed(rc={c_proc.returncode}): {(c_proc.stdout or "")[-600:]}',
+                nopeek_enforced=True,
+                read_only_forensics=True,
+            )
+            save(a3_verdict_out, a3_contact_verdict)
+        if a3_contact_verdict.get('classification') != 'MAP_RULE_FREE':
+            latch_safety_stop(
+                'a3_contact_hard_stop_other',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a3_verdict=a3_contact_verdict),
+            )
+            raise RuntimeError(f'Amendment A3 CONTACT HARD STOP (OTHER) on {tag}: {a3_contact_verdict.get("reason")}')
+
+        a3_contact_index, c_cap_res = record_contact_event(
+            tag, r, real, a3_contact_verdict,
+            cleared_stop_docs=dict(contact_stop=contact_stop_snapshot, auto_safety_stop=auto_stop_snapshot),
+            out_dir=OUT,
+        )
+        if a3_contact_index is None:
+            latch_safety_stop(
+                'a3_cumulative_contact_cap_exceeded',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a3_verdict=a3_contact_verdict, cap=c_cap_res),
+            )
+            raise RuntimeError(f'Amendment A3 CONTACT HARD STOP (cap > 5) on {tag}: {c_cap_res.get("reason")}')
+
+        # Verified MAP_RULE_FREE contact within <= 5 cap: clear auto-written stop files (archived in contact receipt)
+        online_stop_snapshot = read(OUT / 'online_stop.json') if (OUT / 'online_stop.json').is_file() else None
+        if online_stop_snapshot is not None:
+            rcpt_p = Path(c_cap_res['receipt_path'])
+            if rcpt_p.is_file():
+                rd = read(rcpt_p)
+                (rd.setdefault('cleared_stop_docs') or {})['online_stop'] = online_stop_snapshot
+                save(rcpt_p, rd)
+        for sp in (OUT / 'contact_stop.json', OUT / 'SAFETY/stop.json', OUT / 'online_stop.json'):
+            if sp.is_file():
+                sp.unlink()
+        real.update(
+            a3_amendment='A3',
+            a3_contact_classification='MAP_RULE_FREE',
+            a3_contact_category='map_rule_free',
+            a3_contact_index=int(a3_contact_index),
+            a3_contact_cap=CONTACT_CLASS_CAP,
+            a3_contact_receipt=c_cap_res['receipt_path'],
+            a3_contact_duration_s=a3_contact_verdict.get('contact_duration_s'),
+            a3_protrusion_depth_mm=a3_contact_verdict.get('protrusion_depth_mm'),
+            a3_local_close_voxel_states=a3_contact_verdict.get('local_close_voxel_states'),
+            a3_max_pre50ms_clearance_shift_mm=a3_contact_verdict.get('max_pre50ms_clearance_shift_mm'),
+        )
+
+    # Amendment A1/A2 triage when real_object_min < 5 mm (with contacts == 0 and unknown_min >= 5 mm)
     # Run forensics in a fresh isolated subprocess so native C++ Pinocchio .so models never double-init.
-    if real_sub5mm_triggered:
+    elif real_sub5mm_triggered:
         a1_audit_dir = OUT / 'decision_audit' / tag
         a1_audit_dir.mkdir(parents=True, exist_ok=True)
         a1_verdict_out = a1_audit_dir / 'a1_forensics.json'
@@ -966,8 +1229,10 @@ def postprocess(tag):
     box_ids = np.array(sorted({x['cell'] for x in intersections(world) if x['name'] != 'physical_ground'}), dtype=int)
     seen = np.zeros(len(box_ids), bool)
     clock = result['clock']
+    arm_ns = int(clock['arm_clock_ns'])
+    cutoff_ns = int(clock.get('cutoff_ros_ns') or pre_phy_end_ns)
     for stamp, _, state, _ in native_grids(raw / 'geometry_observations.bag'):
-        if clock['arm_clock_ns'] <= stamp <= clock['cutoff_ros_ns']:
+        if arm_ns <= stamp <= cutoff_ns:
             seen |= state[box_ids] == 1
     real.update(
         free_cells_intersecting_box=int(seen.sum()),
@@ -979,7 +1244,7 @@ def postprocess(tag):
 
     progression = inspect_progress(tag)
     physics = np.memmap(folder / 'physics.bin', mode='r', dtype=PHYSICS)
-    selected = physics[(physics['ns'] >= clock['arm_clock_ns']) & (physics['ns'] <= clock['cutoff_ros_ns'])]
+    selected = physics[(physics['ns'] >= arm_ns) & (physics['ns'] <= cutoff_ns)]
     onset = np.flatnonzero(np.max(abs(selected['states'][:, :7] - selected['states'][0, :7]), axis=1) >= 1e-3)
     first_motion = (int(selected['ns'][onset[0]]) - clock['arm_clock_ns']) * 1e-9 if len(onset) else None
     fields = (progression['last_hold_event'] or {}).get('fields', {})
@@ -1001,15 +1266,37 @@ def postprocess(tag):
             dict(tag=tag, checked=True, facility_failure=False, primary_name=classification, valid_result_is_final=True, evidence=progression),
         )
 
-    arm_ns = int(clock['arm_clock_ns'])
-    cutoff_ns = int(clock['cutoff_ros_ns'])
     d4 = read(OUT / 'VisCDF_online' / tag / 'D4.json')
     qual = read(folder / 'record_qualification.json')
+    if not (folder / 'NOLEAK.json').is_file():
+        review_noleak_p4(tag, arm=arm, armed=True)
     noleak = read(folder / 'NOLEAK.json')
     roles = query_counts(folder, arm_ns, cutoff_ns)
     hb = supervisor_backlog_stats(folder, arm_ns, cutoff_ns)
     rej = final_rejection_repeat_stats(raw, arm_ns, cutoff_ns)
     p2_cpp = p2_cpp_trigger_metrics(tag, active['folder'], raw_run_dir=raw, arm_ns=arm_ns, cutoff_ns=cutoff_ns) if arm != 'F0L' else {}
+
+    # Amendment A3: any window with Gazebo contact counts as NOT reached in primary endpoint;
+    # raw geometric arrival is preserved in reached_ignoring_contacts / arrival_sim_s_ignoring_contacts.
+    reached_raw = bool(result['reached'])
+    arrival_raw = result['arrival_sim_s']
+    effective_reached = False if has_contact else reached_raw
+    effective_arrival = None if has_contact else arrival_raw
+    if has_contact:
+        classification = '物理接触失败(map_rule_free)'
+        save(
+            OUT / 'failure_causes' / f'{tag}.json',
+            dict(
+                tag=tag,
+                checked=True,
+                facility_failure=False,
+                primary_name=classification,
+                valid_result_is_final=True,
+                contact_override=True,
+                reached_ignoring_contacts=reached_raw,
+                evidence=progression,
+            ),
+        )
 
     summary = dict(
         round=39,
@@ -1025,8 +1312,10 @@ def postprocess(tag):
         goal_gate_verdict=r.get('goal_gate_verdict'),
         arm=arm,
         user_stack=arm,
-        reached=bool(result['reached']),
-        arrival_sim_s=result['arrival_sim_s'],
+        reached=effective_reached,
+        arrival_sim_s=effective_arrival,
+        reached_ignoring_contacts=reached_raw,
+        arrival_sim_s_ignoring_contacts=arrival_raw,
         near_static_before_success_s=result.get('near_static_before_success_s'),
         longest_stagnation_before_success_s=result.get('longest_stagnation_before_success_s'),
         waiting_count=result.get('waiting_count'),
@@ -1069,7 +1358,10 @@ def postprocess(tag):
                 raise RuntimeError('Original file-open trace changed')
             packet.write(p, p.name)
 
-    if real_sub5mm_triggered and a1_verdict is not None:
+    if has_contact and a3_contact_verdict is not None:
+        save(audit / 'a3_contact_forensics.json', a3_contact_verdict)
+        archive_q_class_planner_logs(tag, active['folder'], audit)
+    elif real_sub5mm_triggered and a1_verdict is not None:
         save(audit / 'a1_forensics.json', a1_verdict)
         archive_q_class_planner_logs(tag, active['folder'], audit)
 
@@ -1079,14 +1371,16 @@ def postprocess(tag):
         raise RuntimeError('Missing post-window retained audit')
     save(manifest, dict(qualified=True, files=files))
 
-    retain_p4(tag, manifest, a1_q_class=bool(real_sub5mm_triggered and a1_q_index is not None))
+    keep_safety_raw = bool((real_sub5mm_triggered and a1_q_index is not None) or (has_contact and a3_contact_index is not None))
+    retain_p4(tag, manifest, a1_q_class=keep_safety_raw)
     # NOPEEK print: ONLY safety and facility fields!
     a1_str = f' a1=Q({a1_q_index}/{Q_CLASS_CAP})' if a1_q_index is not None else ''
+    a3_str = f' a3=CONTACT_MRF({a3_contact_index}/{CONTACT_CLASS_CAP})' if a3_contact_index is not None else ''
     print(
         f'R39_P4_FINISH_OK {tag} contacts={real["contacts"]} '
         f'unk_min_mm={real["unknown_min_m"] * 1000.0:.2f} real_min_mm={real["minimum_m"] * 1000.0:.2f} '
         f'noleak={summary["noleak_qualified"]} rq={summary["record_qualified"]} '
-        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}{a1_str}',
+        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}{a1_str}{a3_str}',
         flush=True,
     )
 
@@ -1116,7 +1410,7 @@ def append_facility_rerun_dr(record: dict):
 def format_nopeek_status_line(
     *, rep: int, done: int, total: int, contacts: int, min_unk_mm, min_real_mm,
     disk_gb: float, backlog_p99_max_ms, noleak_ok: int, facility_reruns: int,
-    q_events: int = 0,
+    q_events: int = 0, contact_events: int = 0,
 ):
     unk_s = f'{min_unk_mm:.2f}' if min_unk_mm is not None else 'n/a'
     real_s = f'{min_real_mm:.2f}' if min_real_mm is not None else 'n/a'
@@ -1125,7 +1419,7 @@ def format_nopeek_status_line(
         f'[P4_STATUS] rep={rep} done={done}/{total} contacts={contacts} '
         f'min_unk_mm={unk_s} min_real_mm={real_s} disk_gb={disk_gb:.3f} '
         f'backlog_p99_max_ms={bk_s} noleak={noleak_ok}/{done} '
-        f'facility_reruns={facility_reruns} q_events={int(q_events)}'
+        f'facility_reruns={facility_reruns} q_events={int(q_events)} contact_events={int(contact_events)}'
     )
 
 
@@ -1412,6 +1706,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                     disk_gb=used / 1e9, backlog_p99_max_ms=st['backlog_max'],
                     noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                     q_events=q_class_count(OUT),
+                    contact_events=contact_event_count(OUT),
                 )
             )
             write_repeat_progress(repeat, rows, out_dir=OUT)
@@ -1501,33 +1796,39 @@ def run_repeat(repeat: int, *, max_blocks=None):
                     attempt += 1
                     continue
 
-                # Armed window (arm_count >= 1): check if launch crashed due to pre-listed facility fault
+                # Armed window (arm_count >= 1): check if launch exited due to contact_stop.json (A3 triage in --finish)
+                # or due to a pre-listed facility fault
                 if launch_rc != 0:
-                    lr_path = OUT / 'windows' / tag / 'launch_return.json'
-                    lr_doc = read(lr_path) if lr_path.is_file() else {}
-                    ltxt = launch_log.read_text(encoding='utf-8', errors='replace') if launch_log.is_file() else ''
-                    fault_name, matched_pat = detect_prelisted_facility_fault(lr_doc, ltxt)
-                    if fault_name and armed_facility_reruns < MAX_ARMED_FACILITY_RERUNS_PER_WINDOW:
-                        armed_facility_reruns += 1
-                        facility_reruns += 1
-                        append_facility_rerun_dr(
-                            dict(
-                                wall_ns=time.time_ns(),
-                                beijing_time=beijing_now(),
-                                cohort=cohort,
-                                tag=tag,
-                                arm=arm,
-                                layout=row['generated_scene_index'],
-                                kind='armed_prelisted_facility_fault_rerun',
-                                fault_name=fault_name,
-                                matched_pattern=matched_pat,
-                                attempt=attempt,
-                                rerun_index=armed_facility_reruns,
+                    cstop_p = OUT / 'contact_stop.json'
+                    is_this_window_contact_stop = (
+                        cstop_p.is_file() and str(read(cstop_p).get('tag') or '') == tag
+                    )
+                    if not is_this_window_contact_stop:
+                        lr_path = OUT / 'windows' / tag / 'launch_return.json'
+                        lr_doc = read(lr_path) if lr_path.is_file() else {}
+                        ltxt = launch_log.read_text(encoding='utf-8', errors='replace') if launch_log.is_file() else ''
+                        fault_name, matched_pat = detect_prelisted_facility_fault(lr_doc, ltxt)
+                        if fault_name and armed_facility_reruns < MAX_ARMED_FACILITY_RERUNS_PER_WINDOW:
+                            armed_facility_reruns += 1
+                            facility_reruns += 1
+                            append_facility_rerun_dr(
+                                dict(
+                                    wall_ns=time.time_ns(),
+                                    beijing_time=beijing_now(),
+                                    cohort=cohort,
+                                    tag=tag,
+                                    arm=arm,
+                                    layout=row['generated_scene_index'],
+                                    kind='armed_prelisted_facility_fault_rerun',
+                                    fault_name=fault_name,
+                                    matched_pattern=matched_pat,
+                                    attempt=attempt,
+                                    rerun_index=armed_facility_reruns,
+                                )
                             )
-                        )
-                        attempt += 1
-                        continue
-                    raise RuntimeError(f'Armed window {tag} launch error (rc={launch_rc}, fault={fault_name}); see {launch_log}')
+                            attempt += 1
+                            continue
+                        raise RuntimeError(f'Armed window {tag} launch error (rc={launch_rc}, fault={fault_name}); see {launch_log}')
 
                 # Postprocess, qualify, and retain (capturing output to log for airtight NOPEEK)
                 finish_log = logs_dir / f'{tag}_finish.log'
@@ -1586,6 +1887,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                             disk_gb=a_bytes / 1e9, backlog_p99_max_ms=st['backlog_max'],
                             noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                             q_events=q_class_count(OUT),
+                            contact_events=contact_event_count(OUT),
                         )
                     )
                     last_status_done = st['done']
@@ -1605,6 +1907,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                 backlog_p99_max_ms=st['backlog_max'],
                 noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                 q_events=q_class_count(OUT),
+                contact_events=contact_event_count(OUT),
             )
         )
 
@@ -1669,6 +1972,45 @@ def run_self_test():
         assert qi1 == 1 and cr1['allowed'] is True
         evs_tmp = load_q_class_events(tmp_out)
         assert len(evs_tmp) == 1 and evs_tmp[0]['local_close_voxel_states']['summary'] == '2/2U(0F,0O)'
+
+        # Amendment A3 contact gate & record_contact_event checks
+        ci1, ccr1 = record_contact_event(
+            't_c_rec',
+            dict(test_slot=128, formal_repeat=1, test_block=26, user_stack='F3ap', generated_scene_index=34),
+            dict(minimum_m=0.0, link='wrist_link3', object='generated_box_00/body'),
+            dict(
+                contact_frames=5966,
+                contact_duration_s=18.64,
+                first_contact_ns=40326000000,
+                last_contact_ns=58966000000,
+                link='wrist_link3',
+                object='generated_box_00/body',
+                protrusion_depth_mm=13.75,
+                local_close_voxel_states=dict(closest_voxel_states=['FREE']),
+                max_pre50ms_clearance_shift_mm=0.0,
+                cmd_ref_real_min_at_contact_mm=0.0,
+                interp_fk_at_contact_mm=1.233,
+                all_gates_passed=True,
+            ),
+            out_dir=tmp_out,
+        )
+        assert ci1 == 1 and ccr1['allowed'] is True
+        assert verify_p4_post_window_safety(
+            't_c_rec', 'F3ap',
+            dict(contacts=5966, unknown_min_m=0.027, minimum_m=0.0, a3_contact_classification='MAP_RULE_FREE', a3_contact_index=1, a3_contact_receipt=ccr1['receipt_path']),
+            out_dir=tmp_out, latch_on_fail=False,
+        )
+        for bad_c in (
+            dict(contacts=5966, unknown_min_m=0.027, minimum_m=0.0, a3_contact_classification='OTHER'),
+            dict(contacts=5966, unknown_min_m=0.027, minimum_m=0.0, a3_contact_classification='MAP_RULE_FREE', a3_contact_index=6, a3_contact_receipt=ccr1['receipt_path']),
+            dict(contacts=5966, unknown_min_m=0.004, minimum_m=0.0, a3_contact_classification='MAP_RULE_FREE', a3_contact_index=1, a3_contact_receipt=ccr1['receipt_path']),
+        ):
+            c_failed = False
+            try:
+                verify_p4_post_window_safety('t_c_rec', 'F3ap', bad_c, out_dir=tmp_out, latch_on_fail=False)
+            except RuntimeError:
+                c_failed = True
+            assert c_failed, f'Expected A3 contact hard stop for {bad_c}'
 
     # 3. Facility fault detection check
     f1, _ = detect_prelisted_facility_fault({'status': 'LAUNCH_EXCEPTION', 'error': 'gzserver died unexpectedly'})

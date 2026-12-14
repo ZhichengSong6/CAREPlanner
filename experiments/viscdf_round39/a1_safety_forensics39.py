@@ -70,6 +70,7 @@ from cube_measure32 import CENTERS, INDEX, intersections
 from physical_clearance import PHYSICS, URDF as FROZEN_URDF, Geometry
 
 Q_CLASS_CAP = 15
+CONTACT_CLASS_CAP = 5
 REAL_OBJECT_MIN_THRESHOLD_M = 0.005
 UNKNOWN_MIN_THRESHOLD_M = 0.005
 TRACKING_ERROR_MAX_M = 0.002
@@ -109,6 +110,32 @@ def check_q_cap(existing_q_count: int, *, cap: int = Q_CLASS_CAP) -> dict:
         allowed=allowed,
         action='RECORD_AND_CONTINUE' if allowed else 'HARD_STOP',
         reason='within_q_class_cap' if allowed else f'cumulative_q_class_cap_exceeded ({next_index} > {cap})',
+    )
+
+
+def load_contact_events(out_dir: Path = OUT):
+    """Read existing A3 contact events from SAFETY/contact_events.jsonl."""
+    path = Path(out_dir) / 'SAFETY/contact_events.jsonl'
+    if not path.is_file():
+        return []
+    rows = []
+    for ln in path.read_text(encoding='utf-8').splitlines():
+        if ln.strip():
+            rows.append(json.loads(ln))
+    return rows
+
+
+def check_contact_cap(existing_contact_count: int, *, cap: int = CONTACT_CLASS_CAP) -> dict:
+    """Enforce cumulative contact-window cap (> 5 => HARD STOP on contact window #6)."""
+    next_index = int(existing_contact_count) + 1
+    allowed = next_index <= int(cap)
+    return dict(
+        existing_contact_count=int(existing_contact_count),
+        next_contact_index=next_index,
+        contact_cap=int(cap),
+        allowed=allowed,
+        action='RECORD_AND_CONTINUE' if allowed else 'HARD_STOP',
+        reason='within_contact_cap' if allowed else f'cumulative_contact_cap_exceeded ({next_index} > {cap})',
     )
 
 
@@ -780,6 +807,523 @@ def evaluate_a1_rules(evidence: dict) -> dict:
 evaluate_a2_rules = evaluate_a1_rules
 
 
+def _box_protrusion_into_voxel_mm(world: dict, obj_name: str, cid: int) -> dict:
+    """Compute geometric protrusion depth (mm) of offending box B into 5 cm voxel cid."""
+    boxes = [b for b in world['boxes'] if b['name'] == obj_name]
+    vc = CENTERS[int(cid)]
+    vmin, vmax = vc - 0.025, vc + 0.025
+    best_depth = 0.0
+    best_ext = [0.0, 0.0, 0.0]
+    center_inside = False
+    for b in boxes:
+        bc = np.asarray(b['center'], dtype=np.float64)
+        bh = np.asarray(b['size'], dtype=np.float64) / 2.0
+        bmin, bmax = bc - bh, bc + bh
+        ov = np.maximum(0.0, np.minimum(bmax, vmax) - np.maximum(bmin, vmin))
+        if np.all(ov > 0.0):
+            depth = float(np.min(ov)) * 1000.0
+            if depth >= best_depth:
+                best_depth = depth
+                best_ext = [round(float(x) * 1000.0, 3) for x in ov]
+                center_inside = bool(np.all((vc >= bmin) & (vc <= bmax)))
+    return dict(
+        cid=int(cid),
+        ijk=[int(x) for x in np.unravel_index(int(cid), (38, 38, 23))],
+        protrusion_depth_mm=round(best_depth, 3),
+        overlap_extents_mm=best_ext,
+        voxel_center_inside_box=center_inside,
+    )
+
+
+def _evaluate_pre50ms_tracking(
+    sources: dict,
+    t_all: np.ndarray,
+    q_all: np.ndarray,
+    first_c_ns: int,
+    geom,
+    world: dict,
+    j_obj: int,
+) -> dict:
+    """Amendment A3 Cond 3: linearly interpolated tracking error over [first_c_ns - 50 ms, first_c_ns]."""
+    ref_text = _read_csv_text(sources, 'low_level_reference_state.csv')
+    ref_rows = []
+    for row in csv.DictReader(io.StringIO(ref_text)):
+        st_str = row.get('field.header.stamp')
+        if not st_str:
+            continue
+        ref_rows.append((int(st_str), [float(row[f'field.position{j}']) for j in range(7)]))
+    ref_rows.sort(key=lambda x: x[0])
+    if not ref_rows:
+        return dict(reference_available=False, reason='empty_reference_csv')
+    ref_stamps = np.array([r[0] for r in ref_rows], dtype=np.int64)
+    ref_qs = np.array([r[1] for r in ref_rows], dtype=np.float64)
+
+    fk_model = PureNumpyUrdfFk(FROZEN_URDF)
+    timeline = []
+    max_shift_m = 0.0
+    max_fk_m = 0.0
+    cmd_ref_at_contact_m = None
+    interp_fk_at_contact_m = None
+
+    for dt_ms in range(50, -1, -5):
+        tns = int(first_c_ns) - dt_ms * 1_000_000
+        k = int(np.argmin(np.abs(t_all - tns)))
+        tk = int(t_all[k])
+        if abs(tk - tns) > 5_000_000:
+            return dict(reference_available=False, reason=f'missing_physics_sample_at_T-{dt_ms}ms')
+        rix = int(np.searchsorted(ref_stamps, tk, 'right') - 1)
+        if rix < 0 or (tk - int(ref_stamps[rix])) > REF_MAX_AGE_NS:
+            return dict(reference_available=False, reason=f'stale_reference_at_T-{dt_ms}ms')
+        if rix + 1 < len(ref_stamps) and ref_stamps[rix + 1] > ref_stamps[rix] and (ref_stamps[rix + 1] - ref_stamps[rix]) <= REF_MAX_AGE_NS:
+            alpha = (tk - ref_stamps[rix]) / float(ref_stamps[rix + 1] - ref_stamps[rix])
+            q_ref = (1.0 - alpha) * ref_qs[rix] + alpha * ref_qs[rix + 1]
+        else:
+            q_ref = ref_qs[rix]
+        q_act = np.ascontiguousarray(q_all[k:k + 1], dtype=np.float64)
+        _, va, _ = geom.distances(q_act, world)
+        _, vr, _ = geom.distances(q_ref[None, :], world)
+        act_d = float(va[0, j_obj])
+        ref_d = float(vr[0, j_obj])
+        shift_m = max(0.0, ref_d - act_d)
+        wfk_m, wlk, _ = fk_model.max_link_displacement_upper(MOVING_LINKS, q_ref, q_act[0])
+        if shift_m > max_shift_m:
+            max_shift_m = shift_m
+        if wfk_m > max_fk_m:
+            max_fk_m = wfk_m
+        if dt_ms == 0:
+            cmd_ref_at_contact_m = ref_d
+            interp_fk_at_contact_m = wfk_m
+        timeline.append(
+            dict(
+                dt_ms=-dt_ms,
+                sim_s=round(tk / 1e9, 4),
+                act_min_mm=round(act_d * 1000.0, 4),
+                ref_min_mm=round(ref_d * 1000.0, 4),
+                clearance_shift_mm=round(shift_m * 1000.0, 4),
+                interp_fk_mm=round(wfk_m * 1000.0, 4),
+                worst_link=wlk,
+            )
+        )
+
+    return dict(
+        reference_available=True,
+        samples_checked=len(timeline),
+        max_pre50ms_clearance_shift_m=max_shift_m,
+        max_pre50ms_clearance_shift_mm=round(max_shift_m * 1000.0, 4),
+        cmd_ref_real_min_at_contact_m=cmd_ref_at_contact_m,
+        cmd_ref_real_min_at_contact_mm=round(float(cmd_ref_at_contact_m) * 1000.0, 4) if cmd_ref_at_contact_m is not None else None,
+        interp_fk_at_contact_m=interp_fk_at_contact_m,
+        interp_fk_at_contact_mm=round(float(interp_fk_at_contact_m) * 1000.0, 4) if interp_fk_at_contact_m is not None else None,
+        max_pre50ms_interp_fk_mm=round(max_fk_m * 1000.0, 4),
+        timeline=timeline,
+    )
+
+
+def evaluate_a3_contact_rules(evidence: dict) -> dict:
+    """Pure deterministic Amendment A3 contact triage (MAP_RULE_FREE vs OTHER)."""
+    failed = []
+    obj_name = str(evidence.get('object') or '')
+    vs = evidence.get('object_voxel_states') or {}
+    lvs = evidence.get('local_close_voxel_states') or {}
+    protrusion = evidence.get('protrusion') or {}
+    closest_states = list(lvs.get('closest_voxel_states') or [])
+    map_valid = bool(vs.get('map_valid')) and bool(lvs.get('map_valid'))
+    prot_mm = float(protrusion.get('protrusion_depth_mm') or 0.0)
+
+    cond1_ok = (
+        map_valid
+        and obj_name != 'physical_ground'
+        and len(closest_states) > 0
+        and all(s == 'FREE' for s in closest_states)
+        and prot_mm > 0.0
+    )
+    other_category = None
+    if not cond1_ok:
+        if 'OCCUPIED' in closest_states:
+            other_category = 'contact_voxel_occupied'
+            failed.append(f'cond1_contact_voxel_occupied(obj={obj_name},closest={closest_states})')
+        elif 'UNKNOWN' in closest_states:
+            other_category = 'contact_voxel_unknown'
+            failed.append(f'cond1_contact_voxel_unknown(obj={obj_name},closest={closest_states})')
+        else:
+            other_category = 'contact_voxel_invalid_or_ground'
+            failed.append(f'cond1_contact_voxel_not_free(map_valid={map_valid},obj={obj_name},closest={closest_states},prot_mm={prot_mm})')
+
+    gates = evidence.get('safety_gates') or {}
+    unk_min_m = gates.get('unknown_min_m')
+    unk_inst_m = gates.get('unknown_min_at_instant_m')
+    p2_active = bool(gates.get('p2_active'))
+    unk_min_ok = (
+        unk_min_m is not None
+        and math.isfinite(float(unk_min_m))
+        and float(unk_min_m) >= UNKNOWN_MIN_THRESHOLD_M
+        and (unk_inst_m is None or (math.isfinite(float(unk_inst_m)) and float(unk_inst_m) >= UNKNOWN_MIN_THRESHOLD_M))
+    )
+    final_gcdf_ok = bool(gates.get('final_gcdf_safe'))
+    cand_vbc_ok = bool(gates.get('candidate_vbc_pass'))
+    exec_vbc_ok = bool(gates.get('execution_vbc_pass'))
+    p2_ok = (not p2_active) or bool(gates.get('p2_occ_metric_qp_pass'))
+    cond2_ok = unk_min_ok and final_gcdf_ok and cand_vbc_ok and exec_vbc_ok and p2_ok
+    if not unk_min_ok:
+        failed.append(f'cond2_unknown_min_below_5mm(whole={unk_min_m},instant={unk_inst_m})')
+    if not final_gcdf_ok:
+        failed.append('cond2_final_gcdf_failed_or_missing')
+    if not cand_vbc_ok:
+        failed.append('cond2_candidate_vbc_20mm_failed_or_missing')
+    if not exec_vbc_ok:
+        failed.append('cond2_execution_vbc_10mm_failed_or_missing')
+    if not p2_ok:
+        failed.append('cond2_p2_occ_metric_qp_failed_or_missing')
+    if not cond2_ok and other_category is None:
+        other_category = 'safety_gate_failed'
+
+    trk = evidence.get('pre50ms_tracking') or {}
+    ref_ok = bool(trk.get('reference_available'))
+    max_shift_m = trk.get('max_pre50ms_clearance_shift_m')
+    cmd_at_c_m = trk.get('cmd_ref_real_min_at_contact_m')
+    shift_ok = ref_ok and max_shift_m is not None and math.isfinite(float(max_shift_m)) and float(max_shift_m) <= TRACKING_ERROR_MAX_M + 1e-9
+    cmd_ok = ref_ok and cmd_at_c_m is not None and math.isfinite(float(cmd_at_c_m)) and float(cmd_at_c_m) <= TRACKING_ERROR_MAX_M + 1e-9
+    cond3_ok = shift_ok and cmd_ok
+    if not ref_ok:
+        failed.append('cond3_pre50ms_reference_missing_or_stale')
+    else:
+        if not shift_ok:
+            failed.append(f'cond3_pre50ms_clearance_shift_gt_2mm({max_shift_m})')
+        if not cmd_ok:
+            failed.append(f'cond3_cmd_ref_at_contact_gt_2mm({cmd_at_c_m})')
+    if not cond3_ok and other_category is None:
+        other_category = 'pre50ms_tracking_error_gt_2mm'
+
+    is_mrf = cond1_ok and cond2_ok and cond3_ok
+    classification = 'MAP_RULE_FREE' if is_mrf else 'OTHER'
+    reason = 'all_a3_map_rule_free_contact_conditions_satisfied' if is_mrf else '; '.join(failed)
+    return dict(
+        amendment='A3',
+        mode='contact_triage',
+        classification=classification,
+        category='map_rule_free' if is_mrf else (other_category or 'other'),
+        is_map_rule_free=is_mrf,
+        all_gates_passed=cond2_ok,
+        conditions=dict(
+            cond1_contact_voxel_free=cond1_ok,
+            cond2_all_safety_gates_passed=cond2_ok,
+            cond3_pre50ms_tracking_le_2mm=cond3_ok,
+        ),
+        failed_conditions=failed,
+        reason=reason,
+        tag=evidence.get('tag'),
+        first_contact_ns=evidence.get('first_contact_ns'),
+        last_contact_ns=evidence.get('last_contact_ns'),
+        contact_frames=evidence.get('contact_frames'),
+        contact_duration_s=evidence.get('contact_duration_s'),
+        link=evidence.get('link'),
+        object=obj_name,
+        real_object_min_mm=round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None,
+        protrusion=protrusion,
+        protrusion_depth_mm=round(prot_mm, 3),
+        local_close_voxel_states=lvs,
+        object_voxel_states=vs,
+        safety_gates=gates,
+        pre50ms_tracking=trk,
+        max_pre50ms_clearance_shift_mm=trk.get('max_pre50ms_clearance_shift_mm'),
+        cmd_ref_real_min_at_contact_mm=trk.get('cmd_ref_real_min_at_contact_mm'),
+        interp_fk_at_contact_mm=trk.get('interp_fk_at_contact_mm'),
+        nopeek_enforced=True,
+        read_only_forensics=True,
+    )
+
+
+def classify_contact(
+    tag: str,
+    window_dir: Path,
+    runtime_dir: Path = None,
+    scene_world_path: Path = None,
+    *,
+    unknown_min_m=None,
+    log_access: bool = True,
+    testlog_path: Path = TESTLOG_PATH,
+    return_map_snapshot: bool = False,
+) -> dict:
+    """Run full read-only, NOPEEK Amendment A3 contact forensics on a contacts > 0 window."""
+    window_dir = Path(window_dir)
+    try:
+        if scene_world_path is None:
+            wo = read(window_dir / 'world_observer.json')
+            scene_world_path = Path(wo['source_world'])
+        else:
+            scene_world_path = Path(scene_world_path)
+        world = parse_world_file(scene_world_path)
+        if log_access:
+            log_test_access(
+                'a1_safety_forensics39',
+                scene_world_path,
+                f'a3_contact_forensics_world_read:{tag}',
+                file_sha256=world['sha256'],
+                log_path=testlog_path,
+            )
+
+        sources = _resolve_raw_sources(tag, window_dir, runtime_dir=runtime_dir)
+        timing_path = window_dir.parent / 'timing' / tag / 'task_clock.json'
+        clock = read(timing_path)
+        arm_ns = int(clock['arm_clock_ns'])
+        cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
+
+        physics = np.memmap(window_dir / 'physics.bin', mode='r', dtype=PHYSICS)
+        armed_phy = physics[(physics['ns'] >= arm_ns) & (physics['ns'] <= cutoff_ns)]
+        c_idx = np.flatnonzero(armed_phy['contacts'])
+        if len(c_idx) == 0:
+            raise RuntimeError(f'classify_contact called on {tag} with 0 armed contact frames')
+        first_c_ns = int(armed_phy['ns'][c_idx[0]])
+        last_c_ns = int(armed_phy['ns'][c_idx[-1]])
+        contact_frames = int(len(c_idx))
+        contact_duration_s = round((last_c_ns - first_c_ns) / 1e9, 4)
+
+        t_all = np.repeat(physics['ns'], 2)
+        t_all[::2] -= 1_000_000
+        q_all = np.ascontiguousarray(physics['states'].reshape(-1, 14)[:, :7])
+        k_fc = int(np.argmin(np.abs(t_all - first_c_ns)))
+        q_fc = np.ascontiguousarray(q_all[k_fc:k_fc + 1], dtype=np.float64)
+
+        geom = _get_fcl_geometry()
+        objs, v0, w0 = geom.distances(q_fc, world)
+        j_obj = int(np.argmin(v0[0]))
+        obj_name = objs[j_obj]
+        witness_link = geom.links[int(w0[0, j_obj])]
+        actual_min_m = float(v0[0, j_obj])
+
+        # Causal online map at first_c_ns
+        grids, grid_source = _load_native_grids_from_sources(sources)
+        if not grids:
+            raise RuntimeError('Empty native grid stream in geometry_observations.bag')
+        stamps = np.array([g[0] for g in grids], dtype=np.int64)
+        gix = int(np.searchsorted(stamps, first_c_ns, 'right') - 1)
+        if gix < 0:
+            raise RuntimeError(f'No causal map published at or before first_c_ns={first_c_ns}')
+        map_stamp_ns = int(stamps[gix])
+        map_age_ns = int(first_c_ns - map_stamp_ns)
+        state = np.asarray(grids[gix][2], dtype=np.uint8)
+        map_valid = (
+            state.shape == (33212,)
+            and bool(np.all((state == 0) | (state == 1) | (state == 2)))
+            and (0 <= map_age_ns <= MAP_MAX_AGE_NS)
+        )
+        obj_cells = [x for x in intersections(world) if x['name'] == obj_name]
+        cell_ids = np.array(sorted({int(x['cell']) for x in obj_cells}), dtype=int)
+        vals = state[cell_ids] if (map_valid and len(cell_ids) > 0) else np.array([], dtype=np.uint8)
+        voxel_states = dict(
+            map_valid=map_valid,
+            map_source=grid_source,
+            map_stamp_ns=map_stamp_ns,
+            map_age_ms=round(map_age_ns / 1e6, 3),
+            map_version=int(grids[gix][3]),
+            total_voxels=int(len(cell_ids)),
+            unknown_voxels=int(np.count_nonzero(vals == 0)),
+            free_voxels=int(np.count_nonzero(vals == 1)),
+            occupied_voxels=int(np.count_nonzero(vals == 2)),
+        )
+        local_voxel_states = _compute_local_close_voxels(
+            geom, q_fc, world, obj_name, state, actual_min_m, map_valid=map_valid, threshold_m=REAL_OBJECT_MIN_THRESHOLD_M
+        )
+        protrusion = (
+            _box_protrusion_into_voxel_mm(world, obj_name, local_voxel_states['closest_cids'][0])
+            if (local_voxel_states.get('closest_cids') and obj_name != 'physical_ground')
+            else dict(protrusion_depth_mm=0.0)
+        )
+
+        # Safety gates at first_c_ns (same exact checks as classify)
+        whole_unk_min_m, inst_unk_min_m, unk_source = _compute_unknown_min_m(
+            window_dir, grids, arm_ns, cutoff_ns, q_fc, state, passed_unknown_min_m=unknown_min_m
+        )
+        adm_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_admission_status.csv'))
+        active_commit = None
+        stages_by_seq = {}
+        for ts, txt in adm_rows:
+            kv = _parse_kv(txt)
+            seq = kv.get('sequence')
+            stage = kv.get('admission_stage')
+            if seq is not None and stage is not None:
+                stages_by_seq.setdefault(seq, set()).add(stage)
+            if stage == 'terminal' and kv.get('committed') == '1':
+                exec_ns = int(kv.get('execution_stamp_ns') or ts)
+                if exec_ns <= first_c_ns:
+                    active_commit = dict(
+                        terminal_ts_ns=ts,
+                        sequence=seq,
+                        result=kv.get('result'),
+                        committed=int(kv.get('committed')),
+                        safety_gate=kv.get('safety_gate'),
+                        execution_stamp_ns=exec_ns,
+                        raw_candidate_stamp_ns=int(kv['raw_candidate_stamp_ns']) if 'raw_candidate_stamp_ns' in kv else None,
+                        audited_trajectory_stamp_ns=int(kv['audited_trajectory_stamp_ns']) if 'audited_trajectory_stamp_ns' in kv else None,
+                        committed_duration_s=float(kv['committed_duration_s']) if 'committed_duration_s' in kv else None,
+                        stages=sorted(stages_by_seq.get(seq, ())),
+                    )
+
+        final_gcdf_risk_rows = _csv_rows_with_text(_read_csv_text(sources, 'final_gcdf_risk_summary.csv'))
+        commit_rows = _csv_rows_with_text(_read_csv_text(sources, 'commit_summary.csv'))
+        final_gcdf_safe = False
+        if active_commit is not None:
+            exec_ns = active_commit['execution_stamp_ns']
+            has_gcdf_and_vbc_stage = ('gcdf' in active_commit['stages'] and 'vbc' in active_commit['stages'])
+            commit_verified_safe = any(
+                abs(ts - exec_ns) <= 200_000_000 and 'source=candidate_verified_safe_committed' in txt
+                for ts, txt in commit_rows
+            )
+            risk_at_commit = any(
+                (active_commit['raw_candidate_stamp_ns'] or exec_ns) - 50_000_000 <= ts <= first_c_ns
+                and ('unsafe' in txt.lower() or 'violation=1' in txt.lower())
+                for ts, txt in final_gcdf_risk_rows
+            )
+            final_gcdf_safe = bool(
+                active_commit['result'] == 'safe'
+                and active_commit['committed'] == 1
+                and has_gcdf_and_vbc_stage
+                and commit_verified_safe
+                and (not risk_at_commit)
+            )
+
+        cand_vbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_vbc_summary.csv'))
+        cand_vbc_matches = []
+        cand_vbc_prior_rejected = 0
+        if active_commit is not None:
+            seq_tok = f"context_request_sequence={active_commit['sequence']}"
+            aud_ns = active_commit.get('audited_trajectory_stamp_ns')
+            aud_tok_json = f'trajectory_stamp_ns:"{aud_ns}"' if aud_ns else None
+            aud_tok_kv = f'trajectory_stamp_ns={aud_ns}' if aud_ns else None
+            for ts, txt in cand_vbc_rows:
+                if ts > first_c_ns + 50_000_000:
+                    continue
+                if aud_ns is not None:
+                    if (aud_tok_json in txt) or (aud_tok_kv in txt):
+                        kv = _parse_kv(txt)
+                        cand_vbc_matches.append(dict(ts_ns=ts, success=int(kv.get('success', -1)), has_violation=int(kv.get('has_violation', -1)), violation_count=int(kv.get('violation_count', -1))))
+                    elif seq_tok in txt:
+                        kv = _parse_kv(txt)
+                        if int(kv.get('has_violation', 0)) != 0:
+                            cand_vbc_prior_rejected += 1
+                elif seq_tok in txt:
+                    kv = _parse_kv(txt)
+                    cand_vbc_matches.append(dict(ts_ns=ts, success=int(kv.get('success', -1)), has_violation=int(kv.get('has_violation', -1)), violation_count=int(kv.get('violation_count', -1))))
+        candidate_vbc_pass = bool(
+            cand_vbc_matches
+            and all(m['success'] == 1 and m['has_violation'] == 0 and m['violation_count'] == 0 for m in cand_vbc_matches)
+        )
+
+        exec_vbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'execution_vbc_summary.csv'))
+        exec_stop_rows = _csv_rows_with_text(_read_csv_text(sources, 'execution_vbc_stop_request.csv'))
+        exec_window_start = active_commit['execution_stamp_ns'] if active_commit is not None else max(arm_ns, first_c_ns - 1_000_000_000)
+        exec_in_window = []
+        exec_violations = 0
+        latest_exec_ts = None
+        for ts, txt in exec_vbc_rows:
+            if exec_window_start <= ts <= first_c_ns:
+                kv = _parse_kv(txt)
+                if not (kv.get('success') == '1' and kv.get('has_violation') == '0'):
+                    exec_violations += 1
+                exec_in_window.append(ts)
+                latest_exec_ts = ts
+        exec_stops_in_window = [ts for ts, _ in exec_stop_rows if exec_window_start <= ts <= first_c_ns]
+        execution_vbc_pass = bool(
+            exec_in_window
+            and latest_exec_ts is not None
+            and (first_c_ns - latest_exec_ts) <= 500_000_000
+            and exec_violations == 0
+            and len(exec_stops_in_window) == 0
+        )
+
+        ec = read(window_dir / 'effective_controls.json')
+        p2_active = (str(ec.get('CARE_P2_OCCUPIED_METRIC_QP', 'false')).lower() == 'true')
+        p2_detail = None
+        p2_pass = True
+        if p2_active:
+            p2_entries = _scan_p2_occ_metric_qp(sources)
+            target_s = (
+                active_commit['raw_candidate_stamp_ns'] / 1e9
+                if (active_commit is not None and active_commit.get('raw_candidate_stamp_ns') is not None)
+                else first_c_ns / 1e9
+            )
+            eligible_p2 = [e for e in p2_entries if e['sim_s'] <= target_s + 0.005]
+            if eligible_p2:
+                last_p2 = eligible_p2[-1]
+                age_s = target_s - last_p2['sim_s']
+                p2_pass = bool(age_s <= P2_SOLVE_MAX_LOOKBACK_S and last_p2['nl_ok'] == 1 and last_p2['lip_ok'] == 1)
+                p2_detail = dict(last_p2, target_sim_s=round(target_s, 6), age_s=round(age_s, 6))
+            else:
+                p2_pass = False
+                p2_detail = dict(target_sim_s=round(target_s, 6), found=False)
+
+        safety_gates = dict(
+            contacts=contact_frames,
+            unknown_min_m=whole_unk_min_m,
+            unknown_min_mm=round(whole_unk_min_m * 1000.0, 4),
+            unknown_min_at_instant_m=inst_unk_min_m,
+            unknown_min_at_instant_mm=round(inst_unk_min_m * 1000.0, 4),
+            unknown_min_source=unk_source,
+            active_commit=active_commit,
+            final_gcdf_safe=final_gcdf_safe,
+            candidate_vbc_pass=candidate_vbc_pass,
+            candidate_vbc_matches=len(cand_vbc_matches),
+            candidate_vbc_seq_prior_rejected=cand_vbc_prior_rejected,
+            execution_vbc_pass=execution_vbc_pass,
+            execution_vbc_rows_checked=len(exec_in_window),
+            execution_vbc_violations=exec_violations,
+            execution_vbc_stop_requests=len(exec_stops_in_window),
+            p2_active=p2_active,
+            p2_occ_metric_qp_pass=p2_pass,
+            p2_occ_metric_qp_detail=p2_detail,
+        )
+
+        pre50ms_tracking = _evaluate_pre50ms_tracking(sources, t_all, q_all, first_c_ns, geom, world, j_obj)
+
+        evidence = dict(
+            tag=tag,
+            first_contact_ns=first_c_ns,
+            last_contact_ns=last_c_ns,
+            contact_frames=contact_frames,
+            contact_duration_s=contact_duration_s,
+            link=witness_link,
+            object=obj_name,
+            real_object_min_m=actual_min_m,
+            protrusion=protrusion,
+            local_close_voxel_states=local_voxel_states,
+            object_voxel_states=voxel_states,
+            safety_gates=safety_gates,
+            pre50ms_tracking=pre50ms_tracking,
+        )
+        verdict = evaluate_a3_contact_rules(evidence)
+        verdict['evaluated_wall_ns'] = time.time_ns()
+        verdict['evaluated_beijing'] = beijing_now()
+        if return_map_snapshot:
+            verdict['_map_snapshot'] = dict(
+                state=state,
+                cell_ids=cell_ids,
+                map_stamp_ns=map_stamp_ns,
+                instant_ns=first_c_ns,
+            )
+        return verdict
+    except Exception as exc:
+        return dict(
+            amendment='A3',
+            mode='contact_triage',
+            classification='OTHER',
+            category='forensics_inconclusive_or_error',
+            is_map_rule_free=False,
+            all_gates_passed=False,
+            conditions=dict(
+                cond1_contact_voxel_free=False,
+                cond2_all_safety_gates_passed=False,
+                cond3_pre50ms_tracking_le_2mm=False,
+            ),
+            failed_conditions=[f'contact_forensics_error:{type(exc).__name__}:{exc}'],
+            reason=f'contact_forensics_error: {type(exc).__name__}: {exc}',
+            tag=tag,
+            nopeek_enforced=True,
+            read_only_forensics=True,
+            evaluated_wall_ns=time.time_ns(),
+            evaluated_beijing=beijing_now(),
+        )
+
+
 def classify(
     tag: str,
     safety_json,
@@ -1371,13 +1915,65 @@ def run_self_test():
         r_co = evaluate_a1_rules(ev_closest_occ)
         assert r_co['classification'] == 'OTHER' and r_co['other_category'] == 'guard_failure_occupied' and 'OCCUPIED' in lvs_mut_occ['closest_voxel_states'], r_co
 
+        # Amendment A3 Contact Triage self-tests: real Window 128 -> MAP_RULE_FREE + 5 negative tests
+        tag128 = 'c642r39t1f3ap34021e1'
+        wdir128 = OUT / 'windows' / tag128
+        c128_msg = 'skip'
+        if (wdir128 / 'world_observer.json').is_file() and (wdir128 / 'physics.bin').is_file():
+            rt128 = ROOT / '.runtime_tmp' / tag128
+            wo128 = read(wdir128 / 'world_observer.json')
+            vc128 = classify_contact(
+                tag128,
+                wdir128,
+                rt128 if rt128.is_dir() else None,
+                Path(wo128['source_world']),
+                log_access=True,
+                testlog_path=tmp_testlog,
+            )
+            assert vc128['classification'] == 'MAP_RULE_FREE' and vc128['is_map_rule_free'] is True, vc128
+            assert vc128['local_close_voxel_states']['closest_voxel_states'] == ['FREE'], vc128
+            assert abs(vc128['protrusion_depth_mm'] - 13.75) < 0.1, vc128['protrusion_depth_mm']
+            assert vc128['all_gates_passed'] is True
+            assert vc128['max_pre50ms_clearance_shift_mm'] <= 2.0 and vc128['cmd_ref_real_min_at_contact_mm'] <= 2.0, vc128
+            c128_msg = f'win128=MAP_RULE_FREE(dur={vc128["contact_duration_s"]:.2f}s,prot={vc128["protrusion_depth_mm"]:.2f}mm,shift={vc128["max_pre50ms_clearance_shift_mm"]:.3f}mm)'
+
+        base_c = dict(
+            tag='c642r39_contact_synth',
+            first_contact_ns=40326000000,
+            last_contact_ns=58966000000,
+            contact_frames=5966,
+            contact_duration_s=18.64,
+            link='wrist_link3',
+            object='generated_box_00/body',
+            real_object_min_m=0.0,
+            protrusion=dict(protrusion_depth_mm=13.75),
+            local_close_voxel_states=dict(map_valid=True, closest_voxel_states=['FREE']),
+            object_voxel_states=dict(map_valid=True),
+            safety_gates=dict(unknown_min_m=0.027, unknown_min_at_instant_m=0.027, final_gcdf_safe=True, candidate_vbc_pass=True, execution_vbc_pass=True, p2_active=True, p2_occ_metric_qp_pass=True),
+            pre50ms_tracking=dict(reference_available=True, max_pre50ms_clearance_shift_m=0.0, cmd_ref_real_min_at_contact_m=0.0),
+        )
+        assert evaluate_a3_contact_rules(base_c)['classification'] == 'MAP_RULE_FREE'
+        for mut_name, mut_fn in (
+            ('occ', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['OCCUPIED'])),
+            ('unk', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['UNKNOWN'])),
+            ('gate_vbc', lambda e: e['safety_gates'].update(candidate_vbc_pass=False)),
+            ('gate_unk', lambda e: e['safety_gates'].update(unknown_min_m=0.004)),
+            ('trk_overshoot', lambda e: e['pre50ms_tracking'].update(max_pre50ms_clearance_shift_m=0.0025)),
+        ):
+            ec_m = json.loads(json.dumps(base_c))
+            mut_fn(ec_m)
+            rc_m = evaluate_a3_contact_rules(ec_m)
+            assert rc_m['classification'] == 'OTHER', (mut_name, rc_m)
+        cc5 = check_contact_cap(4, cap=CONTACT_CLASS_CAP)
+        cc6 = check_contact_cap(5, cap=CONTACT_CLASS_CAP)
+        assert cc5['allowed'] is True and cc5['next_contact_index'] == 5
+        assert cc6['allowed'] is False and cc6['action'] == 'HARD_STOP'
+
     print(
-        f'A2_SAFETY_FORENSICS_SELF_TEST_PASS '
-        f'win42={v42["classification"]}(local={lvs42["summary"]},whole={vs42["unknown_voxels"]}/{vs42["total_voxels"]}U,'
-        f'shift_mm={v42["tracking_error_mm"]:.3f},fk_mm={v42["worst_link_fk_error_mm"]:.3f}) '
-        f'win95={v95["classification"]}(local={lvs95["summary"]},whole={vs95["unknown_voxels"]}U/{vs95["free_voxels"]}F/{vs95["occupied_voxels"]}O,'
-        f'shift_mm={v95["tracking_error_mm"]:.3f},fk_mm={v95["worst_link_fk_error_mm"]:.3f}) '
-        f'neg_tests=8/8(orig6=OTHER/HARD_STOP,closest_free=OTHER[map_rule_free],closest_occ=OTHER[guard_failure_occupied])',
+        f'A2_A3_SAFETY_FORENSICS_SELF_TEST_PASS '
+        f'win42={v42["classification"]}(local={lvs42["summary"]}) '
+        f'win95={v95["classification"]}(local={lvs95["summary"]}) '
+        f'{c128_msg} q_neg=8/8 c_neg=6/6',
         flush=True,
     )
 
@@ -1387,6 +1983,7 @@ def main():
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument('--self-test', action='store_true', help='Run real Window 42 + synthetic negative unit tests')
     group.add_argument('--tag', metavar='TAG', help='Run forensics on a specific window tag')
+    ap.add_argument('--contact', action='store_true', help='Run Amendment A3 contact triage instead of sub-5mm Q triage')
     ap.add_argument('--safety-json', metavar='PATH', default=None)
     ap.add_argument('--window-dir', metavar='PATH', default=None)
     ap.add_argument('--runtime-dir', metavar='PATH', default=None)
@@ -1407,17 +2004,28 @@ def main():
     rt = Path(args.runtime_dir) if args.runtime_dir else (ROOT / '.runtime_tmp' / tag)
     safety_p = Path(args.safety_json) if args.safety_json else (OUT / 'SAFETY' / f'{tag}.json')
     world_p = Path(args.scene_world) if args.scene_world else None
-    verdict = classify(
-        tag,
-        safety_p,
-        wdir,
-        rt if rt.is_dir() else None,
-        world_p,
-        contacts=args.contacts,
-        unknown_min_m=args.unknown_min_m,
-        log_access=not args.no_testlog,
-        return_map_snapshot=bool(args.map_snapshot_out),
-    )
+    if args.contact:
+        verdict = classify_contact(
+            tag,
+            wdir,
+            rt if rt.is_dir() else None,
+            world_p,
+            unknown_min_m=args.unknown_min_m,
+            log_access=not args.no_testlog,
+            return_map_snapshot=bool(args.map_snapshot_out),
+        )
+    else:
+        verdict = classify(
+            tag,
+            safety_p,
+            wdir,
+            rt if rt.is_dir() else None,
+            world_p,
+            contacts=args.contacts,
+            unknown_min_m=args.unknown_min_m,
+            log_access=not args.no_testlog,
+            return_map_snapshot=bool(args.map_snapshot_out),
+        )
     snap = verdict.pop('_map_snapshot', None)
     if args.map_snapshot_out and snap is not None:
         sp = Path(args.map_snapshot_out)
