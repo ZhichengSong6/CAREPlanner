@@ -461,6 +461,10 @@ def harness():
             ),
             ("slot=mode['index'],round=34", "slot=mode['index'],round=39"),
             (
+                "    others=sum(row.get('rehearsal') or row.get('arm_count')==0 for row in original['rows'])",
+                "    others=sum(bool(row.get('rehearsal') or row.get('arm_count')==0) for row in original['rows'])",
+            ),
+            (
                 "    if not mode['rehearsal']:\n"
                 "        rh=OUT/'qualification'/('R34_'+mode['user_stack']+'.json')\n"
                 "        if not rh.is_file() or not read(rh)['qualified']:\n"
