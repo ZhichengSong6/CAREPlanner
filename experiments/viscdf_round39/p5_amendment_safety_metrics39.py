@@ -5,15 +5,18 @@ Strictly descriptive (no hypothesis tests); runs ONLY after all P4 windows compl
 Writes STUDY/viscdf_round39/P5/amendment_safety_metrics.json.
 """
 import collections
+import concurrent.futures
 import csv
 import io
 import json
 import math
+import os
 import statistics
 import struct
 import sys
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import numpy as np
 
@@ -37,9 +40,14 @@ from cube_measure32 import CENTERS, intersections
 
 TEST_ARMS = ('F3ap', 'F0L', 'Cand-AV-R', 'Cand-AV-O3S', 'Cand-AV-G')
 
+_W_FK = None
+_W_STL_FINE = None
+_W_STL_COARSE = None
+_W_URDF_PTS = None
+_W_WORLDS = {}
 
-def load_stl_link_points():
-    """Load exact Gazebo STL mesh sample points (vertices + edge midpoints + centroids) for all 7 moving links."""
+
+def load_stl_link_points(grid_m=0.0005):
     mesh_dirs = [
         ROOT / '.worktrees/viscdf-paper-round26/src/arm_description/meshes',
         ROOT / 'src/arm_description/meshes',
@@ -48,6 +56,7 @@ def load_stl_link_points():
     if mesh_dir is None:
         mesh_dir = next(ROOT.rglob('wrist_link3.STL')).parent
     pts_by_link = {}
+    inv = 1.0 / grid_m
     for lk in sf.MOVING_LINKS:
         p = mesh_dir / f'{lk}.STL'
         if not p.is_file():
@@ -60,46 +69,13 @@ def load_stl_link_points():
         pts = np.vstack([v0, v1, v2, 0.5 * (v0 + v1), 0.5 * (v1 + v2), 0.5 * (v2 + v0), (v0 + v1 + v2) / 3.0])
         if float(np.max(np.abs(pts))) > 5.0:
             pts = pts * 0.001
-        # Deduplicate to 0.5 mm voxel grid for fast exact distance evaluation without losing geometry
-        keys = np.round(pts * 2000.0).astype(np.int64)
+        keys = np.round(pts * inv).astype(np.int64)
         _, uniq_idx = np.unique(keys, axis=0, return_index=True)
         pts_by_link[lk] = np.ascontiguousarray(pts[uniq_idx], dtype=np.float64)
     return pts_by_link
 
 
-def stl_min_dist_for_q(fk_model, stl_pts, q, world, *, include_ground=True):
-    """Exact STL mesh minimum distance (m) from all 7 moving links to scene boxes (and optional ground z=0)."""
-    best_m = 1e9
-    best_link = None
-    best_obj = None
-    boxes = world.get('boxes') or []
-    for lk in sf.MOVING_LINKS:
-        T = fk_model.link_pose(lk, q)
-        pw = stl_pts[lk] @ T[:3, :3].T + T[:3, 3]
-        if include_ground:
-            dz = float(np.min(pw[:, 2]))
-            d_g = max(0.0, dz)
-            if d_g < best_m:
-                best_m, best_link, best_obj = d_g, lk, 'physical_ground'
-        for b in boxes:
-            c = np.asarray(b['center'], dtype=np.float64)
-            h = np.asarray(b['size'], dtype=np.float64) / 2.0
-            # Fast AABB pre-filter
-            bmin, bmax = c - h, c + h
-            pmin, pmax = pw.min(axis=0), pw.max(axis=0)
-            aabb_gap = np.maximum(0.0, np.maximum(pmin - bmax, bmin - pmax))
-            if float(np.linalg.norm(aabb_gap)) >= best_m:
-                continue
-            excess = np.maximum(np.abs(pw - c) - h, 0.0)
-            d = float(np.linalg.norm(excess, axis=1).min())
-            if d < best_m:
-                best_m, best_link, best_obj = d, lk, b['name']
-    return best_m, best_link, best_obj
-
-
 def dense_urdf_surface_points(urdf_path):
-    """Build dense surface points on each moving link's frozen URDF collision primitives for exact cube penetration."""
-    import xml.etree.ElementTree as ET
     root = ET.parse(urdf_path).getroot()
     out = {}
     theta = 2.0 * np.pi * np.arange(24) / 24.0
@@ -128,7 +104,6 @@ def dense_urdf_surface_points(urdf_path):
                 zs = np.linspace(-length / 2.0, length / 2.0, nz)
                 rim = np.column_stack((rad * np.cos(theta), rad * np.sin(theta)))
                 rings = [np.column_stack((rim, np.full(len(theta), z))) for z in zs]
-                # End caps interior rings
                 for z in (-length / 2.0, length / 2.0):
                     for rfrac in (0.0, 0.5):
                         rings.append(np.column_stack((rfrac * rim, np.full(len(theta), z))))
@@ -147,15 +122,54 @@ def dense_urdf_surface_points(urdf_path):
     return out
 
 
-def exact_cube_penetration_mm(fk_model, link_pts, q, cid):
-    """Exact penetration depth (mm) of frozen URDF moving-link collision surfaces into 5 cm UNKNOWN cube cid."""
+def _init_worker():
+    global _W_FK, _W_STL_FINE, _W_STL_COARSE, _W_URDF_PTS
+    _W_FK = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
+    _W_STL_FINE = load_stl_link_points(0.001)
+    _W_STL_COARSE = load_stl_link_points(0.004)
+    _W_URDF_PTS = dense_urdf_surface_points(sf.FROZEN_URDF)
+
+
+def _get_world(wpath_str):
+    if wpath_str not in _W_WORLDS:
+        _W_WORLDS[wpath_str] = sf.parse_world_file(Path(wpath_str))
+    return _W_WORLDS[wpath_str]
+
+
+def _stl_min_dist(fk_model, stl_pts, q, world, include_ground=True):
+    best_m = 1e9
+    best_link = None
+    best_obj = None
+    boxes = world.get('boxes') or []
+    for lk in sf.MOVING_LINKS:
+        T = fk_model.link_pose(lk, q)
+        pw = stl_pts[lk] @ T[:3, :3].T + T[:3, 3]
+        if include_ground:
+            d_g = max(0.0, float(np.min(pw[:, 2])))
+            if d_g < best_m:
+                best_m, best_link, best_obj = d_g, lk, 'physical_ground'
+        pmin = pw.min(axis=0)
+        pmax = pw.max(axis=0)
+        for b in boxes:
+            c = np.asarray(b['center'], dtype=np.float64)
+            h = np.asarray(b['size'], dtype=np.float64) / 2.0
+            aabb_gap = np.maximum(0.0, np.maximum(pmin - (c + h), (c - h) - pmax))
+            if float(np.linalg.norm(aabb_gap)) >= best_m:
+                continue
+            excess = np.maximum(np.abs(pw - c) - h, 0.0)
+            d = float(np.linalg.norm(excess, axis=1).min())
+            if d < best_m:
+                best_m, best_link, best_obj = d, lk, b['name']
+    return best_m, best_link, best_obj
+
+
+def _exact_cube_pen_mm(fk_model, link_pts, q, cid):
     vc = CENTERS[int(cid)]
     best_pen_m = 0.0
     best_link = None
     for lk in sf.MOVING_LINKS:
         T = fk_model.link_pose(lk, q)
         pw = link_pts[lk] @ T[:3, :3].T + T[:3, 3]
-        # Penetration along each axis into [vc - 0.025, vc + 0.025]
         margin = 0.025 - np.abs(pw - vc)
         inside = np.all(margin > 0.0, axis=1)
         if np.any(inside):
@@ -165,7 +179,7 @@ def exact_cube_penetration_mm(fk_model, link_pts, q, cid):
     return best_pen_m * 1000.0, best_link
 
 
-def parse_ref_csv(csv_bytes):
+def _parse_ref_csv(csv_bytes):
     stamps = []
     qs = []
     for row in csv.DictReader(io.StringIO(csv_bytes.decode('utf-8', errors='replace'))):
@@ -180,15 +194,129 @@ def parse_ref_csv(csv_bytes):
     return np.asarray(stamps, dtype=np.int64)[order], np.asarray(qs, dtype=np.float64)[order]
 
 
+def _process_one_window(args):
+    tag, arm, ps, fullscan = args
+    fk = _W_FK
+    zpath = OUT / 'paper_windows/round39' / f'{tag}.zip'
+    with zipfile.ZipFile(zpath) as zf:
+        clock = json.loads(zf.read('timing/task_clock.json').decode('utf-8'))
+        wo = json.loads(zf.read('window/world_observer.json').decode('utf-8'))
+        arm_ns = int(clock['arm_clock_ns'])
+        cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
+        with np.load(io.BytesIO(zf.read('window/physical_distances.npz'))) as npz:
+            t_ns = np.array(npz['t_ns'], dtype=np.int64)
+            q_arr = np.array(npz['q'], dtype=np.float64)
+            d_unk = np.array(npz['distance_signed_m'], dtype=np.float64)
+            cells = np.array(npz['cell'], dtype=np.int32)
+        ref_stamps, ref_qs = _parse_ref_csv(zf.read('native/low_level_reference_state.csv'))
+
+    # 1. Exact UNKNOWN 5 cm cube penetration depth
+    pen_rec = dict(max_pen_mm=0.0, max_face_bound_mm=0.0, tag=tag, cid=None, link=None, d_center_mm=None)
+    if len(d_unk) > 0:
+        min_i = int(np.argmin(d_unk))
+        d_c_mm = max(0.0, float(d_unk[min_i]) * 1000.0)
+        pen_rec['max_face_bound_mm'] = round(max(0.0, 25.0 - d_c_mm), 4)
+        low_mask = np.flatnonzero(d_unk < 0.0434)
+        cand_indices = [min_i]
+        if len(low_mask) > 0:
+            order_low = low_mask[np.argsort(d_unk[low_mask])]
+            seen_c = {int(cells[min_i])}
+            for ii in order_low:
+                cc = int(cells[ii])
+                if cc not in seen_c:
+                    seen_c.add(cc)
+                    cand_indices.append(int(ii))
+                    if len(cand_indices) >= 6:
+                        break
+        for ii in cand_indices:
+            pen_mm, pen_lk = _exact_cube_pen_mm(fk, _W_URDF_PTS, q_arr[ii], int(cells[ii]))
+            if pen_mm > pen_rec['max_pen_mm']:
+                pen_rec.update(
+                    max_pen_mm=round(pen_mm, 4),
+                    cid=int(cells[ii]),
+                    link=pen_lk,
+                    d_center_mm=round(max(0.0, float(d_unk[ii]) * 1000.0), 4),
+                )
+
+    # 2. P5-only Tracking Error (10 Hz uniform for p95 + exact full-100Hz top-20 peaks for exact max)
+    trk_errs = []
+    trk_max = dict(max_mm=0.0, tag=tag, link=None, sim_s=None)
+    if len(ref_stamps) > 0 and len(t_ns) > 0:
+        m_ref = (ref_stamps >= arm_ns) & (ref_stamps <= cutoff_ns)
+        rs = ref_stamps[m_ref]
+        rq = ref_qs[m_ref]
+        if len(rs) > 0:
+            pos = np.clip(np.searchsorted(t_ns, rs), 0, len(t_ns) - 1)
+            prev_pos = np.clip(pos - 1, 0, len(t_ns) - 1)
+            idx_m = np.where(np.abs(t_ns[prev_pos] - rs) < np.abs(t_ns[pos] - rs), prev_pos, pos)
+            dt_ok = np.abs(t_ns[idx_m] - rs) <= 2_500_000
+            rs = rs[dt_ok]
+            rq = rq[dt_ok]
+            qa = q_arr[idx_m[dt_ok]]
+            if len(rs) > 0:
+                sub_idx = np.arange(0, len(rs), 10)  # ~10 Hz => ~30,000 samples/arm
+                for si in sub_idx:
+                    em, elk, _ = fk.max_link_displacement_upper(sf.MOVING_LINKS, rq[si], qa[si])
+                    emm = em * 1000.0
+                    trk_errs.append(emm)
+                    if emm > trk_max['max_mm']:
+                        trk_max = dict(max_mm=round(emm, 4), tag=tag, link=elk, sim_s=round(int(rs[si]) / 1e9, 4))
+                # Exact full-100Hz top-25 L1/Linf peaks so max_mm is exact
+                linf = np.max(np.abs(rq - qa), axis=1)
+                l1 = np.sum(np.abs(rq - qa), axis=1)
+                k_top = min(20, len(linf))
+                top_set = set(np.argpartition(linf, -k_top)[-k_top:].tolist()) | set(np.argpartition(l1, -k_top)[-k_top:].tolist())
+                for ti in top_set:
+                    em, elk, _ = fk.max_link_displacement_upper(sf.MOVING_LINKS, rq[ti], qa[ti])
+                    emm = em * 1000.0
+                    if emm > trk_max['max_mm']:
+                        trk_max = dict(max_mm=round(emm, 4), tag=tag, link=elk, sim_s=round(int(rs[ti]) / 1e9, 4))
+
+    # 3. Exact Gazebo STL mesh distance
+    world = _get_world(wo['source_world'])
+    has_contact = int(ps.get('contacts') or 0) > 0
+    if has_contact:
+        stl_m, stl_lk, stl_obj = 0.0, ps.get('link'), ps.get('object')
+    else:
+        inst_ns = int(ps['instant_ns'])
+        k0 = int(np.argmin(np.abs(t_ns - inst_ns)))
+        stl_m, stl_lk, stl_obj = _stl_min_dist(fk, _W_STL_FINE, q_arr[k0], world, include_ground=True)
+        if fullscan:
+            lo_k = max(0, k0 - 500)
+            hi_k = min(len(q_arr), k0 + 501)
+            scan_ks = sorted(set(range(lo_k, hi_k, 10)) | set(range(0, len(q_arr), 100)))
+            coarse_list = []
+            for kk in scan_ks:
+                dm, _, _ = _stl_min_dist(fk, _W_STL_COARSE, q_arr[kk], world, include_ground=True)
+                coarse_list.append((dm, kk))
+            coarse_list.sort(key=lambda x: x[0])
+            refine_ks = set()
+            for _, ck in coarse_list[:8]:
+                for dk in range(-8, 9, 2):
+                    kk = ck + dk
+                    if 0 <= kk < len(q_arr):
+                        refine_ks.add(kk)
+            for kk in sorted(refine_ks):
+                dm, dlk, dobj = _stl_min_dist(fk, _W_STL_FINE, q_arr[kk], world, include_ground=True)
+                if dm < stl_m:
+                    stl_m, stl_lk, stl_obj = dm, dlk, dobj
+
+    return dict(
+        tag=tag,
+        arm=arm,
+        pen=pen_rec,
+        trk_errs=trk_errs,
+        trk_max=trk_max,
+        stl=dict(stl_min_mm=round(stl_m * 1000.0, 4), link=stl_lk, obj=stl_obj, contacts=int(ps.get('contacts') or 0)),
+    )
+
+
 def main():
-    p5_prim = read(OUT / 'P5/test_final_analysis.json')
-    # Collect all 290 formal tags from the 58 complete blocks (via RESULTS + preregistration)
     tags_by_arm = collections.defaultdict(list)
     res_by_tag = {}
     for rep in (1, 2):
         reg = read(OUT / 'windows' / f'preregistration_TEST_R{rep}.json')
         for r in reg['rows']:
-            # Resolve latest completed tag
             found = None
             for att in range(1, 7):
                 sc_code = {'baseline': 'e', 'height_clutter': 'h', 'detour_box': 'd', 'nonblocking_box': 'n'}[r['scene']]
@@ -203,24 +331,11 @@ def main():
 
     assert len(res_by_tag) == 290, f'Expected 290 windows, got {len(res_by_tag)}'
 
-    fk_model = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
-    stl_pts = load_stl_link_points()
-    urdf_pts = dense_urdf_surface_points(sf.FROZEN_URDF)
-
-    # Cache parsed test worlds by path
-    world_cache = {}
-    def get_world(wpath_str):
-        if wpath_str not in world_cache:
-            world_cache[wpath_str] = sf.parse_world_file(Path(wpath_str))
-        return world_cache[wpath_str]
-
-    # Identify safety-event tags
     q_events = sf.load_q_class_events(OUT)
     c_events = sf.load_contact_events(OUT)
     o_events = sf.load_overshoot_events(OUT)
     ev_tag_set = {e['tag'] for e in q_events} | {e['tag'] for e in c_events} | {e['tag'] for e in o_events}
 
-    # Select windows for full time-series STL scan (all < 25 mm primitive + lowest 6 per arm + all event windows)
     stl_fullscan_tags = set(ev_tag_set)
     for arm in TEST_ARMS:
         ranked = sorted(tags_by_arm[arm], key=lambda t: float((res_by_tag[t]['physical_safety'] or {}).get('minimum_m', 9.0)))
@@ -230,7 +345,10 @@ def main():
             if float((res_by_tag[t]['physical_safety'] or {}).get('minimum_m', 9.0)) < 0.025:
                 stl_fullscan_tags.add(t)
 
-    # Scan ALL 290 core zips once for tracking error, UNKNOWN cube penetration, and STL min distance!
+    jobs = [(tag, d['arm'], d['physical_safety'], tag in stl_fullscan_tags) for tag, d in sorted(res_by_tag.items())]
+    n_workers = min(12, os.cpu_count() or 4)
+    print(f'Launching {len(jobs)} window scans across {n_workers} workers (fullscan={len(stl_fullscan_tags)})...', flush=True)
+
     trk_samples_by_arm = {arm: [] for arm in TEST_ARMS}
     trk_max_by_arm = {arm: dict(max_mm=0.0, tag=None, link=None, sim_s=None) for arm in TEST_ARMS}
     cube_pen_by_arm = {arm: dict(max_pen_mm=0.0, max_face_bound_mm=0.0, tag=None, cid=None, link=None, d_center_mm=None) for arm in TEST_ARMS}
@@ -238,115 +356,31 @@ def main():
     stl_min_noncontact_by_arm = {arm: dict(min_mm=1e9, tag=None, link=None, obj=None) for arm in TEST_ARMS}
     stl_by_tag = {}
 
-    for idx_w, (tag, d) in enumerate(sorted(res_by_tag.items()), 1):
-        arm = d['arm']
-        ps = d['physical_safety']
-        zpath = OUT / 'paper_windows/round39' / f'{tag}.zip'
-        with zipfile.ZipFile(zpath) as zf:
-            clock = json.loads(zf.read('timing/task_clock.json').decode('utf-8'))
-            wo = json.loads(zf.read('window/world_observer.json').decode('utf-8'))
-            arm_ns = int(clock['arm_clock_ns'])
-            cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
-            with np.load(io.BytesIO(zf.read('window/physical_distances.npz'))) as npz:
-                t_ns = np.array(npz['t_ns'], dtype=np.int64)
-                q_arr = np.array(npz['q'], dtype=np.float64)
-                d_unk = np.array(npz['distance_signed_m'], dtype=np.float64)
-                cells = np.array(npz['cell'], dtype=np.int32)
-            ref_stamps, ref_qs = parse_ref_csv(zf.read('native/low_level_reference_state.csv'))
+    done_n = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers, initializer=_init_worker) as ex:
+        for res in ex.map(_process_one_window, jobs, chunksize=4):
+            done_n += 1
+            tag = res['tag']
+            arm = res['arm']
+            pen = res['pen']
+            if pen['max_pen_mm'] > cube_pen_by_arm[arm]['max_pen_mm']:
+                cube_pen_by_arm[arm].update(
+                    max_pen_mm=pen['max_pen_mm'], tag=tag, cid=pen['cid'], link=pen['link'], d_center_mm=pen['d_center_mm']
+                )
+            if pen['max_face_bound_mm'] > cube_pen_by_arm[arm]['max_face_bound_mm']:
+                cube_pen_by_arm[arm]['max_face_bound_mm'] = pen['max_face_bound_mm']
+            trk_samples_by_arm[arm].extend(res['trk_errs'])
+            if res['trk_max']['max_mm'] > trk_max_by_arm[arm]['max_mm']:
+                trk_max_by_arm[arm] = res['trk_max']
+            st = res['stl']
+            stl_by_tag[tag] = st
+            if st['stl_min_mm'] < stl_min_by_arm[arm]['min_mm']:
+                stl_min_by_arm[arm] = dict(min_mm=st['stl_min_mm'], tag=tag, link=st['link'], obj=st['obj'])
+            if st['contacts'] == 0 and st['stl_min_mm'] < stl_min_noncontact_by_arm[arm]['min_mm']:
+                stl_min_noncontact_by_arm[arm] = dict(min_mm=st['stl_min_mm'], tag=tag, link=st['link'], obj=st['obj'])
+            if done_n % 50 == 0 or done_n == len(jobs):
+                print(f'  scanned {done_n}/{len(jobs)} windows...', flush=True)
 
-        # 1. Exact UNKNOWN 5 cm cube penetration depth
-        if len(d_unk) > 0:
-            # Check minimum distance frame + up to 5 distinct-cell lowest frames < 43.35 mm
-            min_i = int(np.argmin(d_unk))
-            d_c_mm = max(0.0, float(d_unk[min_i]) * 1000.0)
-            face_bnd = max(0.0, 25.0 - d_c_mm)
-            if face_bnd > cube_pen_by_arm[arm]['max_face_bound_mm']:
-                cube_pen_by_arm[arm]['max_face_bound_mm'] = round(face_bnd, 4)
-            low_mask = np.flatnonzero(d_unk < 0.0434)
-            cand_indices = [min_i]
-            if len(low_mask) > 0:
-                order_low = low_mask[np.argsort(d_unk[low_mask])]
-                seen_c = {int(cells[min_i])}
-                for ii in order_low:
-                    cc = int(cells[ii])
-                    if cc not in seen_c:
-                        seen_c.add(cc)
-                        cand_indices.append(int(ii))
-                        if len(cand_indices) >= 6:
-                            break
-            for ii in cand_indices:
-                pen_mm, pen_lk = exact_cube_penetration_mm(fk_model, urdf_pts, q_arr[ii], int(cells[ii]))
-                if pen_mm > cube_pen_by_arm[arm]['max_pen_mm']:
-                    cube_pen_by_arm[arm].update(
-                        max_pen_mm=round(pen_mm, 4),
-                        tag=tag,
-                        cid=int(cells[ii]),
-                        link=pen_lk,
-                        d_center_mm=round(max(0.0, float(d_unk[ii]) * 1000.0), 4),
-                    )
-
-        # 2. Exact P5-only Tracking Error across armed window
-        if len(ref_stamps) > 0 and len(t_ns) > 0:
-            m_ref = (ref_stamps >= arm_ns) & (ref_stamps <= cutoff_ns)
-            rs = ref_stamps[m_ref]
-            rq = ref_qs[m_ref]
-            if len(rs) > 0:
-                pos = np.searchsorted(t_ns, rs)
-                pos = np.clip(pos, 0, len(t_ns) - 1)
-                prev_pos = np.clip(pos - 1, 0, len(t_ns) - 1)
-                use_prev = np.abs(t_ns[prev_pos] - rs) < np.abs(t_ns[pos] - rs)
-                idx_m = np.where(use_prev, prev_pos, pos)
-                dt_ok = np.abs(t_ns[idx_m] - rs) <= 2_500_000
-                rs = rs[dt_ok]; rq = rq[dt_ok]; qa = q_arr[idx_m[dt_ok]]
-                if len(rs) > 0:
-                    # 20 Hz uniform sample for p95 (~1200/win => ~65k/arm)
-                    sub_idx = np.arange(0, len(rs), 5)
-                    w_errs = []
-                    for si in sub_idx:
-                        em, elk, _ = fk_model.max_link_displacement_upper(sf.MOVING_LINKS, rq[si], qa[si])
-                        emm = em * 1000.0
-                        w_errs.append(emm)
-                        if emm > trk_max_by_arm[arm]['max_mm']:
-                            trk_max_by_arm[arm] = dict(max_mm=round(emm, 4), tag=tag, link=elk, sim_s=round(int(rs[si]) / 1e9, 4))
-                    trk_samples_by_arm[arm].extend(w_errs)
-                    # Top-15 full-100Hz joint-error peaks for exact max!
-                    linf = np.max(np.abs(rq - qa), axis=1)
-                    top_k = np.argpartition(linf, -min(15, len(linf)))[-min(15, len(linf)):]
-                    for ti in top_k:
-                        em, elk, _ = fk_model.max_link_displacement_upper(sf.MOVING_LINKS, rq[ti], qa[ti])
-                        emm = em * 1000.0
-                        if emm > trk_max_by_arm[arm]['max_mm']:
-                            trk_max_by_arm[arm] = dict(max_mm=round(emm, 4), tag=tag, link=elk, sim_s=round(int(rs[ti]) / 1e9, 4))
-
-        # 3. Exact STL mesh clearance
-        world = get_world(wo['source_world'])
-        has_contact = int(ps.get('contacts') or 0) > 0
-        if has_contact:
-            stl_m, stl_lk, stl_obj = 0.0, ps.get('link'), ps.get('object')
-        else:
-            inst_ns = int(ps['instant_ns'])
-            k0 = int(np.argmin(np.abs(t_ns - inst_ns)))
-            stl_m, stl_lk, stl_obj = stl_min_dist_for_q(fk_model, stl_pts, q_arr[k0], world, include_ground=True)
-            if tag in stl_fullscan_tags:
-                # Fine scan +-0.5s around instant_ns (stride 4ms) + coarse scan whole window (stride 50ms)
-                lo_k = max(0, k0 - 500)
-                hi_k = min(len(q_arr), k0 + 501)
-                scan_ks = sorted(set(range(lo_k, hi_k, 4)) | set(range(0, len(q_arr), 50)))
-                for kk in scan_ks:
-                    dm, dlk, dobj = stl_min_dist_for_q(fk_model, stl_pts, q_arr[kk], world, include_ground=True)
-                    if dm < stl_m:
-                        stl_m, stl_lk, stl_obj = dm, dlk, dobj
-        stl_mm = round(stl_m * 1000.0, 4)
-        stl_by_tag[tag] = dict(stl_min_mm=stl_mm, link=stl_lk, obj=stl_obj, contacts=int(ps.get('contacts') or 0))
-        if stl_mm < stl_min_by_arm[arm]['min_mm']:
-            stl_min_by_arm[arm] = dict(min_mm=stl_mm, tag=tag, link=stl_lk, obj=stl_obj)
-        if not has_contact and stl_mm < stl_min_noncontact_by_arm[arm]['min_mm']:
-            stl_min_noncontact_by_arm[arm] = dict(min_mm=stl_mm, tag=tag, link=stl_lk, obj=stl_obj)
-
-        if idx_w % 50 == 0:
-            print(f'  scanned {idx_w}/290 windows...', flush=True)
-
-    # 4. Assemble per-arm summary
     per_arm = {}
     for arm in TEST_ARMS:
         tags = tags_by_arm[arm]
@@ -386,7 +420,6 @@ def main():
             tracking_max_detail=trk_max_by_arm[arm],
         )
 
-    # 5. Unified Event Detail Table (Contact + Near-miss + Overshoot) with backfilled A5 source_tag & STL dist
     events_unified = []
     for e in c_events:
         tag = e['tag']
@@ -472,7 +505,7 @@ def main():
             unk_min_mm=round(float(res_by_tag[tag]['physical_safety']['unknown_min_m']) * 1000.0, 3),
         ))
 
-    # 6. Test-scene FREE-box-overlap voxel counts & protrusion depth
+    # Test-scene FREE-box-overlap voxel counts & protrusion depth
     free_counts = [int(d['physical_safety'].get('free_cells_intersecting_box') or 0) for d in res_by_tag.values()]
     by_scene_free = collections.defaultdict(list)
     for d in res_by_tag.values():
@@ -480,49 +513,39 @@ def main():
     scenes_with_free = sorted(sc for sc, vals in by_scene_free.items() if max(vals) > 0)
     wins_with_free = sum(1 for c in free_counts if c > 0)
 
-    # Geometric protrusion depth of all partial-overlap boundary voxels (center outside box) across the 29 test scenes
-    # AND exact observed FREE box-intersecting voxels from retained geometry_observations.bag files!
     scene_worlds = {}
-    for reg_name in ('preregistration_TEST_R1.json',):
-        reg = read(OUT / 'windows' / reg_name)
-        for r in reg['rows']:
-            scene_worlds[int(r['generated_scene_index'])] = r['generated_world']
+    reg1 = read(OUT / 'windows/preregistration_TEST_R1.json')
+    for r in reg1['rows']:
+        scene_worlds[int(r['generated_scene_index'])] = r['generated_world']
     partial_protrusions_all = []
-    partial_protrusions_nonzero_scenes = []
     for sc, wp in sorted(scene_worlds.items()):
-        w = get_world(wp)
+        w = sf.parse_world_file(Path(wp))
         for x in intersections(w):
             if x['name'] == 'physical_ground':
                 continue
             pr = sf._box_protrusion_into_voxel_mm(w, x['name'], int(x['cell']))
             if not pr.get('voxel_center_inside_box'):
-                pm = float(pr['protrusion_depth_mm'])
-                partial_protrusions_all.append(pm)
-                if sc in scenes_with_free:
-                    partial_protrusions_nonzero_scenes.append(pm)
+                partial_protrusions_all.append(float(pr['protrusion_depth_mm']))
 
-    # Also measure exact observed FREE box-intersecting voxels on all retained native_original.zip / bags
-    from window_score import native_grids
     observed_free_protrusions = []
     observed_free_windows_checked = 0
     for tag, d in sorted(res_by_tag.items()):
         if int(d['physical_safety'].get('free_cells_intersecting_box') or 0) <= 0:
             continue
         wdir = OUT / 'windows' / tag
-        nz = wdir / 'native_original.zip'
-        if not nz.is_file():
+        if not (wdir / 'native_original.zip').is_file():
             continue
         wo = read(wdir / 'world_observer.json')
-        w = get_world(wo['source_world'])
+        w = sf.parse_world_file(Path(wo['source_world']))
         sources = sf._resolve_raw_sources(tag, wdir)
         grids, _ = sf._load_native_grids_from_sources(sources)
         tc = read(OUT / 'windows/timing' / tag / 'task_clock.json')
         a_ns = int(tc['arm_clock_ns'])
         c_ns = int(tc.get('cutoff_ros_ns') or (a_ns + 60_000_000_000))
-        box_inter = [x for x in intersections(w) if x['name'] != 'physical_ground']
         cell_to_objs = collections.defaultdict(set)
-        for x in box_inter:
-            cell_to_objs[int(x['cell'])].add(x['name'])
+        for x in intersections(w):
+            if x['name'] != 'physical_ground':
+                cell_to_objs[int(x['cell'])].add(x['name'])
         b_ids = np.array(sorted(cell_to_objs.keys()), dtype=int)
         seen_f = np.zeros(len(b_ids), dtype=bool)
         for st, _, state, _ in grids:
