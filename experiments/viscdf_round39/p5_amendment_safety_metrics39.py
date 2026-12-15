@@ -74,7 +74,7 @@ def stl_min_dist_for_q(fk_model, stl_pts, q, world, *, include_ground=True):
     best_obj = None
     boxes = world.get('boxes') or []
     for lk in sf.MOVING_LINKS:
-        T = fk_model.link_pose(q, lk)
+        T = fk_model.link_pose(lk, q)
         pw = stl_pts[lk] @ T[:3, :3].T + T[:3, 3]
         if include_ground:
             dz = float(np.min(pw[:, 2]))
@@ -97,21 +97,53 @@ def stl_min_dist_for_q(fk_model, stl_pts, q, world, *, include_ground=True):
     return best_m, best_link, best_obj
 
 
-def dense_urdf_surface_points(fk_model):
+def dense_urdf_surface_points(urdf_path):
     """Build dense surface points on each moving link's frozen URDF collision primitives for exact cube penetration."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(urdf_path).getroot()
     out = {}
-    for lk in sf.MOVING_LINKS:
-        solids = fk_model.solids.get(lk, [])
+    theta = 2.0 * np.pi * np.arange(24) / 24.0
+    for lk in root.findall('link'):
+        lname = lk.get('name')
+        if lname not in sf.MOVING_LINKS:
+            continue
         all_pts = []
-        for s in solids:
-            pts = s.get('points')
-            if pts is not None and len(pts) > 0:
-                all_pts.append(pts)
-        # Also sample along cylinder axes/rings if available
-        if all_pts:
-            out[lk] = np.ascontiguousarray(np.vstack(all_pts), dtype=np.float64)
-        else:
-            out[lk] = np.zeros((1, 3), dtype=np.float64)
+        for col in lk.findall('collision'):
+            T_col = sf._origin_tf(col.find('origin'))
+            geom_el = col.find('geometry')
+            if geom_el is None:
+                continue
+            box = geom_el.find('box')
+            cyl = geom_el.find('cylinder')
+            sph = geom_el.find('sphere')
+            if box is not None:
+                sz = np.fromstring(box.get('size'), sep=' ', dtype=np.float64)
+                grid = np.linspace(-0.5, 0.5, 5)
+                gx, gy, gz = np.meshgrid(grid, grid, grid, indexing='ij')
+                pts_l = np.column_stack([gx.ravel() * sz[0], gy.ravel() * sz[1], gz.ravel() * sz[2]])
+            elif cyl is not None:
+                rad = float(cyl.get('radius'))
+                length = float(cyl.get('length'))
+                nz = max(5, int(math.ceil(length / 0.015)) + 1)
+                zs = np.linspace(-length / 2.0, length / 2.0, nz)
+                rim = np.column_stack((rad * np.cos(theta), rad * np.sin(theta)))
+                rings = [np.column_stack((rim, np.full(len(theta), z))) for z in zs]
+                # End caps interior rings
+                for z in (-length / 2.0, length / 2.0):
+                    for rfrac in (0.0, 0.5):
+                        rings.append(np.column_stack((rfrac * rim, np.full(len(theta), z))))
+                pts_l = np.vstack(rings)
+            elif sph is not None:
+                rad = float(sph.get('radius'))
+                phi = np.linspace(0, np.pi, 9)
+                pts_l = np.vstack([
+                    np.column_stack((rad * np.sin(p) * np.cos(theta), rad * np.sin(p) * np.sin(theta), np.full(len(theta), rad * np.cos(p))))
+                    for p in phi
+                ])
+            else:
+                continue
+            all_pts.append(pts_l @ T_col[:3, :3].T + T_col[:3, 3])
+        out[lname] = np.ascontiguousarray(np.vstack(all_pts), dtype=np.float64) if all_pts else np.zeros((1, 3))
     return out
 
 
@@ -121,7 +153,7 @@ def exact_cube_penetration_mm(fk_model, link_pts, q, cid):
     best_pen_m = 0.0
     best_link = None
     for lk in sf.MOVING_LINKS:
-        T = fk_model.link_pose(q, lk)
+        T = fk_model.link_pose(lk, q)
         pw = link_pts[lk] @ T[:3, :3].T + T[:3, 3]
         # Penetration along each axis into [vc - 0.025, vc + 0.025]
         margin = 0.025 - np.abs(pw - vc)
@@ -173,7 +205,7 @@ def main():
 
     fk_model = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
     stl_pts = load_stl_link_points()
-    urdf_pts = dense_urdf_surface_points(fk_model)
+    urdf_pts = dense_urdf_surface_points(sf.FROZEN_URDF)
 
     # Cache parsed test worlds by path
     world_cache = {}
