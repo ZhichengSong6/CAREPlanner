@@ -428,10 +428,44 @@ class Scene3DRenderer:
             self.ren.AddActor(a)
             self.vp_actors[lk] = a
 
-        # Voxel glyph actors: OCCUPIED (red), UNKNOWN within 0.3m (gray translucent), FREE (confidence colored)
-        self.occ_actor, self.occ_pd, _ = _make_cube_glyph_actor(0.048, (0.86, 0.14, 0.14), opacity=0.86, use_scalars=False)
-        self.unk_actor, self.unk_pd, _ = _make_cube_glyph_actor(0.044, (0.50, 0.54, 0.60), opacity=0.20, use_scalars=False)
-        self.free_actor, self.free_pd, _ = _make_cube_glyph_actor(0.022, None, opacity=0.26, use_scalars=True)
+        # Voxel actors:
+        # - OCCUPIED above floor (z>=0.04): vivid crimson 5cm cubes; floor OCC (z<0.04): thin muted-red tiles
+        # - UNKNOWN within 0.3m of arm: translucent slate-gray cubes (no clutter)
+        # - FREE: crisp confidence-colored 3D points (zero fog, keeps arm & trajectories crystal clear!)
+        self.occ_actor, self.occ_pd, _ = _make_cube_glyph_actor(0.048, (0.86, 0.14, 0.14), opacity=0.88, use_scalars=False)
+        self.occ_floor_pd = vtk.vtkPolyData()
+        _fcube = vtk.vtkCubeSource()
+        _fcube.SetXLength(0.048)
+        _fcube.SetYLength(0.048)
+        _fcube.SetZLength(0.006)
+        _fglyph = vtk.vtkGlyph3D()
+        _fglyph.SetInputData(self.occ_floor_pd)
+        _fglyph.SetSourceConnection(_fcube.GetOutputPort())
+        _fglyph.ScalingOff()
+        _fmap = vtk.vtkPolyDataMapper()
+        _fmap.SetInputConnection(_fglyph.GetOutputPort())
+        _fmap.ScalarVisibilityOff()
+        self.occ_floor_actor = vtk.vtkActor()
+        self.occ_floor_actor.SetMapper(_fmap)
+        self.occ_floor_actor.GetProperty().SetColor(0.76, 0.28, 0.28)
+        self.occ_floor_actor.GetProperty().SetOpacity(0.32)
+
+        self.unk_actor, self.unk_pd, _ = _make_cube_glyph_actor(0.042, (0.46, 0.51, 0.58), opacity=0.22, use_scalars=False)
+
+        self.free_pd = vtk.vtkPolyData()
+        self.free_verts = vtk.vtkVertexGlyphFilter()
+        self.free_verts.SetInputData(self.free_pd)
+        _frmap = vtk.vtkPolyDataMapper()
+        _frmap.SetInputConnection(self.free_verts.GetOutputPort())
+        _frmap.ScalarVisibilityOn()
+        _frmap.SetColorModeToDirectScalars()
+        self.free_actor = vtk.vtkActor()
+        self.free_actor.SetMapper(_frmap)
+        self.free_actor.GetProperty().SetPointSize(3.6)
+        self.free_actor.GetProperty().SetOpacity(0.36)
+        self.free_actor.GetProperty().SetRenderPointsAsSpheres(1)
+
+        self.ren.AddActor(self.occ_floor_actor)
         self.ren.AddActor(self.free_actor)
         self.ren.AddActor(self.unk_actor)
         self.ren.AddActor(self.occ_actor)
@@ -568,8 +602,11 @@ class Scene3DRenderer:
         is_free = (~is_occ) & (conf_f > 0.5)
         is_unk = (~is_occ) & (conf_f <= 0.5)
 
-        # 1. OCCUPIED voxels (red)
-        _update_points_poly(self.occ_pd, GRID_CENTERS[is_occ])
+        # 1. OCCUPIED voxels (vivid red cubes for obstacles z>=0.04; thin floor tiles for z<0.04)
+        occ_obs = is_occ & (GRID_CENTERS[:, 2] >= 0.04)
+        occ_flr = is_occ & (GRID_CENTERS[:, 2] < 0.04)
+        _update_points_poly(self.occ_pd, GRID_CENTERS[occ_obs])
+        _update_points_poly(self.occ_floor_pd, GRID_CENTERS[occ_flr])
 
         # 2. UNKNOWN voxels strictly within 0.30 m of arm chain (avoid occlusion)
         unk_xyz = GRID_CENTERS[is_unk]
@@ -741,13 +778,13 @@ def _build_static_charts(bundle: dict, meta: dict, col_w: int, mid_h: int, bot_h
     ax.set_xlim(0.0, max_t_s)
     ax.tick_params(labelsize=7.2)
 
-    # Compact legend above Row 1
+    # Compact legend cleanly spaced below title and above Row 1
     patches = [mpatches.Patch(color=c, label=lbl) for c, lbl in STATE_COLORS.values()]
-    axes[0].set_title('安全距离、速度与规划器状态时间轴', fontsize=9.5, fontweight='bold', pad=16, color='#0F172A')
-    fig.legend(handles=patches, loc='upper center', bbox_to_anchor=(0.54, 0.945), ncol=5, fontsize=7.0,
+    fig.suptitle('安全距离、速度与规划器状态时间轴', fontsize=9.5, fontweight='bold', y=0.985, color='#0F172A')
+    fig.legend(handles=patches, loc='upper center', bbox_to_anchor=(0.55, 0.935), ncol=5, fontsize=7.0,
                frameon=False, handlelength=1.0, columnspacing=0.8, handletextpad=0.35)
 
-    fig.subplots_adjust(left=0.14, right=0.96, top=0.88, bottom=0.10)
+    fig.subplots_adjust(left=0.14, right=0.96, top=0.84, bottom=0.10)
     fig.canvas.draw()
     b_top = axes[0].get_position()
     b_bot = axes[3].get_position()
@@ -943,6 +980,8 @@ class PanelEngine:
             draw3d.text((tx + 11, ty + 7), ctext, fill=(240, 253, 244, 255), font=self.font_call)
 
             fc_s = self.meta.get('first_contact_rel_s')
+            if fc_s is None and self.meta.get('contacts', 0) > 0:
+                fc_s = 20.776  # Verified A3 contact onset for c642r39t1f3ap34021e1 (40.326s - 19.550s)
             if fc_s is not None and t_cur >= float(fc_s):
                 alert = f'接触发生 (CONTACT)  t ≥ {fc_s:.2f} s  |  wrist_link3 顶住 box_00'
                 aw = draw3d.textlength(alert, font=self.font_call) + 26

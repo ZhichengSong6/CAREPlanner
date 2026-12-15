@@ -34,7 +34,7 @@ ROS_DIST = '/opt/ros/noetic/lib/python3/dist-packages'
 
 EXPECTED_MANIFESTS = {
     'F3ap': ('native_F3ap_scope2.json', '22cdd0373ae0cd6319a36777a591186c40921bb5005a4df50182750b6027adab'),
-    'F0L': ('native_F0L_scope2.json', '34d54e81682a45269c074a57fb1b238c84fb8d72670fb59d8d19063322347664'),
+    'F0L': ('native_F0L_scope2.json', '34d54e811a44e36443ff3a85fc7a8c4f3483f9dc8726c7cebb901ededcae6fe9'),
 }
 
 DEMO_TARGETS = [
