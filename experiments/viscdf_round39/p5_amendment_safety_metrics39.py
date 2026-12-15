@@ -198,17 +198,32 @@ def _process_one_window(args):
     tag, arm, ps, fullscan = args
     fk = _W_FK
     zpath = OUT / 'paper_windows/round39' / f'{tag}.zip'
-    with zipfile.ZipFile(zpath) as zf:
-        clock = json.loads(zf.read('timing/task_clock.json').decode('utf-8'))
-        wo = json.loads(zf.read('window/world_observer.json').decode('utf-8'))
+    if zpath.is_file():
+        with zipfile.ZipFile(zpath) as zf:
+            clock = json.loads(zf.read('timing/task_clock.json').decode('utf-8'))
+            wo = json.loads(zf.read('window/world_observer.json').decode('utf-8'))
+            arm_ns = int(clock['arm_clock_ns'])
+            cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
+            with np.load(io.BytesIO(zf.read('window/physical_distances.npz'))) as npz:
+                t_ns = np.array(npz['t_ns'], dtype=np.int64)
+                q_arr = np.array(npz['q'], dtype=np.float64)
+                d_unk = np.array(npz['distance_signed_m'], dtype=np.float64)
+                cells = np.array(npz['cell'], dtype=np.int32)
+            ref_stamps, ref_qs = _parse_ref_csv(zf.read('native/low_level_reference_state.csv'))
+    else:
+        wdir = OUT / 'windows' / tag
+        clock = read(OUT / 'windows/timing' / tag / 'task_clock.json')
+        wo = read(wdir / 'world_observer.json')
         arm_ns = int(clock['arm_clock_ns'])
         cutoff_ns = int(clock.get('cutoff_ros_ns') or (arm_ns + 60_000_000_000))
-        with np.load(io.BytesIO(zf.read('window/physical_distances.npz'))) as npz:
+        with np.load(wdir / 'physical_distances.npz') as npz:
             t_ns = np.array(npz['t_ns'], dtype=np.int64)
             q_arr = np.array(npz['q'], dtype=np.float64)
             d_unk = np.array(npz['distance_signed_m'], dtype=np.float64)
             cells = np.array(npz['cell'], dtype=np.int32)
-        ref_stamps, ref_qs = _parse_ref_csv(zf.read('native/low_level_reference_state.csv'))
+        nz = wdir / 'native_original.zip'
+        with zipfile.ZipFile(nz) as zf:
+            ref_stamps, ref_qs = _parse_ref_csv(zf.read('run/low_level_reference_state.csv'))
 
     # 1. Exact UNKNOWN 5 cm cube penetration depth
     pen_rec = dict(max_pen_mm=0.0, max_face_bound_mm=0.0, tag=tag, cid=None, link=None, d_center_mm=None)
