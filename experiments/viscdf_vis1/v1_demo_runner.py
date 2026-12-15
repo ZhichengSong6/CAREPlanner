@@ -125,6 +125,7 @@ def init_vis1_namespace():
         'NOLEAK/low_overhead_probe.json',
         'PREFLT/latest_static.json',
         'DK/v8_verified.json',
+        'windows/preregistration_SMOKE.json',
     ]
     for p in sorted((OUT39 / 'SMOKE/qualified').glob('*.json')):
         rels.append(str(p.relative_to(OUT39)))
@@ -179,7 +180,7 @@ def init_vis1_namespace():
 
 def run_single_demo(idx: int):
     activate()
-    from common39 import adapted
+    from reuse35 import adapted
     spec = DEMO_TARGETS[idx]
     m = adapted(
         'launcher34',
