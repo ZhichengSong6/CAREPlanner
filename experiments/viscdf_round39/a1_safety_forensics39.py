@@ -992,9 +992,11 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
     l_occ = int(lvs.get('occupied_voxels') or 0)
     l_free = int(lvs.get('free_voxels') or 0)
 
-    has_occ = ('OCCUPIED' in closest_states) or (l_occ > 0)
-    has_free = ('FREE' in closest_states) or (l_free > 0)
-    has_unk = ('UNKNOWN' in closest_states) or (int(lvs.get('unknown_voxels') or 0) > 0)
+    # Contact triage checks the actual contact-point voxels (closest_voxel_states, per A3/A5),
+    # not non-contact neighboring voxels (e.g., an OCCUPIED box-interior voxel above a FREE bottom-protrusion voxel).
+    has_occ = 'OCCUPIED' in closest_states
+    has_free = 'FREE' in closest_states
+    has_unk = 'UNKNOWN' in closest_states
 
     cond1_free = (
         map_valid
@@ -1016,7 +1018,7 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
     if not cond1_ok:
         if has_occ:
             other_category = 'contact_voxel_occupied'
-            failed.append(f'cond1_contact_voxel_occupied(obj={obj_name},closest={closest_states},l_occ={l_occ})')
+            failed.append(f'cond1_contact_voxel_occupied(obj={obj_name},closest={closest_states})')
         else:
             other_category = 'contact_voxel_invalid_or_ground'
             failed.append(f'cond1_contact_voxel_invalid(map_valid={map_valid},obj={obj_name},closest={closest_states})')
@@ -2321,6 +2323,11 @@ def run_self_test():
         ec_ft['pre50ms_tracking'].update(max_pre50ms_clearance_shift_m=0.005, cmd_ref_real_min_at_contact_m=0.001)
         rc_ft = evaluate_a3_contact_rules(ec_ft)
         assert rc_ft['classification'] == 'MAP_RULE_FREE' and rc_ft['source_tag'] == '参考级', rc_ft
+
+        # Verify non-contact neighbor OCCUPIED voxel does NOT falsely fail a FREE contact (DR-R39-P4c-SR1)
+        ec_nb = json.loads(json.dumps(base_c))
+        ec_nb['local_close_voxel_states'] = dict(map_valid=True, closest_voxel_states=['FREE'], free_voxels=2, unknown_voxels=1, occupied_voxels=1)
+        assert evaluate_a3_contact_rules(ec_nb)['classification'] == 'MAP_RULE_FREE'
 
         for mut_name, mut_fn in (
             ('occ', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['OCCUPIED'], occupied_voxels=1)),
