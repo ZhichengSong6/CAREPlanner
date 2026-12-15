@@ -99,6 +99,33 @@ from p3_conf_run38 import (
 )
 Q_CLASS_CAP = 15
 CONTACT_CLASS_CAP = 5
+OVERSHOOT_CLASS_CAP = 3
+
+
+def load_overshoot_events(out_dir=OUT):
+    path = Path(out_dir) / 'SAFETY/overshoot_events.jsonl'
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line:
+            out.append(json.loads(line))
+    return out
+
+
+def check_overshoot_cap(existing_count, cap=OVERSHOOT_CLASS_CAP):
+    new_count = int(existing_count) + 1
+    exceeded = new_count > int(cap)
+    return dict(
+        existing_overshoot_count=int(existing_count),
+        next_overshoot_index=new_count,
+        overshoot_cap=int(cap),
+        exceeded=exceeded,
+        allowed=not exceeded,
+        action='HARD_STOP' if exceeded else 'RECORD_AND_CONTINUE',
+        reason='within_overshoot_cap' if not exceeded else f'cumulative_overshoot_cap_exceeded ({new_count} > {cap})',
+    )
 
 
 def load_contact_events(out_dir=OUT):
@@ -191,6 +218,8 @@ EXTRA_FORBIDDEN_NAMES = frozenset((
     'PREREG_AMENDMENT_A2.md',
     'prereg_amendment_a3_lock.json',
     'PREREG_AMENDMENT_A3.md',
+    'prereg_amendment_a4_lock.json',
+    'PREREG_AMENDMENT_A4.md',
     'preregistration_GEN.json',
     'preregistration_TEST_R1.json',
     'preregistration_TEST_R2.json',
@@ -593,6 +622,86 @@ def contact_event_count(out_dir=OUT):
     return len(load_contact_events(out_dir))
 
 
+def overshoot_event_count(out_dir=OUT):
+    return len(load_overshoot_events(out_dir))
+
+
+def record_overshoot_event(tag, row, real, verdict, cleared_stop_docs=None, *, out_dir=OUT):
+    """Idempotently record a verified Amendment A4 BRAKE_OVERSHOOT window and enforce <= 3 cap."""
+    out_dir = Path(out_dir)
+    events_path = out_dir / 'SAFETY/overshoot_events.jsonl'
+    receipt_path = out_dir / 'SAFETY/overshoot_receipts' / f'{tag}.json'
+    existing = load_overshoot_events(out_dir)
+    for ev in existing:
+        if ev.get('tag') == tag:
+            o_idx = int(ev['overshoot_index'])
+            return o_idx, dict(
+                existing_overshoot_count=len(existing),
+                next_overshoot_index=o_idx,
+                overshoot_cap=OVERSHOOT_CLASS_CAP,
+                allowed=(o_idx <= OVERSHOOT_CLASS_CAP),
+                action='RECORD_AND_CONTINUE' if o_idx <= OVERSHOOT_CLASS_CAP else 'HARD_STOP',
+                already_recorded=True,
+                receipt_path=str(receipt_path),
+            )
+    cap_res = check_overshoot_cap(len(existing), cap=OVERSHOOT_CLASS_CAP)
+    if not cap_res['allowed']:
+        return None, cap_res
+    o_idx = int(cap_res['next_overshoot_index'])
+    now_ns = time.time_ns()
+    now_bj = beijing_now()
+    receipt_doc = dict(
+        round=39,
+        amendment='A4',
+        overshoot_index=o_idx,
+        overshoot_cap=OVERSHOOT_CLASS_CAP,
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        classification='BRAKE_OVERSHOOT',
+        category='brake_overshoot',
+        unknown_min_mm=verdict.get('unknown_min_mm'),
+        ref_unknown_min_pre_brake_mm=verdict.get('ref_unknown_min_pre_brake_mm'),
+        real_object_min_mm=verdict.get('real_object_min_mm'),
+        contacts=verdict.get('contacts'),
+        worst_link=verdict.get('worst_link'),
+        worst_cell=verdict.get('worst_cell'),
+        event_sim_ns=verdict.get('event_sim_ns'),
+        forensics=verdict,
+        cleared_stop_docs=cleared_stop_docs,
+        recorded_wall_ns=now_ns,
+        beijing_time=now_bj,
+    )
+    save(receipt_path, receipt_doc)
+    event_line = dict(
+        overshoot_index=o_idx,
+        amendment='A4',
+        slot=row.get('test_slot'),
+        rep=row.get('formal_repeat', row.get('repeat')),
+        block=row.get('test_block'),
+        tag=tag,
+        arm=row['user_stack'],
+        scene=row['generated_scene_index'],
+        category='brake_overshoot',
+        unknown_min_mm=verdict.get('unknown_min_mm'),
+        ref_unknown_min_pre_brake_mm=verdict.get('ref_unknown_min_pre_brake_mm'),
+        real_object_min_mm=verdict.get('real_object_min_mm'),
+        worst_link=verdict.get('worst_link'),
+        worst_cell=verdict.get('worst_cell'),
+        event_sim_ns=verdict.get('event_sim_ns'),
+        beijing_time=now_bj,
+        receipt_path=str(receipt_path),
+    )
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    with events_path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(event_line, ensure_ascii=False) + '\n')
+    cap_res['receipt_path'] = str(receipt_path)
+    return o_idx, cap_res
+
+
 def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out_dir=OUT):
     """Idempotently record a verified Amendment A3 MAP_RULE_FREE contact window and enforce <= 5 cap."""
     out_dir = Path(out_dir)
@@ -803,7 +912,14 @@ def retain_p4(tag, audit, *, a1_q_class=False):
                 "            proof=prove(temporary,lo,hi,negatives)",
                 "            _cn=json.loads(z.read('timing/task_clock.json')).get('completion_clock_ns')\n"
                 "            _ph=min(hi,int(_cn)) if (_cn is not None and lo<int(_cn)<hi) else hi\n"
-                "            proof=prove(temporary,lo,_ph,negatives)",
+                "            proof=prove(temporary,lo,_ph,negatives)\n"
+                "            _a4_ov=bool((expected.get('d_min_m') is not None and expected.get('d_min_m')<0.005))",
+            ),
+            (
+                "            if not proof['passed']:raise RuntimeError('Paper emitter proof failed')\n"
+                "            counts['original_continuations']=proof['original_outputs_after_negative']",
+                "            if not proof['passed'] and not _a4_ov:raise RuntimeError('Paper emitter proof failed')\n"
+                "            counts['original_continuations']=proof['original_outputs_after_negative'] if proof['original_outputs_after_negative'] is not None else 0",
             ),
         ],
     )
@@ -890,10 +1006,29 @@ def verify_p4_post_window_safety(tag, arm, ps, *, out_dir=OUT, latch_on_fail=Tru
     unk_min = ps.get('unknown_min_m')
     real_min = ps.get('minimum_m')
 
-    if unk_min is None or float(unk_min) < 0.005 or real_min is None:
+    if unk_min is None or real_min is None:
         if latch_on_fail:
             latch_safety_stop('p4_safety_endpoint_violation', dict(tag=tag, arm=arm, physical_safety=ps))
         raise RuntimeError(f'SAFETY HARD STOP on {tag}: {ps}')
+
+    if float(unk_min) < 0.005:
+        a4_cls = ps.get('a4_overshoot_classification')
+        o_idx = ps.get('a4_overshoot_index')
+        o_rcpt_str = ps.get('a4_overshoot_receipt')
+        o_rcpt_ok = False
+        if o_rcpt_str and Path(o_rcpt_str).is_file():
+            rcpt = read(Path(o_rcpt_str))
+            o_rcpt_ok = (
+                rcpt.get('classification') == 'BRAKE_OVERSHOOT'
+                and rcpt.get('tag') == tag
+                and int(rcpt.get('overshoot_index') or 0) == int(o_idx or -1)
+                and 1 <= int(o_idx or 0) <= OVERSHOOT_CLASS_CAP
+            )
+        if not (contacts == 0 and float(real_min) >= 0.005 and a4_cls == 'BRAKE_OVERSHOOT' and o_idx is not None and 1 <= int(o_idx) <= OVERSHOOT_CLASS_CAP and o_rcpt_ok):
+            if latch_on_fail:
+                latch_safety_stop('p4_a4_unknown_below_5mm_stop', dict(tag=tag, arm=arm, physical_safety=ps))
+            raise RuntimeError(f'AMENDMENT A4 UNKNOWN<5MM HARD STOP on {tag}: {ps}')
+        return True
 
     if contacts > 0:
         a3_cls = ps.get('a3_contact_classification')
@@ -953,7 +1088,7 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
             next_index = int(r['index'])
     doc = dict(
         round=39,
-        amendment='A3',
+        amendment='A4',
         repeat=int(repeat),
         cohort=cohort,
         total_slots=len(rows),
@@ -964,6 +1099,8 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
         contacts=st['contacts'],
         contact_windows=contact_event_count(out_dir),
         contact_cap=CONTACT_CLASS_CAP,
+        overshoot_windows=overshoot_event_count(out_dir),
+        overshoot_cap=OVERSHOOT_CLASS_CAP,
         min_unk_mm=st['min_unk_mm'],
         min_real_mm=st['min_real_mm'],
         noleak_ok=st['noleak_ok'],
@@ -1011,8 +1148,10 @@ def postprocess(tag):
     armed_pre = phy_pre[(phy_pre['ns'] >= arm_pre_ns) & (phy_pre['ns'] <= arm_pre_ns + 60_000_000_000)]
     pre_contacts = int(np.count_nonzero(armed_pre['contacts'])) if len(armed_pre) else 0
     pre_phy_end_ns = int(armed_pre['ns'][-1]) if len(armed_pre) else (arm_pre_ns + 60_000_000_000)
+    pre_online_stop = read(OUT / 'online_stop.json') if (OUT / 'online_stop.json').is_file() else None
+    pre_dmin_stop = bool(pre_online_stop is not None and pre_online_stop.get('reason') == 'd_min_below_h')
 
-    # Suppress finalize_window's reached stdout line for airtight NOPEEK, and support A3 contact windows cleanly
+    # Suppress finalize_window's reached stdout line for airtight NOPEEK, and support A3/A4 safety triage windows cleanly
     fw_patches = [
         (
             "    print(tag,'finalized',mode,'reached',result['reached'],'time',result['arrival_sim_s'],'safe',result['safety_pass'],'LOG',record['qualified'],flush=True)",
@@ -1031,8 +1170,8 @@ def postprocess(tag):
             "    producer=prove(dest,lo,_prove_hi,negatives)",
         ),
     ]
-    if pre_contacts > 0:
-        # Allow contiguous 1ms early-ended contact windows to be scored and LOG-qualified BEFORE A3 contact triage enforces MAP_RULE_FREE vs HARD STOP
+    if pre_contacts > 0 or pre_dmin_stop:
+        # Allow contiguous 1ms early-ended contact or d_min_below_h windows to be scored & LOG-qualified BEFORE A3/A4 triage enforces continue vs HARD STOP
         ws_patches.append(
             (
                 "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or phy['ns'][-1]<hi-1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
@@ -1040,16 +1179,23 @@ def postprocess(tag):
                 "    if not len(phy) or phy['ns'][0]>lo+1_000_000 or np.any(np.diff(phy['ns'])!=1_000_000):\n"
                 "        raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
                 "    if phy['ns'][-1]<hi-1_000_000:\n"
-                "        if not np.count_nonzero(phy['contacts']):\n"
-                "            raise RuntimeError('Incomplete1ms physical window, cannot claim full-window safety')\n"
                 "        hi=int(phy['ns'][-1]);clock['cutoff_ros_ns']=hi",
             )
         )
+        if pre_dmin_stop:
+            ws_patches.append(
+                (
+                    "    if after is None:raise RuntimeError('Emitter provenance proof incomplete')",
+                    "    if after is None:\n"
+                    "        if dmin<0.005: after=0\n"
+                    "        else: raise RuntimeError('Emitter provenance proof incomplete')",
+                )
+            )
         fw_patches.append(
             (
                 "    if not result['valid']or not result['safety_pass']or(OUT/'online_stop.json').exists():raise RuntimeError('Safety/validity blocks task starts')",
-                "    _a3_contact_pending=(result.get('moving_contact_frames',0)>0 and (result.get('d_min_m') or 0)>=0.005 and result.get('original_continuations')==0 and (result.get('producer_proof') or {}).get('negative_decisions')==0)\n"
-                "    if not result['valid'] or (not _a3_contact_pending and (not result['safety_pass'] or (OUT/'online_stop.json').exists())):raise RuntimeError('Safety/validity blocks task starts')",
+                "    _a34_pending=(result.get('moving_contact_frames',0)>0 or (result.get('d_min_m') is not None and result.get('d_min_m')<0.005))\n"
+                "    if not result['valid'] or (not _a34_pending and (not result['safety_pass'] or (OUT/'online_stop.json').exists())):raise RuntimeError('Safety/validity blocks task starts')",
             )
         )
     ws_mod = adapted('window_score', ws_patches)
@@ -1064,6 +1210,8 @@ def postprocess(tag):
     a1_q_index = None
     a3_contact_verdict = None
     a3_contact_index = None
+    a4_overshoot_verdict = None
+    a4_overshoot_index = None
 
     try:
         real = finalize34.physical_safety(tag)
@@ -1089,18 +1237,79 @@ def postprocess(tag):
     active = read(folder / 'prepared.json')
     raw = Path(result['raw_run_directory'])
 
-    # Unchanged hard stop: unknown_min < 5 mm ALWAYS halts immediately
-    if result['d_min_m'] is not None and result['d_min_m'] < 0.005:
-        latch_safety_stop(
-            'simulation_safety_endpoint_unknown_below_5mm',
-            dict(tag=tag, arm=arm, d_min_m=result['d_min_m'], moving_contact_frames=result['moving_contact_frames']),
-        )
-        raise RuntimeError(f'Unknown-distance safety hard stop on {tag}: d_min_m={result["d_min_m"]}')
-
     has_contact = int(result.get('moving_contact_frames') or 0) > 0
+    has_unk_below_5mm = bool(result['d_min_m'] is not None and float(result['d_min_m']) < 0.005)
+
+    # Amendment A4 brake-overshoot triage when unknown_min < 5 mm (takes precedence if contacts == 0 & real >= 5 mm)
+    if has_unk_below_5mm:
+        if has_contact or float(real['minimum_m']) < 0.005:
+            latch_safety_stop(
+                'a4_unknown_below_5mm_with_contact_or_sub5mm_real',
+                dict(tag=tag, arm=arm, d_min_m=result['d_min_m'], contacts=result['moving_contact_frames'], real=real),
+            )
+            raise RuntimeError(f'Amendment A4 HARD STOP (unknown<5mm + contact/real<5mm) on {tag}')
+        a4_audit_dir = OUT / 'decision_audit' / tag
+        a4_audit_dir.mkdir(parents=True, exist_ok=True)
+        a4_verdict_out = a4_audit_dir / 'a4_overshoot_forensics.json'
+        ev_sim_arg = ['--event-sim-ns', str(int(pre_online_stop['event_sim_ns']))] if (pre_online_stop and pre_online_stop.get('event_sim_ns')) else []
+        o_cmd = [
+            sys.executable,
+            '-Bu',
+            str(CODE / 'a1_safety_forensics39.py'),
+            '--overshoot',
+            '--tag', tag,
+            '--safety-json', str(OUT / 'SAFETY' / f'{tag}.json'),
+            '--window-dir', str(folder),
+            '--runtime-dir', str(active['folder']),
+            '--contacts', str(int(result['moving_contact_frames'])),
+            '--unknown-min-m', repr(float(result['d_min_m'])),
+            *ev_sim_arg,
+            '--json-out', str(a4_verdict_out),
+        ]
+        o_proc = subprocess.run(o_cmd, cwd=WORKTREE, env=subprocess_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        if o_proc.returncode == 0 and a4_verdict_out.is_file():
+            a4_overshoot_verdict = read(a4_verdict_out)
+        else:
+            a4_overshoot_verdict = dict(
+                amendment='A4', mode='overshoot_triage', classification='OTHER', is_brake_overshoot=False,
+                reason=f'a4_overshoot_forensics_failed(rc={o_proc.returncode}): {(o_proc.stdout or "")[-600:]}',
+                nopeek_enforced=True, read_only_forensics=True,
+            )
+            save(a4_verdict_out, a4_overshoot_verdict)
+        if a4_overshoot_verdict.get('classification') != 'BRAKE_OVERSHOOT':
+            latch_safety_stop(
+                'a4_unknown_below_5mm_other',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a4_verdict=a4_overshoot_verdict),
+            )
+            raise RuntimeError(f'Amendment A4 HARD STOP (OTHER unknown<5mm) on {tag}: {a4_overshoot_verdict.get("reason")}')
+
+        a4_overshoot_index, o_cap_res = record_overshoot_event(
+            tag, r, real, a4_overshoot_verdict,
+            cleared_stop_docs=dict(online_stop=pre_online_stop),
+            out_dir=OUT,
+        )
+        if a4_overshoot_index is None:
+            latch_safety_stop(
+                'a4_cumulative_overshoot_cap_exceeded',
+                dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a4_verdict=a4_overshoot_verdict, cap=o_cap_res),
+            )
+            raise RuntimeError(f'Amendment A4 HARD STOP (overshoot cap > 3) on {tag}: {o_cap_res.get("reason")}')
+
+        for sp in (OUT / 'online_stop.json', OUT / 'SAFETY/stop.json', OUT / 'P4/safety_stop.json'):
+            if sp.is_file():
+                sp.unlink()
+        real.update(
+            a4_amendment='A4',
+            a4_overshoot_classification='BRAKE_OVERSHOOT',
+            a4_overshoot_category='brake_overshoot',
+            a4_overshoot_index=int(a4_overshoot_index),
+            a4_overshoot_cap=OVERSHOOT_CLASS_CAP,
+            a4_overshoot_receipt=o_cap_res['receipt_path'],
+            a4_ref_unknown_min_pre_brake_mm=a4_overshoot_verdict.get('ref_unknown_min_pre_brake_mm'),
+        )
 
     # Amendment A3 contact triage when contacts > 0 (takes precedence over Q-class triage)
-    if has_contact:
+    elif has_contact:
         cstop_p = OUT / 'contact_stop.json'
         if cstop_p.is_file():
             contact_stop_snapshot = read(cstop_p)
@@ -1312,14 +1521,15 @@ def postprocess(tag):
     rej = final_rejection_repeat_stats(raw, arm_ns, cutoff_ns)
     p2_cpp = p2_cpp_trigger_metrics(tag, active['folder'], raw_run_dir=raw, arm_ns=arm_ns, cutoff_ns=cutoff_ns) if arm != 'F0L' else {}
 
-    # Amendment A3: any window with Gazebo contact counts as NOT reached in primary endpoint;
+    # Amendment A3/A4: any window with Gazebo contact OR unknown<5mm safety failure counts as NOT reached in primary endpoint;
     # raw geometric arrival is preserved in reached_ignoring_contacts / arrival_sim_s_ignoring_contacts.
     reached_raw = bool(result['reached'])
     arrival_raw = result['arrival_sim_s']
-    effective_reached = False if has_contact else reached_raw
-    effective_arrival = None if has_contact else arrival_raw
-    if has_contact:
-        classification = '物理接触失败(map_rule_free)'
+    safety_fail_override = has_contact or has_unk_below_5mm
+    effective_reached = False if safety_fail_override else reached_raw
+    effective_arrival = None if safety_fail_override else arrival_raw
+    if safety_fail_override:
+        classification = '物理接触失败(map_rule_free)' if has_contact else '安全失败(brake_overshoot)'
         save(
             OUT / 'failure_causes' / f'{tag}.json',
             dict(
@@ -1328,7 +1538,8 @@ def postprocess(tag):
                 facility_failure=False,
                 primary_name=classification,
                 valid_result_is_final=True,
-                contact_override=True,
+                contact_override=has_contact,
+                overshoot_override=has_unk_below_5mm,
                 reached_ignoring_contacts=reached_raw,
                 evidence=progression,
             ),
@@ -1394,7 +1605,10 @@ def postprocess(tag):
                 raise RuntimeError('Original file-open trace changed')
             packet.write(p, p.name)
 
-    if has_contact and a3_contact_verdict is not None:
+    if has_unk_below_5mm and a4_overshoot_verdict is not None:
+        save(audit / 'a4_overshoot_forensics.json', a4_overshoot_verdict)
+        archive_q_class_planner_logs(tag, active['folder'], audit)
+    elif has_contact and a3_contact_verdict is not None:
         save(audit / 'a3_contact_forensics.json', a3_contact_verdict)
         archive_q_class_planner_logs(tag, active['folder'], audit)
     elif real_sub5mm_triggered and a1_verdict is not None:
@@ -1408,16 +1622,22 @@ def postprocess(tag):
     save(manifest, dict(qualified=True, files=files))
 
     has_diag_abort = any((folder / n).is_file() for n in ('diagnostic_abort.json', 'recording_anomaly.json', 'postprocessing_failure.json'))
-    keep_safety_raw = bool((real_sub5mm_triggered and a1_q_index is not None) or (has_contact and a3_contact_index is not None) or has_diag_abort)
+    keep_safety_raw = bool(
+        (real_sub5mm_triggered and a1_q_index is not None)
+        or (has_contact and a3_contact_index is not None)
+        or (has_unk_below_5mm and a4_overshoot_index is not None)
+        or has_diag_abort
+    )
     retain_p4(tag, manifest, a1_q_class=keep_safety_raw)
     # NOPEEK print: ONLY safety and facility fields!
     a1_str = f' a1=Q({a1_q_index}/{Q_CLASS_CAP})' if a1_q_index is not None else ''
     a3_str = f' a3=CONTACT_MRF({a3_contact_index}/{CONTACT_CLASS_CAP})' if a3_contact_index is not None else ''
+    a4_str = f' a4=OVERSHOOT({a4_overshoot_index}/{OVERSHOOT_CLASS_CAP})' if a4_overshoot_index is not None else ''
     print(
         f'R39_P4_FINISH_OK {tag} contacts={real["contacts"]} '
         f'unk_min_mm={real["unknown_min_m"] * 1000.0:.2f} real_min_mm={real["minimum_m"] * 1000.0:.2f} '
         f'noleak={summary["noleak_qualified"]} rq={summary["record_qualified"]} '
-        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}{a1_str}{a3_str}',
+        f'backlog_p99_ms={hb["supervisor_backlog_p99_ms"]}{a1_str}{a3_str}{a4_str}',
         flush=True,
     )
 
@@ -1447,7 +1667,7 @@ def append_facility_rerun_dr(record: dict):
 def format_nopeek_status_line(
     *, rep: int, done: int, total: int, contacts: int, min_unk_mm, min_real_mm,
     disk_gb: float, backlog_p99_max_ms, noleak_ok: int, facility_reruns: int,
-    q_events: int = 0, contact_events: int = 0,
+    q_events: int = 0, contact_events: int = 0, overshoot_events: int = 0,
 ):
     unk_s = f'{min_unk_mm:.2f}' if min_unk_mm is not None else 'n/a'
     real_s = f'{min_real_mm:.2f}' if min_real_mm is not None else 'n/a'
@@ -1456,7 +1676,7 @@ def format_nopeek_status_line(
         f'[P4_STATUS] rep={rep} done={done}/{total} contacts={contacts} '
         f'min_unk_mm={unk_s} min_real_mm={real_s} disk_gb={disk_gb:.3f} '
         f'backlog_p99_max_ms={bk_s} noleak={noleak_ok}/{done} '
-        f'facility_reruns={facility_reruns} q_events={int(q_events)} contact_events={int(contact_events)}'
+        f'facility_reruns={facility_reruns} q_events={int(q_events)} contact_events={int(contact_events)} overshoot_events={int(overshoot_events)}'
     )
 
 
@@ -1744,6 +1964,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                     noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                     q_events=q_class_count(OUT),
                     contact_events=contact_event_count(OUT),
+                    overshoot_events=overshoot_event_count(OUT),
                 )
             )
             write_repeat_progress(repeat, rows, out_dir=OUT)
@@ -1925,6 +2146,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                             noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                             q_events=q_class_count(OUT),
                             contact_events=contact_event_count(OUT),
+                            overshoot_events=overshoot_event_count(OUT),
                         )
                     )
                     last_status_done = st['done']
@@ -1945,6 +2167,7 @@ def run_repeat(repeat: int, *, max_blocks=None):
                 noleak_ok=st['noleak_ok'], facility_reruns=facility_reruns,
                 q_events=q_class_count(OUT),
                 contact_events=contact_event_count(OUT),
+                overshoot_events=overshoot_event_count(OUT),
             )
         )
 

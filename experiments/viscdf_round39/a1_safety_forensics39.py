@@ -71,6 +71,7 @@ from physical_clearance import PHYSICS, URDF as FROZEN_URDF, Geometry
 
 Q_CLASS_CAP = 15
 CONTACT_CLASS_CAP = 5
+OVERSHOOT_CLASS_CAP = 3
 REAL_OBJECT_MIN_THRESHOLD_M = 0.005
 UNKNOWN_MIN_THRESHOLD_M = 0.005
 TRACKING_ERROR_MAX_M = 0.002
@@ -136,6 +137,32 @@ def check_contact_cap(existing_contact_count: int, *, cap: int = CONTACT_CLASS_C
         allowed=allowed,
         action='RECORD_AND_CONTINUE' if allowed else 'HARD_STOP',
         reason='within_contact_cap' if allowed else f'cumulative_contact_cap_exceeded ({next_index} > {cap})',
+    )
+
+
+def load_overshoot_events(out_dir: Path = OUT):
+    """Read existing A4 brake-overshoot events from SAFETY/overshoot_events.jsonl."""
+    path = Path(out_dir) / 'SAFETY/overshoot_events.jsonl'
+    if not path.is_file():
+        return []
+    rows = []
+    for ln in path.read_text(encoding='utf-8').splitlines():
+        if ln.strip():
+            rows.append(json.loads(ln))
+    return rows
+
+
+def check_overshoot_cap(existing_count: int, *, cap: int = OVERSHOOT_CLASS_CAP) -> dict:
+    """Enforce cumulative brake-overshoot cap (> 3 => HARD STOP on event #4)."""
+    next_index = int(existing_count) + 1
+    allowed = next_index <= int(cap)
+    return dict(
+        existing_overshoot_count=int(existing_count),
+        next_overshoot_index=next_index,
+        overshoot_cap=int(cap),
+        allowed=allowed,
+        action='RECORD_AND_CONTINUE' if allowed else 'HARD_STOP',
+        reason='within_overshoot_cap' if allowed else f'cumulative_overshoot_cap_exceeded ({next_index} > {cap})',
     )
 
 
@@ -1709,6 +1736,241 @@ def classify(
         )
 
 
+def evaluate_a4_overshoot_rules(evidence: dict) -> dict:
+    """Pure deterministic Amendment A4 brake-overshoot triage (BRAKE_OVERSHOOT vs OTHER)."""
+    failed = []
+    unk_min_m = evidence.get('unknown_min_m')
+    ref_pre_m = evidence.get('ref_unknown_min_pre_brake_m')
+    cand_vbc_ok = bool(evidence.get('candidate_vbc_pass'))
+    contacts = evidence.get('contacts')
+    real_min_m = evidence.get('real_object_min_m')
+
+    c1 = unk_min_m is not None and math.isfinite(float(unk_min_m)) and float(unk_min_m) < UNKNOWN_MIN_THRESHOLD_M
+    c2 = cand_vbc_ok and ref_pre_m is not None and math.isfinite(float(ref_pre_m)) and float(ref_pre_m) >= 0.020 - 1e-6
+    c3 = contacts is not None and int(contacts) == 0
+    c4 = real_min_m is not None and math.isfinite(float(real_min_m)) and float(real_min_m) >= REAL_OBJECT_MIN_THRESHOLD_M
+
+    if not c1:
+        failed.append(f'cond1_unknown_min_not_below_5mm({unk_min_m})')
+    if not c2:
+        failed.append(f'cond2_ref_unknown_below_20mm_or_cand_vbc_fail(cand_vbc={cand_vbc_ok},ref_pre_m={ref_pre_m})')
+    if not c3:
+        failed.append(f'cond3_contacts_nonzero({contacts})')
+    if not c4:
+        failed.append(f'cond4_real_object_min_below_5mm({real_min_m})')
+
+    is_bo = c1 and c2 and c3 and c4
+    return dict(
+        amendment='A4',
+        mode='overshoot_triage',
+        classification='BRAKE_OVERSHOOT' if is_bo else 'OTHER',
+        category='brake_overshoot' if is_bo else 'other',
+        is_brake_overshoot=is_bo,
+        conditions=dict(
+            cond1_unknown_below_5mm=c1,
+            cond2_ref_unknown_ge_20mm=c2,
+            cond3_contacts_zero=c3,
+            cond4_real_object_ge_5mm=c4,
+        ),
+        failed_conditions=failed,
+        reason='all_a4_brake_overshoot_conditions_satisfied' if is_bo else '; '.join(failed),
+        tag=evidence.get('tag'),
+        event_sim_ns=evidence.get('event_sim_ns'),
+        unknown_min_m=unk_min_m,
+        unknown_min_mm=round(float(unk_min_m) * 1000.0, 4) if unk_min_m is not None else None,
+        ref_unknown_min_pre_brake_m=ref_pre_m,
+        ref_unknown_min_pre_brake_mm=round(float(ref_pre_m) * 1000.0, 4) if ref_pre_m is not None else None,
+        candidate_vbc_pass=cand_vbc_ok,
+        contacts=contacts,
+        real_object_min_m=real_min_m,
+        real_object_min_mm=round(float(real_min_m) * 1000.0, 4) if real_min_m is not None else None,
+        worst_link=evidence.get('worst_link'),
+        worst_cell=evidence.get('worst_cell'),
+        max_pre_brake_fk_err_mm=evidence.get('max_pre_brake_fk_err_mm'),
+        first_exec_vbc_viol_ns=evidence.get('first_exec_vbc_viol_ns'),
+        nopeek_enforced=True,
+        read_only_forensics=True,
+    )
+
+
+def classify_overshoot(
+    tag: str,
+    safety_json,
+    window_dir: Path,
+    runtime_dir: Path = None,
+    *,
+    contacts=None,
+    unknown_min_m=None,
+    event_sim_ns=None,
+) -> dict:
+    """Run read-only, NOPEEK Amendment A4 brake-overshoot triage on an unknown_min < 5 mm window."""
+    window_dir = Path(window_dir)
+    try:
+        safety = read(safety_json) if isinstance(safety_json, (str, Path)) else dict(safety_json)
+        real_min_m = float(safety['minimum_m'])
+        sources = _resolve_raw_sources(tag, window_dir, runtime_dir=runtime_dir)
+        clock = read(window_dir.parent / 'timing' / tag / 'task_clock.json')
+        arm_ns = int(clock['arm_clock_ns'])
+        physics = np.memmap(window_dir / 'physics.bin', mode='r', dtype=PHYSICS)
+        armed_phy = physics[(physics['ns'] >= arm_ns) & (physics['ns'] <= arm_ns + 60_000_000_000)]
+        cutoff_ns = int(armed_phy['ns'][-1]) if len(armed_phy) else (arm_ns + 60_000_000_000)
+        phy_contacts = int(np.count_nonzero(armed_phy['contacts']))
+        effective_contacts = phy_contacts if contacts is None else max(phy_contacts, int(contacts))
+
+        grids, _ = _load_native_grids_from_sources(sources)
+        stamps = np.array([g[0] for g in grids], dtype=np.int64)
+
+        t_all = np.repeat(armed_phy['ns'], 2)
+        t_all[::2] -= 1_000_000
+        q_all = np.ascontiguousarray(armed_phy['states'].reshape(-1, 14)[:, :7])
+        valid = (t_all >= arm_ns) & (t_all <= cutoff_ns)
+        t_all = t_all[valid]
+        q_all = np.ascontiguousarray(q_all[valid])
+
+        # Load FCL first for shared lib deps, then window_geometry.so
+        _ = _get_fcl_geometry()
+        lib = _get_wg_lib()
+        mask = read(STUDY / '612_round11/b/phase_e_fixed_mount_voxels.json')
+        mask_ids = np.array([np.ravel_multi_index(v['index'], (38, 38, 23)) for v in mask['voxels']], dtype=np.int32)
+
+        npz_p = window_dir / 'physical_distances.npz'
+        if npz_p.is_file():
+            with np.load(npz_p) as z:
+                dists_all = z['distance_signed_m']
+                widx = int(np.argmin(dists_all))
+                whole_unk_min_m = max(0.0, float(dists_all[widx]))
+                ev_ns = int(event_sim_ns or z['t_ns'][widx])
+                worst_link_idx = int(z['link'][widx])
+                worst_cell = int(z['cell'][widx])
+        else:
+            gidx = np.searchsorted(stamps, t_all, 'right') - 1
+            dists_all = np.empty(len(q_all), dtype=np.float64)
+            cells_all = np.empty(len(q_all), dtype=np.int32)
+            links_all = np.empty(len(q_all), dtype=np.int32)
+            bounds = np.r_[0, np.flatnonzero(np.diff(gidx)) + 1, len(gidx)]
+            for left, right in zip(bounds[:-1], bounds[1:]):
+                if lib.wg_batch(np.ascontiguousarray(q_all[left:right]), int(right - left), np.ascontiguousarray(grids[gidx[left]][2], dtype=np.uint8), mask_ids, len(mask_ids), dists_all[left:right], cells_all[left:right], links_all[left:right]):
+                    raise RuntimeError(lib.wg_error().decode())
+            widx = int(np.argmin(dists_all))
+            whole_unk_min_m = max(0.0, float(dists_all[widx]))
+            ev_ns = int(event_sim_ns or t_all[widx])
+            worst_link_idx = int(links_all[widx])
+            worst_cell = int(cells_all[widx])
+
+        if unknown_min_m is not None:
+            whole_unk_min_m = min(whole_unk_min_m, float(unknown_min_m))
+        worst_link = MOVING_LINKS[worst_link_idx] if 0 <= worst_link_idx < len(MOVING_LINKS) else str(worst_link_idx)
+
+        # Active commit & candidate_vbc 20mm check at ev_ns
+        adm_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_admission_status.csv'))
+        active_commit = None
+        for ts, txt in adm_rows:
+            kv = _parse_kv(txt)
+            if kv.get('admission_stage') == 'terminal' and kv.get('committed') == '1':
+                exec_ns = int(kv.get('execution_stamp_ns') or ts)
+                if exec_ns <= ev_ns:
+                    active_commit = dict(
+                        sequence=kv.get('sequence'),
+                        execution_stamp_ns=exec_ns,
+                        audited_trajectory_stamp_ns=int(kv['audited_trajectory_stamp_ns']) if 'audited_trajectory_stamp_ns' in kv else None,
+                    )
+        cand_vbc_pass = False
+        if active_commit is not None:
+            cvbc_rows = _csv_rows_with_text(_read_csv_text(sources, 'candidate_vbc_summary.csv'))
+            aud_ns = active_commit.get('audited_trajectory_stamp_ns')
+            seq_tok = f"context_request_sequence={active_commit['sequence']}"
+            matched = []
+            for ts, txt in cvbc_rows:
+                if ts > ev_ns + 50_000_000:
+                    continue
+                if aud_ns is not None:
+                    if f'trajectory_stamp_ns:"{aud_ns}"' in txt or f'trajectory_stamp_ns={aud_ns}' in txt:
+                        kv = _parse_kv(txt)
+                        matched.append((int(kv.get('success', -1)), int(kv.get('has_violation', -1))))
+                elif seq_tok in txt:
+                    kv = _parse_kv(txt)
+                    matched.append((int(kv.get('success', -1)), int(kv.get('has_violation', -1))))
+            cand_vbc_pass = bool(matched and all(s == 1 and v == 0 for s, v in matched))
+
+        # Find first execution_vbc violation before ev_ns (when tracker initiates brake / reference snap)
+        exec_rows = _csv_rows_with_text(_read_csv_text(sources, 'execution_vbc_summary.csv'))
+        exec_start = active_commit['execution_stamp_ns'] if active_commit is not None else max(arm_ns, ev_ns - 1_000_000_000)
+        first_viol_ns = next((ts for ts, txt in exec_rows if exec_start <= ts <= ev_ns and 'has_violation=1' in txt), ev_ns)
+
+        # Evaluate planned reference unknown clearance over [max(exec_start, first_viol_ns - 250 ms), first_viol_ns - 20 ms]
+        # (strictly before execution_vbc emergency reference snap)
+        ref_text = _read_csv_text(sources, 'low_level_reference_state.csv')
+        ref_rows = []
+        for row in csv.DictReader(io.StringIO(ref_text)):
+            if row.get('field.header.stamp'):
+                ref_rows.append((int(row['field.header.stamp']), [float(row[f'field.position{j}']) for j in range(7)]))
+        ref_rows.sort(key=lambda x: x[0])
+        ref_stamps = np.array([r[0] for r in ref_rows], dtype=np.int64)
+        ref_qs = np.array([r[1] for r in ref_rows], dtype=np.float64)
+
+        pre_lo = max(exec_start, first_viol_ns - 250_000_000)
+        pre_hi = max(pre_lo, first_viol_ns - 20_000_000)
+        sel_r = np.flatnonzero((ref_stamps >= pre_lo) & (ref_stamps <= pre_hi))
+        ref_unk_min_pre = None
+        max_fk_mm = 0.0
+        if len(sel_r) > 0:
+            fk = PureNumpyUrdfFk(FROZEN_URDF)
+            vals_r = []
+            for ri in sel_r:
+                rts = int(ref_stamps[ri])
+                gix = int(np.searchsorted(stamps, rts, 'right') - 1)
+                if gix < 0:
+                    continue
+                dr, cr, lr = np.empty(1), np.empty(1, np.int32), np.empty(1, np.int32)
+                if lib.wg_batch(np.ascontiguousarray(ref_qs[ri:ri + 1]), 1, np.ascontiguousarray(grids[gix][2], dtype=np.uint8), mask_ids, len(mask_ids), dr, cr, lr):
+                    raise RuntimeError(lib.wg_error().decode())
+                vals_r.append(float(dr[0]))
+                ka = int(np.argmin(np.abs(t_all - rts)))
+                wfk, _, _ = fk.max_link_displacement_upper(MOVING_LINKS, ref_qs[ri], q_all[ka])
+                max_fk_mm = max(max_fk_mm, wfk * 1000.0)
+            if vals_r:
+                ref_unk_min_pre = max(0.0, float(min(vals_r)))
+
+        ev = dict(
+            tag=tag,
+            event_sim_ns=ev_ns,
+            unknown_min_m=whole_unk_min_m,
+            ref_unknown_min_pre_brake_m=ref_unk_min_pre,
+            candidate_vbc_pass=cand_vbc_pass,
+            contacts=effective_contacts,
+            real_object_min_m=real_min_m,
+            worst_link=worst_link,
+            worst_cell=worst_cell,
+            max_pre_brake_fk_err_mm=round(max_fk_mm, 3),
+            first_exec_vbc_viol_ns=first_viol_ns,
+        )
+        verdict = evaluate_a4_overshoot_rules(ev)
+        verdict['evaluated_wall_ns'] = time.time_ns()
+        verdict['evaluated_beijing'] = beijing_now()
+        return verdict
+    except Exception as exc:
+        return dict(
+            amendment='A4',
+            mode='overshoot_triage',
+            classification='OTHER',
+            category='overshoot_forensics_error',
+            is_brake_overshoot=False,
+            conditions=dict(
+                cond1_unknown_below_5mm=False,
+                cond2_ref_unknown_ge_20mm=False,
+                cond3_contacts_zero=False,
+                cond4_real_object_ge_5mm=False,
+            ),
+            failed_conditions=[f'overshoot_forensics_error:{type(exc).__name__}:{exc}'],
+            reason=f'overshoot_forensics_error: {type(exc).__name__}: {exc}',
+            tag=tag,
+            nopeek_enforced=True,
+            read_only_forensics=True,
+            evaluated_wall_ns=time.time_ns(),
+            evaluated_beijing=beijing_now(),
+        )
+
+
 def run_self_test():
     """Unit tests (Amendment A2): Window 42 -> Q, Window 95 -> Q, original 6 neg tests + 2 new local closest-voxel neg tests."""
     tag42 = 'c642r39t1cavr10007e1'
@@ -1969,11 +2231,37 @@ def run_self_test():
         assert cc5['allowed'] is True and cc5['next_contact_index'] == 5
         assert cc6['allowed'] is False and cc6['action'] == 'HARD_STOP'
 
+        # Amendment A4 Brake-Overshoot self-tests: real Repeat 2 Window 118 -> BRAKE_OVERSHOOT + 5 negative tests
+        tag118 = 'c642r39t2f0l32003e2'
+        wdir118 = OUT / 'windows' / tag118
+        s118_p = OUT / 'SAFETY' / f'{tag118}.json'
+        o118_msg = 'skip'
+        if s118_p.is_file() and (wdir118 / 'physics.bin').is_file():
+            rt118 = ROOT / '.runtime_tmp' / tag118
+            vo118 = classify_overshoot(tag118, s118_p, wdir118, rt118 if rt118.is_dir() else None, contacts=0, event_sim_ns=35650000000)
+            assert vo118['classification'] == 'BRAKE_OVERSHOOT' and vo118['is_brake_overshoot'] is True, vo118
+            assert vo118['unknown_min_mm'] < 5.0 and vo118['ref_unknown_min_pre_brake_mm'] >= 20.0, vo118
+            o118_msg = f'r2w118=BRAKE_OVERSHOOT(unk={vo118["unknown_min_mm"]:.2f}mm,ref_pre={vo118["ref_unknown_min_pre_brake_mm"]:.2f}mm)'
+
+        base_o = dict(tag='c642r39_ov_synth', unknown_min_m=0.00463, ref_unknown_min_pre_brake_m=0.0226, candidate_vbc_pass=True, contacts=0, real_object_min_m=0.0545)
+        assert evaluate_a4_overshoot_rules(base_o)['classification'] == 'BRAKE_OVERSHOOT'
+        for oname, omut in (
+            ('ref_below_20', lambda e: e.update(ref_unknown_min_pre_brake_m=0.018)),
+            ('cand_vbc_fail', lambda e: e.update(candidate_vbc_pass=False)),
+            ('contacts_nz', lambda e: e.update(contacts=1)),
+            ('real_below_5', lambda e: e.update(real_object_min_m=0.004)),
+        ):
+            eo = dict(base_o); omut(eo)
+            assert evaluate_a4_overshoot_rules(eo)['classification'] == 'OTHER', (oname, eo)
+        oc3 = check_overshoot_cap(2, cap=OVERSHOOT_CLASS_CAP)
+        oc4 = check_overshoot_cap(3, cap=OVERSHOOT_CLASS_CAP)
+        assert oc3['allowed'] is True and oc4['allowed'] is False and oc4['action'] == 'HARD_STOP'
+
     print(
-        f'A2_A3_SAFETY_FORENSICS_SELF_TEST_PASS '
+        f'A2_A3_A4_SAFETY_FORENSICS_SELF_TEST_PASS '
         f'win42={v42["classification"]}(local={lvs42["summary"]}) '
         f'win95={v95["classification"]}(local={lvs95["summary"]}) '
-        f'{c128_msg} q_neg=8/8 c_neg=6/6',
+        f'{c128_msg} {o118_msg} q_neg=8/8 c_neg=6/6 o_neg=5/5',
         flush=True,
     )
 
@@ -1984,6 +2272,8 @@ def main():
     group.add_argument('--self-test', action='store_true', help='Run real Window 42 + synthetic negative unit tests')
     group.add_argument('--tag', metavar='TAG', help='Run forensics on a specific window tag')
     ap.add_argument('--contact', action='store_true', help='Run Amendment A3 contact triage instead of sub-5mm Q triage')
+    ap.add_argument('--overshoot', action='store_true', help='Run Amendment A4 brake-overshoot triage (unknown_min < 5 mm)')
+    ap.add_argument('--event-sim-ns', type=int, default=None)
     ap.add_argument('--safety-json', metavar='PATH', default=None)
     ap.add_argument('--window-dir', metavar='PATH', default=None)
     ap.add_argument('--runtime-dir', metavar='PATH', default=None)
@@ -2004,7 +2294,17 @@ def main():
     rt = Path(args.runtime_dir) if args.runtime_dir else (ROOT / '.runtime_tmp' / tag)
     safety_p = Path(args.safety_json) if args.safety_json else (OUT / 'SAFETY' / f'{tag}.json')
     world_p = Path(args.scene_world) if args.scene_world else None
-    if args.contact:
+    if args.overshoot:
+        verdict = classify_overshoot(
+            tag,
+            safety_p,
+            wdir,
+            rt if rt.is_dir() else None,
+            contacts=args.contacts,
+            unknown_min_m=args.unknown_min_m,
+            event_sim_ns=args.event_sim_ns,
+        )
+    elif args.contact:
         verdict = classify_contact(
             tag,
             wdir,
