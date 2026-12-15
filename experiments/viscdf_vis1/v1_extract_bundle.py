@@ -383,18 +383,17 @@ def extract_bundle(
         else:
             d_unk_30[i] = float(d_unk_pd_mm[idx_pd[i]])
 
-    # Exact box-only distance (URDF primitive vs scene boxes, ground excluded) at 30 fps
+    # Exact box-only distance (URDF primitive vs scene boxes, ground excluded) at 30 fps via batched FCL
     world_path = Path(reg_row['generated_world'])
     world = sf.parse_world_file(world_path)
+    world_box_only = dict(boxes=world['boxes'], ground_plane_z=None)
     fk = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
-    urdf_pts = sm.dense_urdf_surface_points(sf.FROZEN_URDF)
-    d_box_30 = np.empty(n_frames, dtype=np.float32)
+    geom = sf._get_fcl_geometry()
+    _, vals_b, _ = geom.distances(np.ascontiguousarray(q_30, dtype=np.float64), world_box_only)
+    d_box_30 = np.maximum(0.0, np.min(vals_b, axis=1)).astype(np.float32) * 1000.0
     wrist_xyz_30 = np.empty((n_frames, 3), dtype=np.float32)
     for i in range(n_frames):
-        q64 = q_30[i].astype(np.float64)
-        res_d = sm.min_distance_pose_to_world_mm(fk, urdf_pts, world, q64, include_ground=False)
-        d_box_30[i] = float(res_d['min_dist_mm'])
-        Tw = fk.link_pose('wrist_link3', q64)
+        Tw = fk.link_pose('wrist_link3', q_30[i].astype(np.float64))
         wrist_xyz_30[i] = Tw[:3, 3].astype(np.float32)
 
     # Decode exact float_map.clouds.lz4blocks
