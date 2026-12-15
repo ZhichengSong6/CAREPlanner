@@ -75,37 +75,24 @@ def main():
     reg1 = read_json(OUT39 / 'windows/preregistration_TEST_R1.json')
     pool = read_json(glg.TASKS_POOL_PATH)
     pool_by_case = {}
-    if isinstance(pool, dict) and 'tasks' in pool:
-        for item in pool['tasks']:
-            cid = str(item.get('case', item.get('id', ''))).zfill(3)
-            pool_by_case[cid] = item
-    elif isinstance(pool, list):
-        for item in pool:
-            cid = str(item.get('case', item.get('id', ''))).zfill(3)
-            pool_by_case[cid] = item
-    elif isinstance(pool, dict):
-        for k, v in pool.items():
-            if isinstance(v, dict):
-                pool_by_case[str(k).zfill(3)] = v
+    for item in pool.get('cases', []):
+        cid = str(item.get('case_id', '')).split('_')[-1].zfill(3)
+        pool_by_case[cid] = item
 
-    # Extract unique 29 scenes from preregistration_TEST_R1 (one F3ap row per scene)
+    # Extract unique 29 scenes from preregistration_TEST_R1 (one row per scene)
     scenes_by_idx = {}
     for r in reg1['rows']:
         sc = int(r['generated_scene_index'])
         if sc in scenes_by_idx:
             continue
         case_str = str(r['case']).zfill(3)
-        p_item = pool_by_case.get(case_str, {})
+        p_item = pool_by_case[case_str]
         wpath = Path(r['generated_world'])
         rpath = wpath.parent / 'result.json'
-        q_start = p_item.get('q_start') or p_item.get('start_q') or p_item.get('start') or [0.0] * 7
-        q_goal_raw = p_item.get('q_goal') or p_item.get('goal_q') or p_item.get('goal')
+        q_start = p_item.get('initial_q') or pool['initial_q']
+        q_goal_raw = p_item['terminal_best_q']
         q_goal_eval = list(r['q_goal_eval'])
-        # Compute exact L-inf clamp delta if raw goal found
-        if q_goal_raw is not None:
-            clamp_delta = round(max(abs(float(a) - float(b)) for a, b in zip(q_goal_raw, q_goal_eval)), 8)
-        else:
-            clamp_delta = None
+        clamp_delta = round(max(abs(float(a) - float(b)) for a, b in zip(q_goal_raw, q_goal_eval)), 8)
         scenes_by_idx[sc] = dict(
             scene_index=sc,
             case=case_str,
