@@ -254,18 +254,26 @@ def _p3_scan_window(args):
             d_unk = np.array(npz['distance_signed_m'], dtype=np.float64)
             cells = np.array(npz['cell'], dtype=np.int32)
 
-    # Stride 10ms (100 Hz) across full armed window for exact exposure duration integration
+    # Stride 10 samples (~5 ms, since physical_distances.npz has 2 samples/ms = 0.5 ms avg spacing);
+    # integrate exact elapsed time from t_ns timestamps so armed_total_s matches exact window duration (<= 60.0 s).
     step = 10
-    dt = step * 0.001
     ks = np.arange(0, len(t_ns), step)
+    if len(ks) >= 2:
+        dts = np.diff(t_ns[ks]) * 1e-9
+        dts = np.append(dts, float(np.median(dts)))
+    elif len(ks) == 1:
+        dts = np.array([0.005], dtype=np.float64)
+    else:
+        dts = np.array([], dtype=np.float64)
     moving_total_s = 0.0
-    armed_total_s = len(ks) * dt
+    armed_total_s = float(np.sum(dts))
     mov_le50_s = 0.0
     all_le50_s = 0.0
     inside_all_s = 0.0
     inside_mov_s = 0.0
 
-    for k in ks:
+    for idx_k, k in enumerate(ks):
+        dt = float(dts[idx_k])
         is_mov = float(np.max(np.abs(dq_arr[k]))) >= 0.01
         if is_mov:
             moving_total_s += dt
@@ -610,6 +618,10 @@ def run_p4(res_by_tag):
 
 def main():
     res_by_tag, by_slot = load_290_results()
+    if '--p3-only' in sys.argv:
+        run_p3(res_by_tag)
+        print('R40_P3_ONLY_DONE', flush=True)
+        return
     run_p1(by_slot)
     run_p3(res_by_tag)
     run_p4(res_by_tag)
