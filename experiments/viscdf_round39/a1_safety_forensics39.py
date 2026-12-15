@@ -684,7 +684,7 @@ def _compute_local_close_voxels(
 
 
 def evaluate_a1_rules(evidence: dict) -> dict:
-    """Pure deterministic Amendment A2 evaluator (Local Cond 1, Gates Cond 2, Tracking Cond 3)."""
+    """Pure deterministic Amendment A5 near-miss evaluator (Local Cond 1 [Q/FREE_NEAR vs OCCUPIED], Gates Cond 2; tracking recorded only)."""
     failed = []
 
     # Whole-object voxel states (retained for auditability)
@@ -704,14 +704,15 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         and occ_v == 0
     )
 
-    # Condition 1 (Amendment A2 Local): ALL voxels containing object surface points < 5 mm (incl. closest point) are UNKNOWN
+    # Condition 1 (Amendment A5 Local): zero OCCUPIED voxels in local < 5 mm surface patch;
+    # all-UNKNOWN => Q, contains-FREE (0 OCCUPIED) => FREE_NEAR, any OCCUPIED => OTHER (hard stop).
     lvs = evidence.get('local_close_voxel_states') or {}
     l_map_valid = bool(lvs.get('map_valid')) and whole_map_valid
     l_total = int(lvs.get('total_voxels') or 0)
     l_unk = int(lvs.get('unknown_voxels') or 0)
     l_free = int(lvs.get('free_voxels') or 0)
     l_occ = int(lvs.get('occupied_voxels') or 0)
-    cond1_ok = (
+    cond1_all_unknown = (
         l_map_valid
         and obj_name != 'physical_ground'
         and l_total > 0
@@ -719,17 +720,20 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         and l_free == 0
         and l_occ == 0
     )
+    cond1_free_no_occ = (
+        l_map_valid
+        and obj_name != 'physical_ground'
+        and l_total > 0
+        and l_free > 0
+        and l_occ == 0
+    )
+    cond1_ok = cond1_all_unknown or cond1_free_no_occ
     other_category = None
     if not cond1_ok:
         if l_free > 0 and l_occ > 0:
             other_category = 'map_rule_free_and_guard_failure_occupied'
             failed.append(
                 f'cond1_local_close_free_and_occupied(obj={obj_name},total={l_total},U={l_unk},F={l_free},O={l_occ})'
-            )
-        elif l_free > 0:
-            other_category = 'map_rule_free'
-            failed.append(
-                f'cond1_local_close_free_map_rule(obj={obj_name},total={l_total},U={l_unk},F={l_free},O={l_occ})'
             )
         elif l_occ > 0:
             other_category = 'guard_failure_occupied'
@@ -778,39 +782,63 @@ def evaluate_a1_rules(evidence: dict) -> dict:
     if not cond2_ok and other_category is None:
         other_category = 'safety_gate_failed'
 
-    # Condition 3: Controller tracking error <= 2.0 mm (both clearance shift and worst-link FK error)
+    # Amendment A5: tracking error is recorded & tagged (参考级 vs 跟踪级), NO LONGER a classification gate.
     trk = evidence.get('tracking') or {}
     ref_ok = bool(trk.get('reference_available'))
     shift_m = trk.get('clearance_shift_m')
     fk_err_m = trk.get('worst_link_fk_error_m')
+    ref_real_min_m = trk.get('cmd_ref_real_min_m')
+    ref_real_min_mm = (
+        round(float(ref_real_min_m) * 1000.0, 4)
+        if (ref_ok and ref_real_min_m is not None and math.isfinite(float(ref_real_min_m)))
+        else trk.get('cmd_ref_real_min_mm')
+    )
+    actual_real_min_mm = round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None
+    max_tracking_error_mm = round(float(fk_err_m) * 1000.0, 4) if fk_err_m is not None else None
     shift_ok = ref_ok and shift_m is not None and math.isfinite(float(shift_m)) and float(shift_m) <= TRACKING_ERROR_MAX_M + 1e-9
     fk_ok = ref_ok and fk_err_m is not None and math.isfinite(float(fk_err_m)) and float(fk_err_m) <= TRACKING_ERROR_MAX_M + 1e-9
-    cond3_ok = shift_ok and fk_ok
-    if not ref_ok:
-        failed.append('cond3_reference_state_missing_or_stale')
+    cond3_info = shift_ok and fk_ok
+    if ref_real_min_mm is not None:
+        source_tag = '参考级' if float(ref_real_min_mm) < 5.0 else '跟踪级'
+        source_tag_en = 'reference_level' if float(ref_real_min_mm) < 5.0 else 'tracking_level'
     else:
-        if not shift_ok:
-            failed.append(f'cond3_clearance_shift_gt_2mm({shift_m})')
-        if not fk_ok:
-            failed.append(f'cond3_worst_link_fk_error_gt_2mm({fk_err_m})')
-    if not cond3_ok and other_category is None:
-        other_category = 'tracking_error_gt_2mm'
+        source_tag = '未知'
+        source_tag_en = 'unknown'
 
-    is_q = cond1_ok and cond2_ok and cond3_ok
-    classification = 'Q' if is_q else 'OTHER'
-    reason = 'all_a2_q_class_conditions_satisfied' if is_q else '; '.join(failed)
+    if cond1_ok and cond2_ok:
+        classification = 'Q' if cond1_all_unknown else 'FREE_NEAR'
+        near_miss_subtype = 'Q' if cond1_all_unknown else 'FREE_NEAR'
+        reason = (
+            'all_a5_q_near_conditions_satisfied'
+            if classification == 'Q'
+            else 'all_a5_free_near_conditions_satisfied'
+        )
+    else:
+        classification = 'OTHER'
+        near_miss_subtype = None
+        reason = '; '.join(failed)
+
+    is_q = classification == 'Q'
+    is_free_near = classification == 'FREE_NEAR'
+    is_continuable = classification in ('Q', 'FREE_NEAR')
 
     return dict(
-        amendment='A2',
+        amendment='A5',
         classification=classification,
+        near_miss_subtype=near_miss_subtype,
         other_category=other_category,
         is_q_class=is_q,
+        is_free_near=is_free_near,
+        is_continuable_near_miss=is_continuable,
         all_gates_passed=cond2_ok,
         conditions=dict(
-            cond1_local_close_voxels_unknown=cond1_ok,
+            cond1_local_close_voxels_no_occupied=cond1_ok,
+            cond1_local_close_voxels_unknown=cond1_all_unknown,
+            cond1_local_close_voxels_free_no_occupied=cond1_free_no_occ,
             cond1_all_object_voxels_unknown=whole_all_unknown,
             cond2_all_safety_gates_passed=cond2_ok,
-            cond3_tracking_error_le_2mm=cond3_ok,
+            cond3_tracking_error_le_2mm_info=cond3_info,
+            cond3_tracking_gate_removed_a5=True,
         ),
         failed_conditions=failed,
         reason=reason,
@@ -819,13 +847,18 @@ def evaluate_a1_rules(evidence: dict) -> dict:
         link=evidence.get('link'),
         object=obj_name,
         real_object_min_m=evidence.get('real_object_min_m'),
-        real_object_min_mm=round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None,
+        real_object_min_mm=actual_real_min_mm,
+        ref_real_min_mm=ref_real_min_mm,
+        actual_real_min_mm=actual_real_min_mm,
+        max_tracking_error_mm=max_tracking_error_mm,
+        source_tag=source_tag,
+        source_tag_en=source_tag_en,
         local_close_voxel_states=lvs,
         object_voxel_states=vs,
         safety_gates=gates,
         tracking=trk,
         tracking_error_mm=round(float(shift_m) * 1000.0, 4) if shift_m is not None else None,
-        worst_link_fk_error_mm=round(float(fk_err_m) * 1000.0, 4) if fk_err_m is not None else None,
+        worst_link_fk_error_mm=max_tracking_error_mm,
         nopeek_enforced=True,
         read_only_forensics=True,
     )
@@ -947,7 +980,7 @@ def _evaluate_pre50ms_tracking(
 
 
 def evaluate_a3_contact_rules(evidence: dict) -> dict:
-    """Pure deterministic Amendment A3 contact triage (MAP_RULE_FREE vs OTHER)."""
+    """Pure deterministic Amendment A5 contact triage (MAP_RULE_FREE / Q_CONTACT vs OTHER; tracking recorded only)."""
     failed = []
     obj_name = str(evidence.get('object') or '')
     vs = evidence.get('object_voxel_states') or {}
@@ -956,25 +989,37 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
     closest_states = list(lvs.get('closest_voxel_states') or [])
     map_valid = bool(vs.get('map_valid')) and bool(lvs.get('map_valid'))
     prot_mm = float(protrusion.get('protrusion_depth_mm') or 0.0)
+    l_occ = int(lvs.get('occupied_voxels') or 0)
+    l_free = int(lvs.get('free_voxels') or 0)
 
-    cond1_ok = (
+    has_occ = ('OCCUPIED' in closest_states) or (l_occ > 0)
+    has_free = ('FREE' in closest_states) or (l_free > 0)
+    has_unk = ('UNKNOWN' in closest_states) or (int(lvs.get('unknown_voxels') or 0) > 0)
+
+    cond1_free = (
         map_valid
         and obj_name != 'physical_ground'
         and len(closest_states) > 0
-        and all(s == 'FREE' for s in closest_states)
-        and prot_mm > 0.0
+        and (not has_occ)
+        and has_free
     )
+    cond1_q_contact = (
+        map_valid
+        and obj_name != 'physical_ground'
+        and len(closest_states) > 0
+        and (not has_occ)
+        and (not has_free)
+        and has_unk
+    )
+    cond1_ok = cond1_free or cond1_q_contact
     other_category = None
     if not cond1_ok:
-        if 'OCCUPIED' in closest_states:
+        if has_occ:
             other_category = 'contact_voxel_occupied'
-            failed.append(f'cond1_contact_voxel_occupied(obj={obj_name},closest={closest_states})')
-        elif 'UNKNOWN' in closest_states:
-            other_category = 'contact_voxel_unknown'
-            failed.append(f'cond1_contact_voxel_unknown(obj={obj_name},closest={closest_states})')
+            failed.append(f'cond1_contact_voxel_occupied(obj={obj_name},closest={closest_states},l_occ={l_occ})')
         else:
             other_category = 'contact_voxel_invalid_or_ground'
-            failed.append(f'cond1_contact_voxel_not_free(map_valid={map_valid},obj={obj_name},closest={closest_states},prot_mm={prot_mm})')
+            failed.append(f'cond1_contact_voxel_invalid(map_valid={map_valid},obj={obj_name},closest={closest_states})')
 
     gates = evidence.get('safety_gates') or {}
     unk_min_m = gates.get('unknown_min_m')
@@ -1004,37 +1049,62 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
     if not cond2_ok and other_category is None:
         other_category = 'safety_gate_failed'
 
+    # Amendment A5: pre-50ms tracking error <= 2 mm removed as classification gate; recorded & tagged only.
     trk = evidence.get('pre50ms_tracking') or {}
     ref_ok = bool(trk.get('reference_available'))
     max_shift_m = trk.get('max_pre50ms_clearance_shift_m')
     cmd_at_c_m = trk.get('cmd_ref_real_min_at_contact_m')
+    ref_real_min_mm = (
+        round(float(cmd_at_c_m) * 1000.0, 4)
+        if (ref_ok and cmd_at_c_m is not None and math.isfinite(float(cmd_at_c_m)))
+        else trk.get('cmd_ref_real_min_at_contact_mm')
+    )
+    actual_real_min_mm = round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None
+    max_trk_mm = trk.get('max_pre50ms_interp_fk_mm')
+    if max_trk_mm is None:
+        max_trk_mm = trk.get('interp_fk_at_contact_mm')
     shift_ok = ref_ok and max_shift_m is not None and math.isfinite(float(max_shift_m)) and float(max_shift_m) <= TRACKING_ERROR_MAX_M + 1e-9
     cmd_ok = ref_ok and cmd_at_c_m is not None and math.isfinite(float(cmd_at_c_m)) and float(cmd_at_c_m) <= TRACKING_ERROR_MAX_M + 1e-9
-    cond3_ok = shift_ok and cmd_ok
-    if not ref_ok:
-        failed.append('cond3_pre50ms_reference_missing_or_stale')
+    cond3_info = shift_ok and cmd_ok
+    if ref_real_min_mm is not None:
+        source_tag = '参考级' if float(ref_real_min_mm) < 5.0 else '跟踪级'
+        source_tag_en = 'reference_level' if float(ref_real_min_mm) < 5.0 else 'tracking_level'
     else:
-        if not shift_ok:
-            failed.append(f'cond3_pre50ms_clearance_shift_gt_2mm({max_shift_m})')
-        if not cmd_ok:
-            failed.append(f'cond3_cmd_ref_at_contact_gt_2mm({cmd_at_c_m})')
-    if not cond3_ok and other_category is None:
-        other_category = 'pre50ms_tracking_error_gt_2mm'
+        source_tag = '未知'
+        source_tag_en = 'unknown'
 
-    is_mrf = cond1_ok and cond2_ok and cond3_ok
-    classification = 'MAP_RULE_FREE' if is_mrf else 'OTHER'
-    reason = 'all_a3_map_rule_free_contact_conditions_satisfied' if is_mrf else '; '.join(failed)
+    if cond1_ok and cond2_ok:
+        if cond1_free:
+            classification = 'MAP_RULE_FREE'
+            category = 'map_rule_free'
+            reason = 'all_a5_free_contact_conditions_satisfied'
+        else:
+            classification = 'Q_CONTACT'
+            category = 'q_contact'
+            reason = 'all_a5_q_contact_conditions_satisfied'
+    else:
+        classification = 'OTHER'
+        category = other_category or 'other'
+        reason = '; '.join(failed)
+
+    is_mrf = classification == 'MAP_RULE_FREE'
+    is_qc = classification == 'Q_CONTACT'
     return dict(
-        amendment='A3',
+        amendment='A5',
         mode='contact_triage',
         classification=classification,
-        category='map_rule_free' if is_mrf else (other_category or 'other'),
+        category=category,
         is_map_rule_free=is_mrf,
+        is_q_contact=is_qc,
+        is_continuable_contact=(is_mrf or is_qc),
         all_gates_passed=cond2_ok,
         conditions=dict(
-            cond1_contact_voxel_free=cond1_ok,
+            cond1_contact_voxel_no_occupied=cond1_ok,
+            cond1_contact_voxel_free=cond1_free,
+            cond1_contact_voxel_unknown=cond1_q_contact,
             cond2_all_safety_gates_passed=cond2_ok,
-            cond3_pre50ms_tracking_le_2mm=cond3_ok,
+            cond3_pre50ms_tracking_le_2mm_info=cond3_info,
+            cond3_tracking_gate_removed_a5=True,
         ),
         failed_conditions=failed,
         reason=reason,
@@ -1045,7 +1115,12 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
         contact_duration_s=evidence.get('contact_duration_s'),
         link=evidence.get('link'),
         object=obj_name,
-        real_object_min_mm=round(float(evidence['real_object_min_m']) * 1000.0, 4) if evidence.get('real_object_min_m') is not None else None,
+        real_object_min_mm=actual_real_min_mm,
+        ref_real_min_mm=ref_real_min_mm,
+        actual_real_min_mm=actual_real_min_mm,
+        max_tracking_error_mm=max_trk_mm,
+        source_tag=source_tag,
+        source_tag_en=source_tag_en,
         protrusion=protrusion,
         protrusion_depth_mm=round(prot_mm, 3),
         local_close_voxel_states=lvs,
@@ -1053,7 +1128,7 @@ def evaluate_a3_contact_rules(evidence: dict) -> dict:
         safety_gates=gates,
         pre50ms_tracking=trk,
         max_pre50ms_clearance_shift_mm=trk.get('max_pre50ms_clearance_shift_mm'),
-        cmd_ref_real_min_at_contact_mm=trk.get('cmd_ref_real_min_at_contact_mm'),
+        cmd_ref_real_min_at_contact_mm=ref_real_min_mm,
         interp_fk_at_contact_mm=trk.get('interp_fk_at_contact_mm'),
         nopeek_enforced=True,
         read_only_forensics=True,
@@ -1999,7 +2074,7 @@ def run_self_test():
             log_access=True,
             testlog_path=tmp_testlog,
         )
-        assert v42['classification'] == 'Q' and v42['amendment'] == 'A2', f'Expected Q on Window 42, got {v42}'
+        assert v42['classification'] == 'Q' and v42['amendment'] == 'A5' and v42['source_tag'] == '参考级', f'Expected Q on Window 42, got {v42}'
         vs42 = v42['object_voxel_states']
         lvs42 = v42['local_close_voxel_states']
         assert vs42['total_voxels'] == 36 and vs42['unknown_voxels'] == 36 and vs42['free_voxels'] == 0 and vs42['occupied_voxels'] == 0, vs42
@@ -2021,7 +2096,7 @@ def run_self_test():
             return_map_snapshot=True,
         )
         snap95 = v95.pop('_map_snapshot')
-        assert v95['classification'] == 'Q' and v95['amendment'] == 'A2', f'Expected Q on Window 95 under A2, got {v95}'
+        assert v95['classification'] == 'Q' and v95['amendment'] == 'A5' and v95['source_tag'] == '参考级', f'Expected Q on Window 95 under A5, got {v95}'
         vs95 = v95['object_voxel_states']
         lvs95 = v95['local_close_voxel_states']
         assert vs95['total_voxels'] == 80 and vs95['unknown_voxels'] == 50 and vs95['free_voxels'] == 4 and vs95['occupied_voxels'] == 26, vs95
@@ -2046,7 +2121,7 @@ def run_self_test():
                 log_access=True,
                 testlog_path=tmp_testlog,
             )
-            assert v126['classification'] == 'Q' and v126['amendment'] == 'A2', f'Expected Q on Window 126, got {v126}'
+            assert v126['classification'] == 'Q' and v126['amendment'] == 'A5', f'Expected Q on Window 126, got {v126}'
             lvs126 = v126['local_close_voxel_states']
             assert lvs126['total_voxels'] == 3 and lvs126['unknown_voxels'] == 3 and lvs126['free_voxels'] == 0 and lvs126['occupied_voxels'] == 0, lvs126
             assert v126['safety_gates']['candidate_vbc_pass'] is True
@@ -2080,12 +2155,12 @@ def run_self_test():
         )
         assert evaluate_a1_rules(base_ev)['classification'] == 'Q'
 
-        # Original Negative (1): FREE voxel in local <5mm region -> OTHER (map_rule_free)
+        # Amendment A5: FREE voxel in local <5mm region (with 0 OCCUPIED) -> FREE_NEAR (record & continue)
         ev_free = json.loads(json.dumps(base_ev))
         ev_free['local_close_voxel_states']['unknown_voxels'] = 1
         ev_free['local_close_voxel_states']['free_voxels'] = 1
         r_free = evaluate_a1_rules(ev_free)
-        assert r_free['classification'] == 'OTHER' and r_free['other_category'] == 'map_rule_free' and not r_free['conditions']['cond1_local_close_voxels_unknown'], r_free
+        assert r_free['classification'] == 'FREE_NEAR' and r_free['is_free_near'] is True and not r_free['conditions']['cond1_local_close_voxels_unknown'], r_free
 
         # Original Negative (2): OCCUPIED voxel in local <5mm region -> OTHER (guard_failure_occupied)
         ev_occ = json.loads(json.dumps(base_ev))
@@ -2108,16 +2183,16 @@ def run_self_test():
             r_g = evaluate_a1_rules(ev_g)
             assert r_g['classification'] == 'OTHER' and not r_g['conditions']['cond2_all_safety_gates_passed'], (gate_field, r_g)
 
-        # Original Negative (4): Tracking error 2.5 mm > 2.0 mm (clearance shift AND FK error) -> OTHER
+        # Amendment A5: Tracking error > 2 mm is NO LONGER a gate — verify Q classification & 参考级/跟踪级 tagging
         ev_t1 = json.loads(json.dumps(base_ev))
-        ev_t1['tracking']['clearance_shift_m'] = 0.0025
+        ev_t1['tracking'].update(clearance_shift_m=0.0046, worst_link_fk_error_m=0.0055, cmd_ref_real_min_m=0.0046)
         r_t1 = evaluate_a1_rules(ev_t1)
-        assert r_t1['classification'] == 'OTHER' and not r_t1['conditions']['cond3_tracking_error_le_2mm'], r_t1
+        assert r_t1['classification'] == 'Q' and r_t1['source_tag'] == '参考级' and r_t1['max_tracking_error_mm'] == 5.5, r_t1
 
         ev_t2 = json.loads(json.dumps(base_ev))
-        ev_t2['tracking']['worst_link_fk_error_m'] = 0.0025
+        ev_t2['tracking'].update(clearance_shift_m=0.0046, worst_link_fk_error_m=0.0055, cmd_ref_real_min_m=0.0072)
         r_t2 = evaluate_a1_rules(ev_t2)
-        assert r_t2['classification'] == 'OTHER' and not r_t2['conditions']['cond3_tracking_error_le_2mm'], r_t2
+        assert r_t2['classification'] == 'Q' and r_t2['source_tag'] == '跟踪级', r_t2
 
         # Original Negative (5): Missing/corrupt map (both rule-level and end-to-end missing bag) -> OTHER
         ev_map = json.loads(json.dumps(base_ev))
@@ -2137,14 +2212,14 @@ def run_self_test():
         )
         assert r_corrupt['classification'] == 'OTHER' and 'forensics_inconclusive_or_error' in r_corrupt['reason'], r_corrupt
 
-        # Original Negative (6): Cumulative Q-class count 16 > 15 -> HARD_STOP
+        # Original Negative (6): Cumulative near-miss count 16 > 15 -> HARD_STOP
         cap15 = check_q_cap(14, cap=Q_CLASS_CAP)
         cap16 = check_q_cap(15, cap=Q_CLASS_CAP)
         assert cap15['allowed'] is True and cap15['next_q_index'] == 15 and cap15['action'] == 'RECORD_AND_CONTINUE', cap15
         assert cap16['allowed'] is False and cap16['next_q_index'] == 16 and cap16['action'] == 'HARD_STOP', cap16
 
-        # New A2 Geometric Negative (7) & (8): End-to-end _compute_local_close_voxels on real Window 95 geometry
-        # mutating the exact closest witness voxel cid=21455 to FREE (1) and OCCUPIED (2)
+        # Amendment A5 Geometric checks on real Window 95 geometry:
+        # Closest point in FREE (0 OCC) -> FREE_NEAR; Closest point in OCCUPIED -> OTHER (guard_failure_occupied)
         geom = _get_fcl_geometry()
         s95 = read(safety95_path)
         world95 = parse_world_file(Path(wo95['source_world']), expected_sha256=s95.get('world_sha256'))
@@ -2159,16 +2234,16 @@ def run_self_test():
         q95_act = np.ascontiguousarray(q95_all[m95[bk95]:m95[bk95] + 1], dtype=np.float64)
         closest_cid = int(lvs95['closest_cids'][0])
 
-        # New Negative (7): Closest point in FREE voxel -> OTHER (map_rule_free)
+        # A5 FREE_NEAR positive: Closest point in FREE voxel (0 OCCUPIED) -> FREE_NEAR
         st_mut_free = np.array(snap95['state'], dtype=np.uint8, copy=True)
         st_mut_free[closest_cid] = 1
         lvs_mut_free = _compute_local_close_voxels(geom, q95_act, world95, s95['object'], st_mut_free, float(s95['minimum_m']), map_valid=True)
         ev_closest_free = json.loads(json.dumps(base_ev))
         ev_closest_free['local_close_voxel_states'] = lvs_mut_free
         r_cf = evaluate_a1_rules(ev_closest_free)
-        assert r_cf['classification'] == 'OTHER' and r_cf['other_category'] == 'map_rule_free' and 'FREE' in lvs_mut_free['closest_voxel_states'], r_cf
+        assert r_cf['classification'] == 'FREE_NEAR' and r_cf['is_free_near'] is True and 'FREE' in lvs_mut_free['closest_voxel_states'], r_cf
 
-        # New Negative (8): Closest point in OCCUPIED voxel -> OTHER (guard_failure_occupied)
+        # A5 Negative: Closest point in OCCUPIED voxel -> OTHER (guard_failure_occupied)
         st_mut_occ = np.array(snap95['state'], dtype=np.uint8, copy=True)
         st_mut_occ[closest_cid] = 2
         lvs_mut_occ = _compute_local_close_voxels(geom, q95_act, world95, s95['object'], st_mut_occ, float(s95['minimum_m']), map_valid=True)
@@ -2177,7 +2252,28 @@ def run_self_test():
         r_co = evaluate_a1_rules(ev_closest_occ)
         assert r_co['classification'] == 'OTHER' and r_co['other_category'] == 'guard_failure_occupied' and 'OCCUPIED' in lvs_mut_occ['closest_voxel_states'], r_co
 
-        # Amendment A3 Contact Triage self-tests: real Window 128 -> MAP_RULE_FREE + 5 negative tests
+        # Real Repeat 2 Window 128 (c642r39t2cavo34021e2): must classify as Q (参考级) under A5 despite 5.55 mm FK error
+        tag_r2w128 = 'c642r39t2cavo34021e2'
+        wdir_r2w128 = OUT / 'windows' / tag_r2w128
+        s_r2w128 = OUT / 'SAFETY' / f'{tag_r2w128}.json'
+        r2w128_msg = 'skip'
+        if s_r2w128.is_file() and (wdir_r2w128 / 'world_observer.json').is_file():
+            wo_r2w128 = read(wdir_r2w128 / 'world_observer.json')
+            rt_r2w128 = ROOT / '.runtime_tmp' / tag_r2w128
+            vr2w128 = classify(
+                tag_r2w128,
+                s_r2w128,
+                wdir_r2w128,
+                rt_r2w128 if rt_r2w128.is_dir() else None,
+                Path(wo_r2w128['source_world']),
+                log_access=True,
+                testlog_path=tmp_testlog,
+            )
+            assert vr2w128['classification'] == 'Q' and vr2w128['source_tag'] == '参考级', vr2w128
+            assert vr2w128['ref_real_min_mm'] < 5.0 and vr2w128['max_tracking_error_mm'] > 2.0, vr2w128
+            r2w128_msg = f'r2w128=Q({vr2w128["source_tag"]},ref={vr2w128["ref_real_min_mm"]:.2f}mm,trk={vr2w128["max_tracking_error_mm"]:.2f}mm)'
+
+        # Amendment A3/A5 Contact Triage self-tests: real Window 128 -> MAP_RULE_FREE + Q_CONTACT + negative tests
         tag128 = 'c642r39t1f3ap34021e1'
         wdir128 = OUT / 'windows' / tag128
         c128_msg = 'skip'
@@ -2196,8 +2292,8 @@ def run_self_test():
             assert vc128['local_close_voxel_states']['closest_voxel_states'] == ['FREE'], vc128
             assert abs(vc128['protrusion_depth_mm'] - 13.75) < 0.1, vc128['protrusion_depth_mm']
             assert vc128['all_gates_passed'] is True
-            assert vc128['max_pre50ms_clearance_shift_mm'] <= 2.0 and vc128['cmd_ref_real_min_at_contact_mm'] <= 2.0, vc128
-            c128_msg = f'win128=MAP_RULE_FREE(dur={vc128["contact_duration_s"]:.2f}s,prot={vc128["protrusion_depth_mm"]:.2f}mm,shift={vc128["max_pre50ms_clearance_shift_mm"]:.3f}mm)'
+            assert vc128['source_tag'] == '参考级', vc128
+            c128_msg = f'win128=MAP_RULE_FREE({vc128["source_tag"]},dur={vc128["contact_duration_s"]:.2f}s,prot={vc128["protrusion_depth_mm"]:.2f}mm)'
 
         base_c = dict(
             tag='c642r39_contact_synth',
@@ -2209,18 +2305,28 @@ def run_self_test():
             object='generated_box_00/body',
             real_object_min_m=0.0,
             protrusion=dict(protrusion_depth_mm=13.75),
-            local_close_voxel_states=dict(map_valid=True, closest_voxel_states=['FREE']),
+            local_close_voxel_states=dict(map_valid=True, closest_voxel_states=['FREE'], free_voxels=1, unknown_voxels=0, occupied_voxels=0),
             object_voxel_states=dict(map_valid=True),
             safety_gates=dict(unknown_min_m=0.027, unknown_min_at_instant_m=0.027, final_gcdf_safe=True, candidate_vbc_pass=True, execution_vbc_pass=True, p2_active=True, p2_occ_metric_qp_pass=True),
-            pre50ms_tracking=dict(reference_available=True, max_pre50ms_clearance_shift_m=0.0, cmd_ref_real_min_at_contact_m=0.0),
+            pre50ms_tracking=dict(reference_available=True, max_pre50ms_clearance_shift_m=0.0, cmd_ref_real_min_at_contact_m=0.0, max_pre50ms_interp_fk_mm=1.2),
         )
         assert evaluate_a3_contact_rules(base_c)['classification'] == 'MAP_RULE_FREE'
+        # A5: Q_CONTACT (all UNKNOWN, 0 FREE, 0 OCCUPIED) -> Q_CONTACT; tracking > 2 mm still passes
+        ec_q = json.loads(json.dumps(base_c))
+        ec_q['local_close_voxel_states'] = dict(map_valid=True, closest_voxel_states=['UNKNOWN'], free_voxels=0, unknown_voxels=2, occupied_voxels=0)
+        ec_q['pre50ms_tracking'].update(max_pre50ms_clearance_shift_m=0.006, cmd_ref_real_min_at_contact_m=0.006)
+        rc_q = evaluate_a3_contact_rules(ec_q)
+        assert rc_q['classification'] == 'Q_CONTACT' and rc_q['is_q_contact'] is True and rc_q['source_tag'] == '跟踪级', rc_q
+        ec_ft = json.loads(json.dumps(base_c))
+        ec_ft['pre50ms_tracking'].update(max_pre50ms_clearance_shift_m=0.005, cmd_ref_real_min_at_contact_m=0.001)
+        rc_ft = evaluate_a3_contact_rules(ec_ft)
+        assert rc_ft['classification'] == 'MAP_RULE_FREE' and rc_ft['source_tag'] == '参考级', rc_ft
+
         for mut_name, mut_fn in (
-            ('occ', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['OCCUPIED'])),
-            ('unk', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['UNKNOWN'])),
+            ('occ', lambda e: e['local_close_voxel_states'].update(closest_voxel_states=['OCCUPIED'], occupied_voxels=1)),
             ('gate_vbc', lambda e: e['safety_gates'].update(candidate_vbc_pass=False)),
             ('gate_unk', lambda e: e['safety_gates'].update(unknown_min_m=0.004)),
-            ('trk_overshoot', lambda e: e['pre50ms_tracking'].update(max_pre50ms_clearance_shift_m=0.0025)),
+            ('map_invalid', lambda e: e['local_close_voxel_states'].update(map_valid=False)),
         ):
             ec_m = json.loads(json.dumps(base_c))
             mut_fn(ec_m)
@@ -2258,10 +2364,10 @@ def run_self_test():
         assert oc3['allowed'] is True and oc4['allowed'] is False and oc4['action'] == 'HARD_STOP'
 
     print(
-        f'A2_A3_A4_SAFETY_FORENSICS_SELF_TEST_PASS '
+        f'A5_SAFETY_FORENSICS_SELF_TEST_PASS '
         f'win42={v42["classification"]}(local={lvs42["summary"]}) '
         f'win95={v95["classification"]}(local={lvs95["summary"]}) '
-        f'{c128_msg} {o118_msg} q_neg=8/8 c_neg=6/6 o_neg=5/5',
+        f'{r2w128_msg} {c128_msg} {o118_msg} free_near=OK q_contact=OK negs=OK',
         flush=True,
     )
 

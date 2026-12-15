@@ -727,11 +727,14 @@ def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out
 
     c_idx = int(cap_res['next_contact_index'])
     lvs = verdict.get('local_close_voxel_states') or {}
+    c_cls = str(verdict.get('classification') or 'MAP_RULE_FREE')
+    c_cat = str(verdict.get('category') or ('q_contact' if c_cls == 'Q_CONTACT' else 'map_rule_free'))
+    c_amend = str(verdict.get('amendment') or 'A5')
     now_ns = time.time_ns()
     now_bj = beijing_now()
     receipt_doc = dict(
         round=39,
-        amendment='A3',
+        amendment=c_amend,
         contact_index=c_idx,
         contact_cap=CONTACT_CLASS_CAP,
         slot=row.get('test_slot'),
@@ -740,8 +743,8 @@ def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out
         tag=tag,
         arm=row['user_stack'],
         scene=row['generated_scene_index'],
-        classification='MAP_RULE_FREE',
-        category='map_rule_free',
+        classification=c_cls,
+        category=c_cat,
         contact_frames=verdict.get('contact_frames'),
         contact_duration_s=verdict.get('contact_duration_s'),
         first_contact_ns=verdict.get('first_contact_ns'),
@@ -751,6 +754,10 @@ def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out
         protrusion_depth_mm=verdict.get('protrusion_depth_mm'),
         protrusion=verdict.get('protrusion'),
         local_close_voxel_states=lvs,
+        ref_real_min_mm=verdict.get('ref_real_min_mm'),
+        actual_real_min_mm=verdict.get('actual_real_min_mm'),
+        max_tracking_error_mm=verdict.get('max_tracking_error_mm'),
+        source_tag=verdict.get('source_tag'),
         max_pre50ms_clearance_shift_mm=verdict.get('max_pre50ms_clearance_shift_mm'),
         cmd_ref_real_min_at_contact_mm=verdict.get('cmd_ref_real_min_at_contact_mm'),
         interp_fk_at_contact_mm=verdict.get('interp_fk_at_contact_mm'),
@@ -764,20 +771,25 @@ def record_contact_event(tag, row, real, verdict, cleared_stop_docs=None, *, out
 
     event_line = dict(
         contact_index=c_idx,
-        amendment='A3',
+        amendment=c_amend,
         slot=row.get('test_slot'),
         rep=row.get('formal_repeat', row.get('repeat')),
         block=row.get('test_block'),
         tag=tag,
         arm=row['user_stack'],
         scene=row['generated_scene_index'],
-        category='map_rule_free',
+        classification=c_cls,
+        category=c_cat,
         contact_frames=verdict.get('contact_frames'),
         contact_duration_s=verdict.get('contact_duration_s'),
         link=verdict.get('link'),
         object=verdict.get('object'),
         protrusion_depth_mm=verdict.get('protrusion_depth_mm'),
         closest_voxel_states=lvs.get('closest_voxel_states'),
+        ref_real_min_mm=verdict.get('ref_real_min_mm'),
+        actual_real_min_mm=verdict.get('actual_real_min_mm'),
+        max_tracking_error_mm=verdict.get('max_tracking_error_mm'),
+        source_tag=verdict.get('source_tag'),
         max_pre50ms_clearance_shift_mm=verdict.get('max_pre50ms_clearance_shift_mm'),
         all_gates_passed=bool(verdict.get('all_gates_passed')),
         first_contact_ns=verdict.get('first_contact_ns'),
@@ -817,7 +829,8 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
     q_idx = int(cap_res['next_q_index'])
     vs = verdict.get('object_voxel_states') or {}
     lvs = verdict.get('local_close_voxel_states') or {}
-    amendment = verdict.get('amendment', 'A2')
+    amendment = verdict.get('amendment', 'A5')
+    q_cls = str(verdict.get('classification') or 'Q')
     now_ns = time.time_ns()
     now_bj = beijing_now()
     receipt_doc = dict(
@@ -831,8 +844,13 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
         tag=tag,
         arm=row['user_stack'],
         scene=row['generated_scene_index'],
-        classification='Q',
+        classification=q_cls,
+        near_miss_subtype=verdict.get('near_miss_subtype', q_cls),
         real_object_min_mm=round(float(real['minimum_m']) * 1000.0, 4),
+        ref_real_min_mm=verdict.get('ref_real_min_mm'),
+        actual_real_min_mm=verdict.get('actual_real_min_mm', round(float(real['minimum_m']) * 1000.0, 4)),
+        max_tracking_error_mm=verdict.get('max_tracking_error_mm', verdict.get('worst_link_fk_error_mm')),
+        source_tag=verdict.get('source_tag'),
         link=real.get('link'),
         object=real.get('object'),
         instant_ns=real.get('instant_ns'),
@@ -851,6 +869,8 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
     event_line = dict(
         q_index=q_idx,
         amendment=amendment,
+        classification=q_cls,
+        near_miss_subtype=verdict.get('near_miss_subtype', q_cls),
         slot=row.get('test_slot'),
         rep=row.get('formal_repeat', row.get('repeat')),
         block=row.get('test_block'),
@@ -858,6 +878,10 @@ def record_q_class_event(tag, row, real, verdict, cleared_stop_doc=None, *, out_
         arm=row['user_stack'],
         scene=row['generated_scene_index'],
         real_object_min_mm=round(float(real['minimum_m']) * 1000.0, 4),
+        ref_real_min_mm=verdict.get('ref_real_min_mm'),
+        actual_real_min_mm=verdict.get('actual_real_min_mm', round(float(real['minimum_m']) * 1000.0, 4)),
+        max_tracking_error_mm=verdict.get('max_tracking_error_mm', verdict.get('worst_link_fk_error_mm')),
+        source_tag=verdict.get('source_tag'),
         link=real.get('link'),
         object=real.get('object'),
         local_close_voxel_states=dict(
@@ -1038,15 +1062,15 @@ def verify_p4_post_window_safety(tag, arm, ps, *, out_dir=OUT, latch_on_fail=Tru
         if c_rcpt_str and Path(c_rcpt_str).is_file():
             rcpt = read(Path(c_rcpt_str))
             c_rcpt_ok = (
-                rcpt.get('classification') == 'MAP_RULE_FREE'
+                rcpt.get('classification') in ('MAP_RULE_FREE', 'Q_CONTACT')
                 and rcpt.get('tag') == tag
                 and int(rcpt.get('contact_index') or 0) == int(c_idx or -1)
                 and 1 <= int(c_idx or 0) <= CONTACT_CLASS_CAP
             )
-        if not (a3_cls == 'MAP_RULE_FREE' and c_idx is not None and 1 <= int(c_idx) <= CONTACT_CLASS_CAP and c_rcpt_ok):
+        if not (a3_cls in ('MAP_RULE_FREE', 'Q_CONTACT') and c_idx is not None and 1 <= int(c_idx) <= CONTACT_CLASS_CAP and c_rcpt_ok):
             if latch_on_fail:
                 latch_safety_stop('p4_a3_contact_hard_stop', dict(tag=tag, arm=arm, physical_safety=ps))
-            raise RuntimeError(f'AMENDMENT A3 CONTACT HARD STOP on {tag}: {ps}')
+            raise RuntimeError(f'AMENDMENT A3/A5 CONTACT HARD STOP on {tag}: {ps}')
         return True
 
     if float(real_min) < 0.005:
@@ -1057,15 +1081,15 @@ def verify_p4_post_window_safety(tag, arm, ps, *, out_dir=OUT, latch_on_fail=Tru
         if rcpt_str and Path(rcpt_str).is_file():
             rcpt = read(Path(rcpt_str))
             rcpt_ok = (
-                rcpt.get('classification') == 'Q'
+                rcpt.get('classification') in ('Q', 'FREE_NEAR')
                 and rcpt.get('tag') == tag
                 and int(rcpt.get('q_index') or 0) == int(q_idx or -1)
                 and 1 <= int(q_idx or 0) <= Q_CLASS_CAP
             )
-        if not (a1_cls == 'Q' and q_idx is not None and 1 <= int(q_idx) <= Q_CLASS_CAP and rcpt_ok):
+        if not (a1_cls in ('Q', 'FREE_NEAR') and q_idx is not None and 1 <= int(q_idx) <= Q_CLASS_CAP and rcpt_ok):
             if latch_on_fail:
                 latch_safety_stop('p4_a1_real_object_below_5mm_stop', dict(tag=tag, arm=arm, physical_safety=ps))
-            raise RuntimeError(f'AMENDMENT A1 SAFETY HARD STOP on {tag}: {ps}')
+            raise RuntimeError(f'AMENDMENT A1/A5 SAFETY HARD STOP on {tag}: {ps}')
     return True
 
 
@@ -1088,7 +1112,7 @@ def write_repeat_progress(repeat: int, rows, *, out_dir=OUT):
             next_index = int(r['index'])
     doc = dict(
         round=39,
-        amendment='A4',
+        amendment='A5',
         repeat=int(repeat),
         cohort=cohort,
         total_slots=len(rows),
@@ -1354,12 +1378,12 @@ def postprocess(tag):
                 read_only_forensics=True,
             )
             save(a3_verdict_out, a3_contact_verdict)
-        if a3_contact_verdict.get('classification') != 'MAP_RULE_FREE':
+        if a3_contact_verdict.get('classification') not in ('MAP_RULE_FREE', 'Q_CONTACT'):
             latch_safety_stop(
                 'a3_contact_hard_stop_other',
                 dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a3_verdict=a3_contact_verdict),
             )
-            raise RuntimeError(f'Amendment A3 CONTACT HARD STOP (OTHER) on {tag}: {a3_contact_verdict.get("reason")}')
+            raise RuntimeError(f'Amendment A3/A5 CONTACT HARD STOP (OTHER) on {tag}: {a3_contact_verdict.get("reason")}')
 
         a3_contact_index, c_cap_res = record_contact_event(
             tag, r, real, a3_contact_verdict,
@@ -1371,9 +1395,9 @@ def postprocess(tag):
                 'a3_cumulative_contact_cap_exceeded',
                 dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a3_verdict=a3_contact_verdict, cap=c_cap_res),
             )
-            raise RuntimeError(f'Amendment A3 CONTACT HARD STOP (cap > 5) on {tag}: {c_cap_res.get("reason")}')
+            raise RuntimeError(f'Amendment A3/A5 CONTACT HARD STOP (cap > 5) on {tag}: {c_cap_res.get("reason")}')
 
-        # Verified MAP_RULE_FREE contact within <= 5 cap: clear auto-written stop files (archived in contact receipt)
+        # Verified MAP_RULE_FREE / Q_CONTACT within <= 5 cap: clear auto-written stop files (archived in contact receipt)
         online_stop_snapshot = read(OUT / 'online_stop.json') if (OUT / 'online_stop.json').is_file() else None
         if online_stop_snapshot is not None:
             rcpt_p = Path(c_cap_res['receipt_path'])
@@ -1381,19 +1405,25 @@ def postprocess(tag):
                 rd = read(rcpt_p)
                 (rd.setdefault('cleared_stop_docs') or {})['online_stop'] = online_stop_snapshot
                 save(rcpt_p, rd)
-        for sp in (OUT / 'contact_stop.json', OUT / 'SAFETY/stop.json', OUT / 'online_stop.json'):
+        for sp in (OUT / 'contact_stop.json', OUT / 'SAFETY/stop.json', OUT / 'online_stop.json', OUT / 'P4/safety_stop.json'):
             if sp.is_file():
                 sp.unlink()
+        c_cls = a3_contact_verdict.get('classification', 'MAP_RULE_FREE')
+        c_cat = a3_contact_verdict.get('category', 'map_rule_free')
         real.update(
-            a3_amendment='A3',
-            a3_contact_classification='MAP_RULE_FREE',
-            a3_contact_category='map_rule_free',
+            a3_amendment=a3_contact_verdict.get('amendment', 'A5'),
+            a3_contact_classification=c_cls,
+            a3_contact_category=c_cat,
             a3_contact_index=int(a3_contact_index),
             a3_contact_cap=CONTACT_CLASS_CAP,
             a3_contact_receipt=c_cap_res['receipt_path'],
             a3_contact_duration_s=a3_contact_verdict.get('contact_duration_s'),
             a3_protrusion_depth_mm=a3_contact_verdict.get('protrusion_depth_mm'),
             a3_local_close_voxel_states=a3_contact_verdict.get('local_close_voxel_states'),
+            a3_ref_real_min_mm=a3_contact_verdict.get('ref_real_min_mm'),
+            a3_actual_real_min_mm=a3_contact_verdict.get('actual_real_min_mm'),
+            a3_max_tracking_error_mm=a3_contact_verdict.get('max_tracking_error_mm'),
+            a3_source_tag=a3_contact_verdict.get('source_tag'),
             a3_max_pre50ms_clearance_shift_mm=a3_contact_verdict.get('max_pre50ms_clearance_shift_mm'),
         )
 
@@ -1439,12 +1469,12 @@ def postprocess(tag):
                 read_only_forensics=True,
             )
             save(a1_verdict_out, a1_verdict)
-        if a1_verdict.get('classification') != 'Q':
+        if a1_verdict.get('classification') not in ('Q', 'FREE_NEAR'):
             latch_safety_stop(
                 'a1_real_object_below_5mm_other',
                 dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a1_verdict=a1_verdict),
             )
-            raise RuntimeError(f'Amendment A1 HARD STOP (OTHER) on {tag}: {a1_verdict.get("reason")}')
+            raise RuntimeError(f'Amendment A1/A5 HARD STOP (OTHER) on {tag}: {a1_verdict.get("reason")}')
 
         a1_q_index, cap_res = record_q_class_event(tag, r, real, a1_verdict, auto_stop_snapshot, out_dir=OUT)
         if a1_q_index is None:
@@ -1452,20 +1482,26 @@ def postprocess(tag):
                 'a1_cumulative_q_class_cap_exceeded',
                 dict(tag=tag, arm=arm, scene=r['generated_scene_index'], real=real, a1_verdict=a1_verdict, cap=cap_res),
             )
-            raise RuntimeError(f'Amendment A1 HARD STOP (Q-cap exceeded) on {tag}: {cap_res.get("reason")}')
+            raise RuntimeError(f'Amendment A1/A5 HARD STOP (near-miss cap exceeded) on {tag}: {cap_res.get("reason")}')
 
-        # Verified Q-class within <= 15 cap: clear auto-written SAFETY/stop.json (already archived in receipt)
-        stop_p = OUT / 'SAFETY/stop.json'
-        if stop_p.is_file():
-            stop_p.unlink()
+        # Verified Q / FREE_NEAR within <= 15 cap: clear auto-written stop files (already archived in receipt)
+        for sp in (OUT / 'SAFETY/stop.json', OUT / 'P4/safety_stop.json'):
+            if sp.is_file():
+                sp.unlink()
+        q_cls = a1_verdict.get('classification', 'Q')
         real.update(
-            a1_amendment=a1_verdict.get('amendment', 'A2'),
-            a1_classification='Q',
+            a1_amendment=a1_verdict.get('amendment', 'A5'),
+            a1_classification=q_cls,
+            a1_near_miss_subtype=a1_verdict.get('near_miss_subtype', q_cls),
             a1_q_index=int(a1_q_index),
             a1_q_cap=Q_CLASS_CAP,
             a1_receipt=cap_res['receipt_path'],
             a1_local_close_voxel_states=a1_verdict.get('local_close_voxel_states'),
             a1_object_voxel_states=a1_verdict.get('object_voxel_states'),
+            a1_ref_real_min_mm=a1_verdict.get('ref_real_min_mm'),
+            a1_actual_real_min_mm=a1_verdict.get('actual_real_min_mm'),
+            a1_max_tracking_error_mm=a1_verdict.get('max_tracking_error_mm'),
+            a1_source_tag=a1_verdict.get('source_tag'),
             a1_tracking_error_mm=a1_verdict.get('tracking_error_mm'),
             a1_worst_link_fk_error_mm=a1_verdict.get('worst_link_fk_error_mm'),
         )
@@ -1529,7 +1565,11 @@ def postprocess(tag):
     effective_reached = False if safety_fail_override else reached_raw
     effective_arrival = None if safety_fail_override else arrival_raw
     if safety_fail_override:
-        classification = '物理接触失败(map_rule_free)' if has_contact else '安全失败(brake_overshoot)'
+        if has_contact:
+            c_cat = (a3_contact_verdict or {}).get('category', 'map_rule_free')
+            classification = f'物理接触失败({c_cat})'
+        else:
+            classification = '安全失败(brake_overshoot)'
         save(
             OUT / 'failure_causes' / f'{tag}.json',
             dict(
@@ -1630,8 +1670,8 @@ def postprocess(tag):
     )
     retain_p4(tag, manifest, a1_q_class=keep_safety_raw)
     # NOPEEK print: ONLY safety and facility fields!
-    a1_str = f' a1=Q({a1_q_index}/{Q_CLASS_CAP})' if a1_q_index is not None else ''
-    a3_str = f' a3=CONTACT_MRF({a3_contact_index}/{CONTACT_CLASS_CAP})' if a3_contact_index is not None else ''
+    a1_str = f' a1={a1_verdict.get("classification", "Q")}({a1_q_index}/{Q_CLASS_CAP},{a1_verdict.get("source_tag", "")})' if a1_q_index is not None else ''
+    a3_str = f' a3={a3_contact_verdict.get("classification", "MAP_RULE_FREE")}({a3_contact_index}/{CONTACT_CLASS_CAP})' if a3_contact_index is not None else ''
     a4_str = f' a4=OVERSHOOT({a4_overshoot_index}/{OVERSHOOT_CLASS_CAP})' if a4_overshoot_index is not None else ''
     print(
         f'R39_P4_FINISH_OK {tag} contacts={real["contacts"]} '
@@ -2271,6 +2311,62 @@ def run_self_test():
             except RuntimeError:
                 c_failed = True
             assert c_failed, f'Expected A3 contact hard stop for {bad_c}'
+
+        # A5 FREE_NEAR & Q_CONTACT recording and verification checks
+        qi2, cr2 = record_q_class_event(
+            't_free_near',
+            dict(test_slot=129, formal_repeat=2, test_block=26, user_stack='Cand-AV-R', generated_scene_index=34),
+            dict(minimum_m=0.0012, link='wrist_link3', object='generated_box_00/body', instant_ns=24505000000),
+            dict(
+                amendment='A5',
+                classification='FREE_NEAR',
+                near_miss_subtype='FREE_NEAR',
+                ref_real_min_mm=3.8,
+                actual_real_min_mm=1.2,
+                max_tracking_error_mm=4.2,
+                source_tag='参考级',
+                local_close_voxel_states=dict(total_voxels=2, unknown_voxels=1, free_voxels=1, occupied_voxels=0, closest_voxel_states=['FREE'], summary='1/2U(1F,0O)'),
+                object_voxel_states=dict(total_voxels=60, unknown_voxels=30, free_voxels=10, occupied_voxels=20),
+                all_gates_passed=True,
+            ),
+            out_dir=tmp_out,
+        )
+        assert qi2 == 2 and cr2['allowed'] is True
+        assert verify_p4_post_window_safety(
+            't_free_near', 'Cand-AV-R',
+            dict(contacts=0, unknown_min_m=0.018, minimum_m=0.0012, a1_classification='FREE_NEAR', a1_q_index=2, a1_receipt=cr2['receipt_path']),
+            out_dir=tmp_out, latch_on_fail=False,
+        )
+        ci2, ccr2 = record_contact_event(
+            't_qc_rec',
+            dict(test_slot=130, formal_repeat=2, test_block=26, user_stack='Cand-AV-O3S', generated_scene_index=34),
+            dict(minimum_m=0.0, link='wrist_link3', object='generated_box_00/body'),
+            dict(
+                amendment='A5',
+                classification='Q_CONTACT',
+                category='q_contact',
+                contact_frames=120,
+                contact_duration_s=0.12,
+                first_contact_ns=40326000000,
+                last_contact_ns=40446000000,
+                link='wrist_link3',
+                object='generated_box_00/body',
+                protrusion_depth_mm=0.0,
+                local_close_voxel_states=dict(closest_voxel_states=['UNKNOWN']),
+                ref_real_min_mm=2.1,
+                actual_real_min_mm=0.0,
+                max_tracking_error_mm=3.5,
+                source_tag='参考级',
+                all_gates_passed=True,
+            ),
+            out_dir=tmp_out,
+        )
+        assert ci2 == 2 and ccr2['allowed'] is True
+        assert verify_p4_post_window_safety(
+            't_qc_rec', 'Cand-AV-O3S',
+            dict(contacts=120, unknown_min_m=0.015, minimum_m=0.0, a3_contact_classification='Q_CONTACT', a3_contact_index=2, a3_contact_receipt=ccr2['receipt_path']),
+            out_dir=tmp_out, latch_on_fail=False,
+        )
 
     # 3. Facility fault detection check
     f1, _ = detect_prelisted_facility_fault({'status': 'LAUNCH_EXCEPTION', 'error': 'gzserver died unexpectedly'})
