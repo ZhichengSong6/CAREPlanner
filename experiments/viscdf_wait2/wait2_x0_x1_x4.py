@@ -23,7 +23,6 @@ STUDY = Path(
 )
 R39_ZIP_DIR = STUDY / "viscdf_round39" / "paper_windows" / "round39"
 R39_RAW_DIR = STUDY / "viscdf_round39" / "windows"
-R39_MANIFEST = STUDY / "viscdf_round39" / "P4" / "completed_windows.jsonl"
 WAIT1_JSON = STUDY / "viscdf_wait1" / "per_window_174.json"
 DEMO_SC27_DIR = STUDY / "viscdf_vis1" / "V1" / "sim_out" / "windows" / "c642vis1f3ap27023e1"
 OUT_DIR = STUDY / "viscdf_wait2"
@@ -58,15 +57,15 @@ def _read_text_from_source(src: Tuple[str, Path], rel_candidates: List[str]) -> 
             p = path / cand
             if p.is_file():
                 return p.read_text("utf-8", "replace")
-        # fallback: native_original.zip inside raw dir
+        # fallback: native_original.zip inside raw dir (members live under run/<name>)
         nz = path / "native_original.zip"
         if nz.is_file():
             with zipfile.ZipFile(nz) as zf:
                 names = zf.namelist()
                 for cand in rel_candidates:
-                    short = cand.replace("native/", "")
+                    short = cand.replace("native/", "").replace("window/", "")
                     for n in names:
-                        if n == cand or n == short or n.endswith("/" + short):
+                        if n == cand or n == short or n == f"run/{short}" or n.endswith("/" + short):
                             return zf.read(n).decode("utf-8", "replace")
         return None
 
@@ -566,7 +565,15 @@ def analyze_window(item: Dict[str, Any]) -> Dict[str, Any]:
     repair_ivs = [iv for iv in regime_intervals if iv["state"] == "REPAIR"]
 
     window_end_ros_s = regime_rows[-1][0] if regime_rows else 60.0
+    # Determine reached from window/result.json if not provided
     reached = bool(item.get("reached", False))
+    res_txt = _read_text_from_source(src, ["window/result.json", "result.json"])
+    if res_txt:
+        try:
+            rj = json.loads(res_txt)
+            reached = bool(rj.get("reached", rj.get("success", reached)))
+        except Exception:
+            pass
 
     calls, meta = _segment_calls(queries, filters, selected, emissions)
     _classify_call_outcomes(calls, commit_rows, regime_intervals, lp_rows, window_end_ros_s, reached)
@@ -778,9 +785,21 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "DR").mkdir(parents=True, exist_ok=True)
 
-    # Load all Round 39 completed windows for F3ap, F0L, Cand-AV-G
-    manifest_rows = [json.loads(ln) for ln in R39_MANIFEST.read_text().splitlines() if ln.strip()]
-    target_rows = [r for r in manifest_rows if r.get("arm") in TARGET_ARMS]
+    # Load all Round 39 completed windows for F3ap, F0L, Cand-AV-G from preregistration_TEST_R{1,2}.json
+    target_rows = []
+    for rep in (1, 2):
+        reg = json.loads((R39_RAW_DIR / f"preregistration_TEST_R{rep}.json").read_text())
+        for r in reg["rows"]:
+            if r["user_stack"] in TARGET_ARMS:
+                tag = f"c642{r['group']}{r['case']}e{r['repeat']}"
+                target_rows.append({
+                    "tag": tag,
+                    "arm": r["user_stack"],
+                    "scene": int(r["generated_scene_index"]),
+                    "repeat": rep,
+                    "stratum": r.get("difficulty_stratum", ""),
+                })
+    assert len(target_rows) == 174, f"Expected 174 target windows, got {len(target_rows)}"
     print(f"Loaded {len(target_rows)} target windows across {sorted(TARGET_ARMS.keys())}")
 
     # Run parallel per-window analysis
