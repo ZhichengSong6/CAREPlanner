@@ -409,10 +409,18 @@ def run_single_slot(slot: int) -> None:
         print(f"SKIP already done slot={slot}: {out_metric.name}", flush=True)
         return
 
-    # Disk check before launch
+    # Check if this slot already ran Gazebo (e.g. resuming post-window audit on completed slot 0)
+    from register_windows import register
+    from run_round11_b import tag_for
+    row_reg = register("SPD1_DEV")[slot]
+    expected_tag = tag_for(row_reg, 1)
+    wdir_existing = SIM_OUT / "windows" / expected_tag
+    already_ran = (wdir_existing / "launch_return.json").is_file() and (wdir_existing / "prepared.json").is_file()
+
+    # Disk check before launch (skip for already_ran so post-window audit & cleanup can free its raw files)
     d_pre = disk_used_bytes()
-    print(f"SPD1_P3_SLOT slot={slot}/11 {spec['scene_name']} {spec['config_label']} rep={spec['repeat']} disk_pre={d_pre/1e9:.3f}GB", flush=True)
-    if d_pre > DISK_HARD_CAP_BYTES:
+    print(f"SPD1_P3_SLOT slot={slot}/11 {spec['scene_name']} {spec['config_label']} rep={spec['repeat']} disk_pre={d_pre/1e9:.3f}GB already_ran={already_ran}", flush=True)
+    if (not already_ran) and d_pre > DISK_HARD_CAP_BYTES:
         raise RuntimeError(f"HARD STOP: disk {d_pre/1e9:.3f} GB > 92.0 GB before slot {slot}")
 
     from reuse35 import adapted
@@ -438,13 +446,6 @@ def run_single_slot(slot: int) -> None:
         ],
         OUT=SIM_OUT,
     )
-    # Check if this slot already ran Gazebo (e.g. resuming post-window audit on completed slot 0)
-    from register_windows import register
-    from run_round11_b import tag_for
-    row_reg = register("SPD1_DEV")[slot]
-    expected_tag = tag_for(row_reg, 1)
-    wdir_existing = SIM_OUT / "windows" / expected_tag
-    already_ran = (wdir_existing / "launch_return.json").is_file() and (wdir_existing / "prepared.json").is_file()
 
     profile_receipt = None
     wall_run_s = 0.0
@@ -503,7 +504,12 @@ def run_single_slot(slot: int) -> None:
         rt_dir = Path(record["folder"])
         if rt_dir.exists() and rt_dir.parent == ROOT / ".runtime_tmp":
             shutil.rmtree(rt_dir, ignore_errors=True)
-        for fn in ("float_map.lz4blocks", "float_map.clouds.lz4blocks", "native_original.zip", "physics.bin", "physical_distances.npz"):
+        for fn in (
+            "float_map.lz4blocks", "float_map.clouds.lz4blocks", "float_map.clouds.jsonl",
+            "float_map.index.jsonl", "float_map.queries.jsonl", "float_map.tracking.jsonl",
+            "float_map.versions.jsonl", "native_original.zip", "physics.bin", "physical_distances.npz",
+            "supervisor_initial_grid.rosmsg",
+        ):
             fp = wdir / fn
             if fp.is_file():
                 fp.unlink()
@@ -511,6 +517,9 @@ def run_single_slot(slot: int) -> None:
             sd = wdir / sub
             if sd.is_dir():
                 shutil.rmtree(sd, ignore_errors=True)
+        for extra_dir in (SIM_OUT / "contacts" / tag, SIM_OUT / "windows/timing" / tag):
+            if extra_dir.is_dir():
+                shutil.rmtree(extra_dir, ignore_errors=True)
 
     d_post = disk_used_bytes()
     # Allow disk_v2 monitor (2s scan cycle) to observe post-window cleanup before next slot launches
