@@ -123,21 +123,26 @@ def check_viscdf_imports() -> dict:
         "observation_task_rejoin", "observation_corridor_cost",
         "candidate_replacement_runtime", "rolling_visibility_guidance",
     ]
+    py_code = (
+        f"import sys, importlib, json\n"
+        f"sys.path.insert(0, {str(FROZEN_F3AP_TREE / 'src/care_visibility_cdf/scripts')!r})\n"
+        f"mods = {mods!r}\n"
+        f"res = {{}}\n"
+        f"for m in mods:\n"
+        f"    try:\n"
+        f"        importlib.import_module(m)\n"
+        f"        res[m] = 'OK'\n"
+        f"    except Exception as e:\n"
+        f"        res[m] = f'FAIL:{{type(e).__name__}}:{{e}}'\n"
+        f"print('IMP_JSON:' + json.dumps(res))\n"
+    )
     cmd = (
         "source /home/zhicheng/miniconda3/etc/profile.d/conda.sh && "
         "conda activate viscdf && "
         "source /home/zhicheng/Project/CAREPlanner/devel/setup.bash && "
-        f"python -c \"import sys, importlib, json; "
-        f"sys.path.insert(0, '{FROZEN_F3AP_TREE}/src/care_visibility_cdf/scripts'); "
-        f"mods={mods!r}; res={{}}; "
-        f"for m in mods:\n"
-        f"  try:\n"
-        f"    importlib.import_module(m); res[m]='OK'\n"
-        f"  except Exception as e:\n"
-        f"    res[m]=f'FAIL:{{type(e).__name__}}:{{e}}'\n"
-        f"print('IMP_JSON:'+json.dumps(res))\""
+        "python -"
     )
-    p = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, check=True)
+    p = subprocess.run(["bash", "-lc", cmd], input=py_code, capture_output=True, text=True, check=True)
     for ln in p.stdout.splitlines():
         if ln.startswith("IMP_JSON:"):
             return json.loads(ln[len("IMP_JSON:"):])
