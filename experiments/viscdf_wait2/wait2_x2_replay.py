@@ -102,7 +102,7 @@ def run_union_stage(
     def eval_vals(q_in: torch.Tensor) -> np.ndarray:
         t0 = time.perf_counter()
         qq = q_in.expand(x.shape[0], 7)
-        vals = union_model(x, qq).detach().cpu().numpy().reshape(-1)
+        vals = union_model(torch.cat([x, qq], dim=-1)).detach().cpu().numpy().reshape(-1)
         timers["nn_union_s"] += time.perf_counter() - t0
         timers["nn_union_calls"] += 1
         return vals
@@ -196,7 +196,7 @@ def replay_batch(
     torch.set_num_threads(num_threads)
     device = torch.device("cpu")
     r1_model, r1_ckpt = load_r1_checkpoint(str(CHECKPOINT), device)
-    union_model = HierarchicalUnionView(r1_model)
+    union_model = HierarchicalUnionView(r1_model.full_model).eval()
     runtime = PerSensorVisibilityRuntime(
         checkpoint_path=str(CHECKPOINT),
         reference_urdf_path=str(REF_URDF),
@@ -313,7 +313,7 @@ def replay_batch(
             x_t = torch.tensor(points_np, device=device, dtype=torch.float32)
             qv_t = torch.tensor(np.asarray(hybrid["selected_q_vis"], dtype=np.float32).reshape(1, 7), device=device)
             with torch.no_grad():
-                _ = union_model(x_t, qv_t.expand(x_t.shape[0], 7)).cpu().numpy()
+                _ = union_model(torch.cat([x_t, qv_t.expand(x_t.shape[0], 7)], dim=-1)).cpu().numpy()
             active_timers["nn_union_s"] += time.perf_counter() - t_f0
             active_timers["nn_union_calls"] += 1
 
@@ -429,7 +429,7 @@ def main() -> None:
     goals_by_scene = {}
     for sc in fg["scenes"]:
         idx = int(sc["scene_index"])
-        gq = sc.get("q_goal_clamped", sc.get("q_goal", sc.get("clamped_goal_q")))
+        gq = sc.get("q_goal_eval", sc.get("q_goal_raw"))
         if gq and len(gq) == 7:
             goals_by_scene[idx] = [float(x) for x in gq]
     print(f"Loaded {len(calls)} selected calls, {len(goals_by_scene)} frozen scene goals")
