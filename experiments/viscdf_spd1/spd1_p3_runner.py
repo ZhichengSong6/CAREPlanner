@@ -267,7 +267,9 @@ def init_spd1_namespace() -> None:
     print(f"SPD1_NS_READY rows={len(rows)} sim_out={SIM_OUT}", flush=True)
 
 
-def compute_repair_still_and_safety(wdir: Path, res: Dict[str, Any]) -> Dict[str, Any]:
+def compute_repair_still_and_safety(
+    wdir: Path, res: Dict[str, Any], raw_dir: Path | None, real_safety: Dict[str, Any]
+) -> Dict[str, Any]:
     """Compute exact WAIT-1 REPAIR still time, whole-window RTF, and safety min distances."""
     # Whole-window RTF
     rtf_win = res.get("RTF_median")
@@ -285,88 +287,85 @@ def compute_repair_still_and_safety(wdir: Path, res: Dict[str, Any]) -> Dict[str
             if rtfs:
                 rtf_win = float(np.median(rtfs))
 
-    # Load regime_summary.csv from native_original.zip
+    # Load regime_summary.csv from raw_dir or native_original.zip
     reg_rows = []
-    nz = wdir / "native_original.zip"
-    if nz.is_file():
-        with zipfile.ZipFile(nz) as zf:
-            cand = [n for n in zf.namelist() if n.endswith("regime_summary.csv")]
-            if cand:
-                for ln in zf.read(cand[0]).decode("utf-8", "replace").splitlines()[1:]:
-                    parts = ln.split(",", 1)
-                    if len(parts) < 2:
-                        continue
-                    ts = float(parts[0]) / 1e9
-                    st = "UNKNOWN"
-                    for tok in parts[1].split():
-                        if tok.startswith("state="):
-                            st = tok.split("=", 1)[1]
-                            break
-                    reg_rows.append((ts, st))
+    reg_text = None
+    if raw_dir is not None and (raw_dir / "regime_summary.csv").is_file():
+        reg_text = (raw_dir / "regime_summary.csv").read_text("utf-8", "replace")
+    else:
+        nz = wdir / "native_original.zip"
+        if nz.is_file():
+            with zipfile.ZipFile(nz) as zf:
+                cand = [n for n in zf.namelist() if n.endswith("regime_summary.csv")]
+                if cand:
+                    reg_text = zf.read(cand[0]).decode("utf-8", "replace")
+    if reg_text:
+        for ln in reg_text.splitlines()[1:]:
+            parts = ln.split(",", 1)
+            if len(parts) < 2:
+                continue
+            ts = float(parts[0]) / 1e9
+            st = "UNKNOWN"
+            for tok in parts[1].split():
+                if tok.startswith("state="):
+                    st = tok.split("=", 1)[1]
+                    break
+            reg_rows.append((ts, st))
 
-    # Load physical_distances.npz for joint velocity dq & min distances
+    # Safety distances from finalize_window (d_min_m = UNKNOWN center) and physical_safety (minimum_m = real object)
+    min_unk_mm = float(res["d_min_m"]) * 1000.0 if res.get("d_min_m") is not None else None
+    min_obj_mm = float(real_safety["minimum_m"]) * 1000.0 if real_safety.get("minimum_m") is not None else None
+
+    # Compute exact WAIT-1 REPAIR still time from physics.bin (2000 Hz joint velocities) or physical_distances.npz
     repair_still_s = 0.0
     total_still_s = 0.0
-    min_unk_mm = None
-    min_obj_mm = None
-
-    phys = res.get("physical_safety") or {}
-    if phys.get("unknown_min_m") is not None:
-        min_unk_mm = float(phys["unknown_min_m"]) * 1000.0
-    if phys.get("real_object_min_m") is not None:
-        min_obj_mm = float(phys["real_object_min_m"]) * 1000.0
-
+    t_s = None
+    dq = None
     npz_p = wdir / "physical_distances.npz"
     if npz_p.is_file():
         arr = np.load(npz_p, allow_pickle=True)
-        # Extract distances if missing from result.json
-        for k in ("unknown_min_m", "min_unknown_m", "unknown_distance_m"):
-            if min_unk_mm is None and k in arr:
-                v = np.asarray(arr[k], dtype=float)
-                v = v[np.isfinite(v)]
-                if v.size:
-                    min_unk_mm = float(np.min(v)) * 1000.0
-        for k in ("real_object_min_m", "box_min_m", "obstacle_min_m", "object_distance_m"):
-            if min_obj_mm is None and k in arr:
-                v = np.asarray(arr[k], dtype=float)
-                v = v[np.isfinite(v)]
-                if v.size:
-                    min_obj_mm = float(np.min(v)) * 1000.0
-
-        # Compute exact WAIT-1 REPAIR still time on 10ms grid
         t_key = next((k for k in ("t_ns", "stamp_ns", "ros_ns", "time_ns") if k in arr), None)
         dq_key = next((k for k in ("dq", "joint_vel", "qdot") if k in arr), None)
-        if t_key and dq_key and reg_rows:
+        if t_key and dq_key:
             t_s = np.asarray(arr[t_key], dtype=np.float64) / 1e9
             dq = np.asarray(arr[dq_key], dtype=np.float64)
-            arm_s = int(res["clock"]["arm_clock_ns"]) / 1e9
-            arr_s = res.get("arrival_sim_s")
-            end_s = (arm_s + float(arr_s)) if (res.get("reached") and arr_s is not None) else (arm_s + 60.0)
-            end_s = min(end_s, float(t_s[-1]))
-            grid = np.arange(arm_s, end_s, 0.01)
-            if grid.size > 0:
-                idx = np.clip(np.searchsorted(t_s, grid, side="right") - 1, 0, len(t_s) - 1)
-                vmax = np.max(np.abs(dq[idx]), axis=1)
-                still = vmax < 0.01
-                # Filter contiguous still runs >= 0.30 s (30 ticks)
-                valid_still = np.zeros_like(still)
-                i = 0
-                n = len(still)
-                while i < n:
-                    if still[i]:
-                        j = i
-                        while j < n and still[j]:
-                            j += 1
-                        if (j - i) >= 30:
-                            valid_still[i:j] = True
-                        i = j
-                    else:
-                        i += 1
-                reg_t = np.array([r[0] for r in reg_rows], dtype=np.float64)
-                reg_is_rep = np.array([r[1] == "REPAIR" for r in reg_rows], dtype=bool)
-                r_idx = np.clip(np.searchsorted(reg_t, grid, side="right") - 1, 0, len(reg_t) - 1)
-                total_still_s = float(np.sum(valid_still)) * 0.01
-                repair_still_s = float(np.sum(valid_still & reg_is_rep[r_idx])) * 0.01
+    if t_s is None and (wdir / "physics.bin").is_file():
+        from physical_clearance import PHYSICS
+        phys_arr = np.memmap(wdir / "physics.bin", mode="r", dtype=PHYSICS)
+        t_ns = np.repeat(phys_arr["ns"], 2)
+        t_ns[::2] -= 1_000_000
+        states = phys_arr["states"].reshape(-1, 14)
+        t_s = t_ns.astype(np.float64) / 1e9
+        dq = states[:, 7:14].astype(np.float64)
+
+    if t_s is not None and dq is not None and len(t_s) > 0 and reg_rows:
+        arm_s = int(res["clock"]["arm_clock_ns"]) / 1e9
+        arr_s = res.get("arrival_sim_s")
+        end_s = (arm_s + float(arr_s)) if (res.get("reached") and arr_s is not None) else (arm_s + 60.0)
+        end_s = min(end_s, float(t_s[-1]))
+        grid = np.arange(arm_s, end_s, 0.01)
+        if grid.size > 0:
+            idx = np.clip(np.searchsorted(t_s, grid, side="right") - 1, 0, len(t_s) - 1)
+            vmax = np.max(np.abs(dq[idx]), axis=1)
+            still = vmax < 0.01
+            valid_still = np.zeros_like(still)
+            i = 0
+            n = len(still)
+            while i < n:
+                if still[i]:
+                    j = i
+                    while j < n and still[j]:
+                        j += 1
+                    if (j - i) >= 30:
+                        valid_still[i:j] = True
+                    i = j
+                else:
+                    i += 1
+            reg_t = np.array([r[0] for r in reg_rows], dtype=np.float64)
+            reg_is_rep = np.array([r[1] == "REPAIR" for r in reg_rows], dtype=bool)
+            r_idx = np.clip(np.searchsorted(reg_t, grid, side="right") - 1, 0, len(reg_t) - 1)
+            total_still_s = float(np.sum(valid_still)) * 0.01
+            repair_still_s = float(np.sum(valid_still & reg_is_rep[r_idx])) * 0.01
 
     return {
         "rtf_window": round(float(rtf_win), 3) if rtf_win is not None else None,
@@ -374,6 +373,7 @@ def compute_repair_still_and_safety(wdir: Path, res: Dict[str, Any]) -> Dict[str
         "repair_still_s": round(repair_still_s, 3),
         "min_unknown_mm": round(min_unk_mm, 2) if min_unk_mm is not None else None,
         "min_real_object_mm": round(min_obj_mm, 2) if min_obj_mm is not None else None,
+        "min_real_object_name": real_safety.get("object"),
     }
 
 
@@ -438,22 +438,37 @@ def run_single_slot(slot: int) -> None:
         ],
         OUT=SIM_OUT,
     )
-    m.require_scope()
-    record, row = m.prep("SPD1_DEV", slot, 1)
-    tag = record["tag"]
-    profile_receipt = None
-    if spec["config"] == "F3ap_S_cpu":
-        profile_receipt = apply_cpu_profile_to_ephemeral(record)
+    # Check if this slot already ran Gazebo (e.g. resuming post-window audit on completed slot 0)
+    from register_windows import register
+    from run_round11_b import tag_for
+    row_reg = register("SPD1_DEV")[slot]
+    expected_tag = tag_for(row_reg, 1)
+    wdir_existing = SIM_OUT / "windows" / expected_tag
+    already_ran = (wdir_existing / "launch_return.json").is_file() and (wdir_existing / "prepared.json").is_file()
 
-    t_launch0 = time.monotonic()
-    m.inherited_runner(row, tag).run("SPD1_DEV", slot, 1)
-    wall_run_s = time.monotonic() - t_launch0
+    profile_receipt = None
+    wall_run_s = 0.0
+    if already_ran:
+        record = json.loads((wdir_existing / "prepared.json").read_text())
+        tag = expected_tag
+        print(f"SPD1_P3_RESUME_AUDIT slot={slot} tag={tag}", flush=True)
+    else:
+        m.require_scope()
+        record, row = m.prep("SPD1_DEV", slot, 1)
+        tag = record["tag"]
+        if spec["config"] == "F3ap_S_cpu":
+            profile_receipt = apply_cpu_profile_to_ephemeral(record)
+        t_launch0 = time.monotonic()
+        m.inherited_runner(row, tag).run("SPD1_DEV", slot, 1)
+        wall_run_s = time.monotonic() - t_launch0
 
     wdir = SIM_OUT / "windows" / tag
-    res_p = wdir / "result.json"
-    if not res_p.is_file():
-        raise RuntimeError(f"Window finished without result.json: {wdir}")
-    res = json.loads(res_p.read_text())
+    # Run exact frozen finalize34 physical_safety + finalize_window.run to produce result.json & safety distances
+    import finalize_window
+    fin34 = adapted("finalize34", [], OUT=SIM_OUT)
+    real_safety = fin34.physical_safety(tag)
+    res = finalize_window.run(tag, closed_review=True)
+    raw_dir = Path(res["raw_run_directory"]) if res.get("raw_run_directory") else None
 
     # Extract VisCDF per-call metrics via WAIT-2 exact call segmentation
     sys.path.insert(0, str(WT / "experiments/viscdf_wait2"))
@@ -467,7 +482,7 @@ def run_single_slot(slot: int) -> None:
     sims = [c["sim_dur_s"] for c in calls]
     rtfs = [c["call_rtf"] for c in calls if math.isfinite(c["call_rtf"])]
 
-    extra = compute_repair_still_and_safety(wdir, res)
+    extra = compute_repair_still_and_safety(wdir, res, raw_dir, real_safety)
     contacts = int(res.get("moving_contact_frames", 0) or 0)
     reached = bool(res.get("reached"))
     total_sim_s = float(res["arrival_sim_s"]) if (reached and res.get("arrival_sim_s") is not None) else 60.0
