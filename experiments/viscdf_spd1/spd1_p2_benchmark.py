@@ -30,8 +30,10 @@ VISCDF_PY = "/home/zhicheng/miniconda3/envs/viscdf/bin/python"
 
 CONFIGS = [
     dict(name="CPU-12", py=NCDF_PY, device="cpu", threads=12, cpu_list=None, tf32=None),
+    dict(name="CPU-1-pin", py=NCDF_PY, device="cpu", threads=1, cpu_list="12,14", tf32=None),
     dict(name="CPU-2-pin", py=NCDF_PY, device="cpu", threads=2, cpu_list="12,14", tf32=None),
     dict(name="CPU-4-pin", py=NCDF_PY, device="cpu", threads=4, cpu_list="8,10,12,14", tf32=None),
+    dict(name="GPU+CPU1-pin", py=VISCDF_PY, device="cuda", threads=1, cpu_list="12,14", tf32="0"),
     dict(name="GPU+CPU2-pin", py=VISCDF_PY, device="cuda", threads=2, cpu_list="12,14", tf32="0"),
     dict(name="GPU+CPU4-pin", py=VISCDF_PY, device="cuda", threads=4, cpu_list="8,10,12,14", tf32="0"),
 ]
@@ -175,7 +177,11 @@ def main() -> None:
     raw_results = {}
     for cfg in CONFIGS:
         out_p = OUT_P2 / f"replay340_{cfg['name'].replace('+', '_')}.json"
-        raw_results[cfg["name"]] = run_config(cfg, out_p)
+        if out_p.is_file():
+            raw_results[cfg["name"]] = json.loads(out_p.read_text())
+            print(f"[REUSE] {cfg['name']} from {out_p.name}")
+        else:
+            raw_results[cfg["name"]] = run_config(cfg, out_p)
 
     ref = raw_results["CPU-12"]
     table = []
