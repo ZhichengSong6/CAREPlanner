@@ -498,6 +498,8 @@ def run_single_slot(slot: int) -> None:
                 shutil.rmtree(sd, ignore_errors=True)
 
     d_post = disk_used_bytes()
+    # Allow disk_v2 monitor (2s scan cycle) to observe post-window cleanup before next slot launches
+    time.sleep(4.0)
 
     rec = {
         "analysis_status": "揭盲后探索性 (post_unblinding_exploratory) | 演示重跑，不计分",
