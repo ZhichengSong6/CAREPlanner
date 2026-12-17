@@ -263,7 +263,18 @@ def run_slot(slot: int) -> None:
     calls = w2_res["calls"]
     walls = [c["wall_dur_s"] for c in calls]
     sims = [c["sim_dur_s"] for c in calls]
-    nqs = [int(c["n_queries"]) for c in calls]
+    # Count actual neural trunk forwards (excluding secondary chunk rows tagged batch_sub > 0).
+    audit_files = w2._list_audit_files(("dir", wdir))
+    q_rows_all = w2._parse_jsonl(audit_files.get("queries"))
+    sub_monos = [int(r["monotonic_ns"]) for r in q_rows_all if r.get("role") == "selection" and r.get("batch_sub")]
+    nqs = []
+    for c in calls:
+        m0, m1 = c.get("start_mono_ns"), c.get("end_mono_ns")
+        if m0 is not None and m1 is not None and sub_monos:
+            n_sub = sum(1 for m in sub_monos if m0 <= m <= m1)
+            nqs.append(max(1, int(c["n_queries"]) - n_sub))
+        else:
+            nqs.append(int(c["n_queries"]))
     rtfs = [c["call_rtf"] for c in calls if math.isfinite(c["call_rtf"])]
 
     sys.path.insert(0, str(CODE_SPD1))
@@ -298,6 +309,7 @@ def run_slot(slot: int) -> None:
             SIM_OUT / "contacts" / tag,
             SIM_OUT / "windows/timing" / tag,
             SIM_OUT / "decision_audit" / tag,
+            SIM_OUT / "VisCDF_online" / tag,
             SIM_OUT / "SAFETY" / f"{tag}.json",
         ):
             if ex.is_dir():

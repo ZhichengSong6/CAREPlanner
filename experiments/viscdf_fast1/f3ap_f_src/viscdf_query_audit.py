@@ -60,15 +60,17 @@ class QueryAudit:
         self.local.defer_buf=None;self.local.cached_context=None
         if not buf:return
         lines=[]
-        for seq,ros_ns,mono_ns,heads,x_t,y_t,model_ns,role,consumer,callsite in buf:
+        for seq,ros_ns,mono_ns,heads,x_t,y_t,model_ns,role,consumer,callsite,bsub in buf:
             row=dict(pid=os.getpid(),source=self.source,sequence=seq,ros_ns=ros_ns,monotonic_ns=mono_ns,
                 head_ids=heads,inputs_p_then_q=x_t.tolist(),outputs=y_t.tolist(),model_ns=model_ns,
                 role=role,consumer=consumer,callsite=callsite)
+            if bsub:
+                row['batch_sub']=int(bsub)
             lines.append(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
         with self.lock:
             self.stream.writelines(lines)
             self.stream.flush()
-    def record(self,inputs,outputs,heads,began):
+    def record(self,inputs,outputs,heads,began,batch_sub=0):
         # Detach copies only. Return tensor/autograd remain untouched.
         end=time.perf_counter_ns()
         if getattr(self.local,'defer_depth',0)>0:
@@ -80,7 +82,7 @@ class QueryAudit:
             with self.lock:
                 self.sequence+=1;seq=self.sequence
                 self.local.last_record_sequence=seq
-            self.local.defer_buf.append((seq,ros_ns,mono_ns,heads,x_t,y_t,end-began,role,consumer,callsite))
+            self.local.defer_buf.append((seq,ros_ns,mono_ns,heads,x_t,y_t,end-began,role,consumer,callsite,batch_sub))
             return
         x=inputs.detach().cpu().tolist();y=outputs.detach().cpu().tolist()
         consumer,callsite=query_context()
@@ -91,6 +93,8 @@ class QueryAudit:
             row=dict(pid=os.getpid(),source=self.source,sequence=self.sequence,ros_ns=self.stamp(),monotonic_ns=time.monotonic_ns(),
                 head_ids=heads,inputs_p_then_q=x,outputs=y,model_ns=end-began,
                 role=role,consumer=consumer,callsite=callsite)
+            if batch_sub:
+                row['batch_sub']=int(batch_sub)
             self.stream.write(json.dumps(row,separators=(',',':'),allow_nan=False)+'\n')
     def selected(self,full_model,token,region,q,points,sensor,joint_mask=None,analytical_filters=None):
         import torch

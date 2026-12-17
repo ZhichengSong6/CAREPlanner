@@ -103,7 +103,14 @@ class PrivateTailCDF(nn.Module):
             outs.append(self.sensor_heads[s](self.sensor_tails[s](hs)).squeeze(-1))
         result = torch.cat(outs, dim=0)
         if audit is not None:
-            audit.record(inputs, result, [int(s) + 1 for s in sensor_ids], began)
+            for idx, sid in enumerate(sensor_ids):
+                audit.record(
+                    inputs[idx * chunk_size : (idx + 1) * chunk_size],
+                    outs[idx],
+                    [int(sid) + 1],
+                    began,
+                    batch_sub=idx,
+                )
         return result
 
     def forward_sensors(self, inputs: torch.Tensor) -> torch.Tensor:
