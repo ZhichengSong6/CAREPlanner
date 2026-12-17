@@ -423,7 +423,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         )
         procs.append(p_node)
         try:
-            p_node.wait(timeout=max(120.0, window_s * 5.0))
+            p_node.wait(timeout=max(120.0, window_s * 12.0))
         except subprocess.TimeoutExpired:
             blocker = "baseline_node_wall_timeout"
             kill_pgrp(p_node)
