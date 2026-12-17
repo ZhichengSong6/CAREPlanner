@@ -131,7 +131,7 @@ def run_one_replay_pass(pass_id: str, omp: int, slc: str, stop_file: Path | None
     env["NUMEXPR_NUM_THREADS"] = str(omp)
     # Remove any ROS_MASTER_URI / ROS env so worker has zero ROS coupling
     for k in list(env.keys()):
-        if k.startswith("ROS_") or k.startswith("CARE_SPD4_"):
+        if k.startswith("ROS_") or k.startswith("CARE_SPD4_") or k == "CARE_SIM_CLOCK_DEADLINES":
             env.pop(k, None)
 
     cmd = [
