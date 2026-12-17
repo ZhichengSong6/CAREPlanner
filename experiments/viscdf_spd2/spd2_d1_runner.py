@@ -284,7 +284,7 @@ def inject_pyspy_into_ephemeral(record: Dict[str, Any], prof_dir: Path) -> Dict[
     }
 
 
-def extract_tof_bag_slice(src_bag: Path, dst_bag: Path) -> Dict[str, Any]:
+def extract_tof_bag_slice(src_bag: Path, dst_bag: Path, max_ros_s: float | None = None) -> Dict[str, Any]:
     """Extract only ToF + clock + TF + joint_states topics from geometry_observations.bag (for D2)."""
     if not src_bag.is_file():
         return {"ok": False, "reason": "missing_src_bag"}
@@ -293,11 +293,14 @@ def extract_tof_bag_slice(src_bag: Path, dst_bag: Path) -> Dict[str, Any]:
     counts: Dict[str, int] = {}
     with rosbag.Bag(str(src_bag), "r") as in_bag, rosbag.Bag(str(dst_bag), "w", compression="lz4") as out_bag:
         for topic, msg, t in in_bag.read_messages(topics=list(TOF_REPLAY_TOPICS)):
+            if max_ros_s is not None and topic != "/tf_static" and t.to_sec() > max_ros_s:
+                continue
             out_bag.write(topic, msg, t)
             counts[topic] = counts.get(topic, 0) + 1
     return {
         "ok": True,
         "dst_bag": str(dst_bag),
+        "max_ros_s": round(max_ros_s, 2) if max_ros_s is not None else None,
         "size_mb": round(dst_bag.stat().st_size / 1e6, 2),
         "topic_counts": counts,
     }
@@ -427,6 +430,19 @@ def run_single_slot(slot: int) -> None:
     res = fw_mod.run(tag, closed_review=True)
     raw_dir = Path(res["raw_run_directory"]) if res.get("raw_run_directory") else None
 
+    # Extract VisCDF per-call metrics via WAIT-2 exact segmentation BEFORE bag slice so we trim bag to last call + 2s
+    sys.path.insert(0, str(WT / "experiments/viscdf_wait2"))
+    import wait2_x0_x1_x4 as w2
+    w2_res = w2.analyze_window({
+        "tag": tag, "arm": "F3ap", "scene": spec["layout"], "repeat": spec["repeat"],
+        "reached": bool(res.get("reached")), "_override_src": ("dir", wdir),
+    })
+    calls = w2_res["calls"]
+    walls = [c["wall_dur_s"] for c in calls]
+    sims = [c["sim_dur_s"] for c in calls]
+    rtfs = [c["call_rtf"] for c in calls if math.isfinite(c["call_rtf"])]
+    max_bag_ros_s = (max(c["end_ros_s"] for c in calls) + 2.0) if calls else None
+
     # Save projector_traces, key logs, and compact ToF-only rosbag BEFORE raw cleanup!
     tof_bag_info: Dict[str, Any] = {"ok": False, "reason": "no_raw_dir"}
     n_proj_traces = 0
@@ -445,22 +461,10 @@ def run_single_slot(slot: int) -> None:
             if lp.is_file():
                 with gzip.open(prof_dir / f"{lfn}.gz", "wb", compresslevel=4) as gf:
                     gf.write(lp.read_bytes())
-        # Extract compact ToF-only rosbag slice (only need on rep 1 per scene or all 4? Do all 4 — ~5-15MB each!)
+        # Extract compact ToF-only rosbag slice trimmed to last call + 2s (~40-50 MB)
         geom_bag = raw_dir / "geometry_observations.bag"
         if geom_bag.is_file():
-            tof_bag_info = extract_tof_bag_slice(geom_bag, prof_dir / "tof_replay.bag")
-
-    # Extract VisCDF per-call metrics via WAIT-2 exact segmentation
-    sys.path.insert(0, str(WT / "experiments/viscdf_wait2"))
-    import wait2_x0_x1_x4 as w2
-    w2_res = w2.analyze_window({
-        "tag": tag, "arm": "F3ap", "scene": spec["layout"], "repeat": spec["repeat"],
-        "reached": bool(res.get("reached")), "_override_src": ("dir", wdir),
-    })
-    calls = w2_res["calls"]
-    walls = [c["wall_dur_s"] for c in calls]
-    sims = [c["sim_dur_s"] for c in calls]
-    rtfs = [c["call_rtf"] for c in calls if math.isfinite(c["call_rtf"])]
+            tof_bag_info = extract_tof_bag_slice(geom_bag, prof_dir / "tof_replay.bag", max_ros_s=max_bag_ros_s)
 
     sys.path.insert(0, str(CODE_SPD1))
     from spd1_p3_runner import compute_repair_still_and_safety
