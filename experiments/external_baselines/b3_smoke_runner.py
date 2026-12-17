@@ -227,9 +227,13 @@ def prepare_isolated_frozen_env() -> tuple[str, Path]:
     return setup_cmd, prior_yaml
 
 
+_GEOM_SINGLETON = None
+
+
 def verify_forensics_readability(win_dir: Path, spec: Dict[str, Any], node_status: Dict[str, Any]) -> Dict[str, Any]:
     """Verify frozen safety forensics stack (physical_clearance.Geometry + cube_measure32 + reference CSV)
     cleanly reads this B3 window's outputs."""
+    global _GEOM_SINGLETON
     for extra in (
         str(WT / "experiments/viscdf_round33"),
         str(WT / "experiments/viscdf_round32"),
@@ -261,7 +265,9 @@ def verify_forensics_readability(win_dir: Path, spec: Dict[str, Any], node_statu
     stride = max(1, len(q_all) // 400)
     q_eval = np.ascontiguousarray(q_all[::stride], dtype=np.float64)
     world_info = parse_world_info(Path(spec["world"]))
-    geom = Geometry()
+    if _GEOM_SINGLETON is None:
+        _GEOM_SINGLETON = Geometry()
+    geom = _GEOM_SINGLETON
     objects, values, links = geom.distances(q_eval, world_info)
     i, j = np.unravel_index(values.argmin(), values.shape)
     min_box_mm = round(float(values[i, j]) * 1000.0, 2)
