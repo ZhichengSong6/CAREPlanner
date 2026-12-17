@@ -434,13 +434,12 @@ def main() -> None:
     d1_calls, r39_calls = load_368_calls()
     all_calls = d1_calls + r39_calls
 
-    # Count exact model forward calls cleanly via a tiny counter on full_model.forward
-    fwd_counter = {"n": 0}
-    orig_full_fwd = r1_model.full_model.forward
-    def counting_full_fwd(*fargs, **fkwargs):
-        fwd_counter["n"] += 1
-        return orig_full_fwd(*fargs, **fkwargs)
-    r1_model.full_model.forward = counting_full_fwd
+    # Count exact model queries identically to online queries_*.jsonl via QueryAudit.sequence!
+    qa_obj = getattr(r1_model.full_model, "_query_audit", None)
+    assert qa_obj is not None, "Expected CARE_VISCDF_AUDIT_LOG=true to attach _query_audit"
+
+    def cur_query_seq() -> int:
+        return int(qa_obj.sequence)
 
     def execute_pass(calls_list: List[Dict[str, Any]], label: str) -> List[Dict[str, Any]]:
         rows = []
@@ -482,7 +481,7 @@ def main() -> None:
 
             sim_clock_state["start_ros_s"] = float(c["start_ros_s"])
             sim_clock_state["call_t0"] = time.perf_counter()
-            n0 = fwd_counter["n"]
+            n0 = cur_query_seq()
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             t0 = time.perf_counter()
@@ -492,7 +491,7 @@ def main() -> None:
                 q_zero_np, union_q_vis_np, s1_meta = run_stage1(pts_np, q_seed_np)
             else:
                 q_zero_np, union_q_vis_np, s1_meta = q_seed_np.copy(), q_seed_np.copy(), {}
-            n_stage1 = fwd_counter["n"] - n0
+            n_stage1 = cur_query_seq() - n0
 
             # Stage 2: per-sensor hybrid
             rejoin = task_rejoin_context(q_start_np, q_task_np, V_LIM, A_LIM, dict(topic="replay", stamp_ns=sim_ros_now_ns()))
@@ -513,7 +512,7 @@ def main() -> None:
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             wall_s = time.perf_counter() - t0
-            n_total = fwd_counter["n"] - n0
+            n_total = cur_query_seq() - n0
             n_stage2 = n_total - n_stage1
 
             final_q = hybrid["selected_q_vis"] if hybrid.get("accepted") else union_q_vis_np.tolist()
@@ -608,10 +607,13 @@ def main() -> None:
         orig_snap_cost = occ.snapshot_cost
         orig_audit_rec = viscdf_query_audit.record if hasattr(viscdf_query_audit, "record") else None
 
-        # Wrap torch backward via full_model + branch_score_and_grad + model_value_and_grad_q
-        r1_model.full_model.forward = wrap(orig_full_fwd_p, "fwd_bwd")
-        orig_bsg = runtime.branch_score_and_grad
-        runtime.branch_score_and_grad = wrap(orig_bsg, "fwd_bwd")
+        # Wrap all 4 PrivateTailCDF forward methods + branch_value_and_grad + model_value_and_grad_q
+        fm = r1_model.full_model
+        fm.forward = wrap(fm.forward, "fwd_bwd")
+        fm.forward_union = wrap(fm.forward_union, "fwd_bwd")
+        fm.forward_sensor = wrap(fm.forward_sensor, "fwd_bwd")
+        fm.forward_sensors = wrap(fm.forward_sensors, "fwd_bwd")
+        runtime.branch_value_and_grad = wrap(runtime.branch_value_and_grad, "fwd_bwd")
         # Re-bind stage1 with wrapped model_value_and_grad_q
         run_stage1 = build_frozen_stage1_runner(
             union_model, q_min_t, q_max_t, device,
