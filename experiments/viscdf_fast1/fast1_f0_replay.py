@@ -125,6 +125,11 @@ def load_368_calls() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
                 ap = cp.get("approach") or {}
                 if ap.get("probes"):
                     unk_frac = float(ap.get("unknown", 0)) / float(ap["probes"])
+            ext_occ_blocked = {
+                int(sid)
+                for sid, rsn in zip(w.get("filter_sensors") or [], w.get("filter_reject_reasons") or [])
+                if rsn == "external_occupied_occlusion"
+            }
             d1_calls.append({
                 "dataset": "D1",
                 "call_uid": f"D1_{idx:02d}_{tag[-8:]}_w{c_in['w2_idx']}",
@@ -138,10 +143,16 @@ def load_368_calls() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
                 "ros_per_wall_s": float(c_in.get("ros_per_wall_s", 1.0)),
                 "completion": c_in.get("completion"),
                 "online_n_queries": int(w["n_queries"]) if w.get("n_queries") is not None else None,
+                "online_gen_queries": (
+                    int(w["n_union_queries"]) + int(w["n_branch_queries"]) + int(bool(w.get("ended_at_470")))
+                    if (w.get("n_union_queries") is not None and w.get("n_branch_queries") is not None)
+                    else None
+                ),
                 "online_sel_sid": pt_sel_sid if pt_sel_sid is not None else c_in.get("online_selected_sensor_id"),
                 "online_n_branches": pt_n_br,
                 "unk_frac": unk_frac,
                 "high_witness_enabled": high_wit_enabled,
+                "ext_occ_blocked": sorted(ext_occ_blocked),
             })
             idx += 1
 
@@ -508,9 +519,26 @@ def main() -> None:
                 opts["preferred_sensor_ids"] = preferred
                 opts["preference_reason"] = "all_points_above_z_threshold"
 
+            blocked_set = set(c.get("ext_occ_blocked") or [])
+            if blocked_set:
+                runtime.external_occlusion_check = (
+                    lambda _pts, _q, sid, _orig=None, _bs=blocked_set: {"available": True, "blocked": int(sid) in _bs}
+                )
+            else:
+                runtime.external_occlusion_check = None
+
             hybrid = runtime.generate(pts_np, q_zero_np, branch_seed_row=q_seed_np, **opts)
+            runtime.external_occlusion_check = None
             final_q = hybrid["selected_q_vis"] if hybrid.get("accepted") else union_q_vis_np.tolist()
-            # Match online node's end-of-call selected_pose_measurement query audit (+1 query)
+            # Match online rolling_impl line 470: union diagnostic eval on accepted per-sensor branch (+1 selection query)
+            if hybrid.get("accepted"):
+                with torch.no_grad():
+                    _x = torch.tensor(pts_np, device=device, dtype=torch.float32)
+                    _qv = torch.tensor(np.asarray(final_q, dtype=np.float32).reshape(1, 7), device=device)
+                    _ = union_model(torch.cat([_x, _qv.expand(_x.shape[0], -1)], dim=-1))
+            n_total = cur_query_seq() - n0
+            n_stage2 = n_total - n_stage1
+            # End-of-call selected_pose_measurement audit (excluded from selection query count, included in wall time)
             viscdf_query_audit.selected(
                 r1_model.full_model,
                 c["call_uid"],
@@ -524,8 +552,6 @@ def main() -> None:
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             wall_s = time.perf_counter() - t0
-            n_total = cur_query_seq() - n0
-            n_stage2 = n_total - n_stage1
 
             rows.append({
                 "call_uid": c["call_uid"],
@@ -535,6 +561,7 @@ def main() -> None:
                 "n_fwd_s1": n_stage1,
                 "n_fwd_s2": n_stage2,
                 "online_n_queries": c.get("online_n_queries"),
+                "online_gen_queries": c.get("online_gen_queries"),
                 "accepted": bool(hybrid.get("accepted")),
                 "selected_sensor_id": int(hybrid.get("selected_sensor_id", -1)),
                 "n_branches": len(hybrid.get("attempts") or []),
@@ -549,12 +576,17 @@ def main() -> None:
 
     # Check V1 D1 28-call workload match (run1)
     d1_rows = [r for r in runs[0] if r["dataset"] == "D1"]
-    exact_matches = sum(1 for r in d1_rows if r["n_fwd_total"] == r["online_n_queries"])
+    exact_gen_matches = sum(1 for r in d1_rows if r["n_fwd_total"] == r["online_gen_queries"])
+    exact_raw_matches = sum(1 for r in d1_rows if r["n_fwd_total"] == r["online_n_queries"])
     near_matches = sum(1 for r in d1_rows if r["online_n_queries"] is not None and abs(r["n_fwd_total"] - r["online_n_queries"]) <= 2)
-    print(f"V1_WORKLOAD_D1 exact={exact_matches}/28 ({100.0*exact_matches/28:.1f}%) within_2={near_matches}/28", flush=True)
+    print(
+        f"V1_WORKLOAD_D1 exact_gen={exact_gen_matches}/28 ({100.0*exact_gen_matches/28:.1f}%) "
+        f"exact_raw={exact_raw_matches}/28 ({100.0*exact_raw_matches/28:.1f}%) within_2={near_matches}/28",
+        flush=True,
+    )
     for r in d1_rows:
-        if r["n_fwd_total"] != r["online_n_queries"]:
-            print(f"  DIFF {r['call_uid']}: replay={r['n_fwd_total']} (s1={r['n_fwd_s1']},s2={r['n_fwd_s2']}) online={r['online_n_queries']} br={r['n_branches']} pr={r['pruned']}")
+        if r["n_fwd_total"] != r["online_gen_queries"] or r["n_fwd_total"] != r["online_n_queries"]:
+            print(f"  DIFF {r['call_uid']}: replay={r['n_fwd_total']} (s1={r['n_fwd_s1']},s2={r['n_fwd_s2']}) online_gen={r['online_gen_queries']} online_raw={r['online_n_queries']} br={r['n_branches']} pr={r['pruned']}")
 
     # Repeat consistency between run1 and run2
     repeat_exact = None
@@ -676,9 +708,11 @@ def main() -> None:
         "device": args.device,
         "threads": args.threads,
         "n_calls": len(all_calls),
-        "d1_workload_exact": exact_matches,
+        "d1_workload_exact_gen": exact_gen_matches,
+        "d1_workload_exact_gen_pct": round(100.0 * exact_gen_matches / 28.0, 1),
+        "d1_workload_exact_raw": exact_raw_matches,
+        "d1_workload_exact_raw_pct": round(100.0 * exact_raw_matches / 28.0, 1),
         "d1_workload_within_2": near_matches,
-        "d1_workload_exact_pct": round(100.0 * exact_matches / 28.0, 1),
         "repeat_exact_pct": repeat_exact,
         "repeat_max_dq": repeat_max_dq,
         "all368_p50_ms": round(pct(ws1, 50) * 1000.0, 2),
