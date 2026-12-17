@@ -245,9 +245,14 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
     env["DISPLAY"] = env.get("DISPLAY") or ":1"
     env["ROS_LOG_DIR"] = f"/tmp/b3_ros_log_{tag}"
 
+    frozen_link = Path("/tmp/b3_frozen_src")
+    if frozen_link.is_symlink() or frozen_link.exists():
+        frozen_link.unlink()
+    frozen_link.symlink_to(FROZEN_TREE / "src")
+
     setup_cmd = (
         f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
-        f"export ROS_PACKAGE_PATH='{FROZEN_TREE}/src:/opt/ros/noetic/share'"
+        f"export CMAKE_PREFIX_PATH=/opt/ros/noetic ROS_PACKAGE_PATH=/tmp/b3_frozen_src:/opt/ros/noetic/share"
     )
     procs: List[subprocess.Popen] = []
     blocker = None
@@ -266,7 +271,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         # 2. Start frozen Gazebo 11 + frozen CARE arm + frozen JointGroupVelocityController + 8 ToF sensors
         p_gz = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/arm_description/launch/gazebo_velocity_control.launch' "
+             f"{setup_cmd} && exec roslaunch /tmp/b3_frozen_src/arm_description/launch/gazebo_velocity_control.launch "
              f"world_file:='{spec['world']}' gazebo_gui:=false use_rviz:=false "
              f"apply_initial_joint_overrides:=false enable_rgb:=false"],
             env=env, preexec_fn=os.setsid,
@@ -292,7 +297,11 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
         # 3. Start frozen tof_fusion_self_filter + frozen confidence_map + frozen joint_velocity_rate_limiter
         p_tof = subprocess.Popen(
-            ["bash", "-lc", f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/care_confidence_map/launch/tof_fusion_self_filter.launch'"],
+            ["bash", "-lc",
+             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/care_confidence_map/config/tof_fusion_self_filter.yaml /tof_fusion_self_filter && "
+             f"exec '{ROOT}/devel/lib/care_confidence_map/tof_fusion_self_filter_node' "
+             f"__name:=tof_fusion_self_filter "
+             f"_self_filter_urdf_file:=/tmp/b3_frozen_src/arm_description/urdf/Arm_with_self_filter_collision.urdf"],
             env=env, preexec_fn=os.setsid,
             stdout=(win_dir / "tof_fusion.log").open("w"), stderr=subprocess.STDOUT,
         )
@@ -300,18 +309,33 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
         p_map = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/care_confidence_map/launch/confidence_map.launch' "
-             f"config_file:='{FROZEN_TREE}/src/care_confidence_map/config/round12_diagnostic_prior.yaml' "
-             f"initialize_body_prior_once:=true"],
+             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/care_confidence_map/config/round12_diagnostic_prior.yaml /confidence_map_node && "
+             f"exec '{ROOT}/devel/lib/care_confidence_map/confidence_map_node' "
+             f"__name:=confidence_map_node "
+             f"_confidence_map/query_dedicated_queue:=true "
+             f"_current_body_prior/geometry_backend:=samples "
+             f"_current_body_prior/body_samples_file:=/tmp/b3_frozen_src/care_confidence_map/config/body_samples.yaml "
+             f"_current_body_prior/primitive_urdf_file:=/tmp/b3_frozen_src/arm_description/urdf/Arm_with_self_filter_collision.urdf"],
             env=env, preexec_fn=os.setsid,
             stdout=(win_dir / "confidence_map.log").open("w"), stderr=subprocess.STDOUT,
         )
         procs.append(p_map)
 
+        p_prior = subprocess.Popen(
+            ["bash", "-lc",
+             f"{setup_cmd} && exec /usr/bin/python3 -Bu '{ROOT}/devel/lib/care_confidence_map/initialize_body_prior_once.py' "
+             f"__name:=initial_body_prior_initializer "
+             f"_refresh_service:=/care_planner/confidence_map/refresh_body_prior "
+             f"_ready_topic:=/care_planner/confidence_map/initial_prior_ready"],
+            env=env, preexec_fn=os.setsid,
+            stdout=(win_dir / "body_prior.log").open("w"), stderr=subprocess.STDOUT,
+        )
+        procs.append(p_prior)
+
         p_lim = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && rosparam load '{FROZEN_TREE}/src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml' /joint_velocity_rate_limiter && "
-             f"exec /usr/bin/python3 -Bu '{FROZEN_TREE}/src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py' "
+             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml /joint_velocity_rate_limiter && "
+             f"exec /usr/bin/python3 -Bu /tmp/b3_frozen_src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py "
              f"__name:=joint_velocity_rate_limiter "
              f"_rate:=100.0 "
              f"_input_topic:=/care_planner/execution/tracker_velocity_desired "
@@ -366,8 +390,8 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
     finally:
         for p in reversed(procs):
             kill_pgrp(p)
-        # Ensure no stray gzserver/rosmaster on our port
-        subprocess.run(["bash", "-lc", "pkill -9 -f '13142|13242|gzserver' 2>/dev/null || true"])
+        # Ensure no stray gzserver/rosmaster remains
+        subprocess.run(["bash", "-lc", "pkill -9 -x gzserver 2>/dev/null || true; pkill -9 -x rosmaster 2>/dev/null || true"])
         subprocess.run(["rm", "-rf", f"/tmp/b3_ros_log_{tag}"])
         time.sleep(2.0)
 
