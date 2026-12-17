@@ -417,7 +417,7 @@ def main() -> None:
         max_branch_attempts=4,
         min_conservative_g=0.0,
         require_primitive_los=True,
-        allow_nominal_proposals=False,
+        allow_nominal_proposals=True,
         r1_bundle=(r1_model, r1_ckpt),
     )
     runtime.warmup()
@@ -509,13 +509,24 @@ def main() -> None:
                 opts["preference_reason"] = "all_points_above_z_threshold"
 
             hybrid = runtime.generate(pts_np, q_zero_np, branch_seed_row=q_seed_np, **opts)
+            final_q = hybrid["selected_q_vis"] if hybrid.get("accepted") else union_q_vis_np.tolist()
+            # Match online node's end-of-call selected_pose_measurement query audit (+1 query)
+            viscdf_query_audit.selected(
+                r1_model.full_model,
+                c["call_uid"],
+                c["call_uid"],
+                final_q,
+                pts_np,
+                int(hybrid.get("selected_sensor_id", -1)),
+                hybrid.get("selected_joint_mask"),
+                hybrid.get("selected_filter_receipt"),
+            )
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             wall_s = time.perf_counter() - t0
             n_total = cur_query_seq() - n0
             n_stage2 = n_total - n_stage1
 
-            final_q = hybrid["selected_q_vis"] if hybrid.get("accepted") else union_q_vis_np.tolist()
             rows.append({
                 "call_uid": c["call_uid"],
                 "dataset": c["dataset"],
@@ -636,10 +647,12 @@ def main() -> None:
         occ.snapshot_cost = w_sc
         body_path_probes = w_bp  # noqa: F841
         snapshot_cost = w_sc     # noqa: F841
-        # Wrap audit logger (QueryAudit.record)
-        if hasattr(viscdf_query_audit, "QueryAudit") and hasattr(viscdf_query_audit.QueryAudit, "record"):
-            orig_aw = viscdf_query_audit.QueryAudit.record
-            viscdf_query_audit.QueryAudit.record = wrap(orig_aw, "audit_rec")
+        # Wrap audit logger (QueryAudit.record & QueryAudit.selected)
+        if hasattr(viscdf_query_audit, "QueryAudit"):
+            if hasattr(viscdf_query_audit.QueryAudit, "record"):
+                viscdf_query_audit.QueryAudit.record = wrap(viscdf_query_audit.QueryAudit.record, "audit_rec")
+            if hasattr(viscdf_query_audit.QueryAudit, "selected"):
+                viscdf_query_audit.QueryAudit.selected = wrap(viscdf_query_audit.QueryAudit.selected, "audit_rec")
 
         # Profile all 368 calls under 'other' root
         enter("other")
