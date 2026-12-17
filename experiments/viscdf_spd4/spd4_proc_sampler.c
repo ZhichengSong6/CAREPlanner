@@ -1,7 +1,11 @@
 /*
- * SPD-4 S0 Ultra-Low-Overhead /proc Thread Sampler (compiled C, <0.01 cores at 20 Hz).
+ * SPD-4 S0 Ultra-Low-Overhead /proc Thread Sampler (compiled C, ~0.01 cores at 20 Hz).
  * Read-only external observation of /proc/<pid>/task/<tid>/{schedstat,stat,status}
  * and /proc/stat (procs_running at 10 Hz). Never touches or pauses the target process.
+ *
+ * Optimization: caches per-tid (run_ns, wait_ns, slices, state, cpu, v_sw, nv_sw, comm)
+ * and skips re-reading stat/status when schedstat is strictly unchanged and prev state != 'R'
+ * (a sleeping thread whose schedstat has not changed cannot have changed cpu/ctxt_switches).
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -40,6 +44,44 @@ static ssize_t read_small_file(const char *path, char *buf, size_t cap) {
     return n;
 }
 
+static ssize_t read_small_at(int dirfd, const char *rel, char *buf, size_t cap) {
+    int fd = openat(dirfd, rel, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0) return -1;
+    buf[n] = '\0';
+    return n;
+}
+
+#define CACHE_CAP 2048
+
+typedef struct {
+    int tid;
+    int valid;
+    unsigned long long run_ns;
+    unsigned long long wait_ns;
+    unsigned long long slices;
+    char state;
+    int cpu;
+    long v_sw;
+    long nv_sw;
+    char comm[32];
+} TidCache;
+
+static TidCache g_cache[CACHE_CAP];
+
+static TidCache *cache_get(int tid) {
+    unsigned idx = ((unsigned)tid * 2654435761u) & (CACHE_CAP - 1);
+    for (int p = 0; p < 16; p++) {
+        TidCache *c = &g_cache[(idx + (unsigned)p) & (CACHE_CAP - 1)];
+        if (!c->valid || c->tid == tid) {
+            return c;
+        }
+    }
+    return &g_cache[idx];
+}
+
 static int find_pid_by_substr(const char *substr, uid_t my_uid) {
     DIR *d = opendir("/proc");
     if (!d) return -1;
@@ -61,7 +103,6 @@ static int find_pid_by_substr(const char *substr, uid_t my_uid) {
             if (cmd[i] == '\0') cmd[i] = ' ';
         }
         cmd[n] = '\0';
-        /* Exclude bash wrappers or our own sampler */
         if (strstr(cmd, "spd4_proc_sampler") != NULL) continue;
         if (strstr(cmd, "bash -lc") != NULL) continue;
         if (strstr(cmd, substr) != NULL) {
@@ -92,59 +133,76 @@ static void sample_target_threads(FILE *out, int pid, uint64_t t_ns) {
     snprintf(tdir_path, sizeof(tdir_path), "/proc/%d/task", pid);
     DIR *d = opendir(tdir_path);
     if (!d) return;
+    int dfd = dirfd(d);
     struct dirent *de;
-    char fpath[256];
+    char rel[64];
     char buf[4096];
+
     while ((de = readdir(d)) != NULL) {
         if (!isdigit((unsigned char)de->d_name[0])) continue;
         int tid = atoi(de->d_name);
 
         /* 1. schedstat: run_ns wait_ns slices */
-        snprintf(fpath, sizeof(fpath), "/proc/%d/task/%d/schedstat", pid, tid);
-        if (read_small_file(fpath, buf, sizeof(buf)) <= 0) continue;
+        snprintf(rel, sizeof(rel), "%d/schedstat", tid);
+        if (read_small_at(dfd, rel, buf, sizeof(buf)) <= 0) continue;
         unsigned long long run_ns = 0, wait_ns = 0, slices = 0;
         if (sscanf(buf, "%llu %llu %llu", &run_ns, &wait_ns, &slices) < 2) continue;
 
-        /* 2. stat: comm, state, processor (field 39 -> 36th token after ') ') */
-        snprintf(fpath, sizeof(fpath), "/proc/%d/task/%d/stat", pid, tid);
-        if (read_small_file(fpath, buf, sizeof(buf)) <= 0) continue;
-        char *lp = strchr(buf, '(');
-        char *rp = strrchr(buf, ')');
-        if (!lp || !rp || rp <= lp) continue;
-        char comm[32];
-        size_t clen = (size_t)(rp - lp - 1);
-        if (clen >= sizeof(comm)) clen = sizeof(comm) - 1;
-        memcpy(comm, lp + 1, clen);
-        comm[clen] = '\0';
-        for (size_t i = 0; i < clen; i++) {
-            if (comm[i] == ' ' || comm[i] == '\t' || comm[i] == '\n') comm[i] = '_';
-        }
-        char *q = rp + 2;
-        char state = *q;
-        int cpu = -1;
-        int field = 0; /* 0=state (3rd overall), 36=processor (39th overall) */
-        while (*q) {
-            if (field == 36) {
-                cpu = (int)strtol(q, NULL, 10);
-                break;
-            }
-            while (*q && *q != ' ') q++;
-            while (*q == ' ') q++;
-            field++;
-        }
+        TidCache *c = cache_get(tid);
+        int unchanged = (c->valid && c->tid == tid &&
+                         c->run_ns == run_ns && c->wait_ns == wait_ns &&
+                         c->slices == slices && c->state != 'R');
 
-        /* 3. status: voluntary & nonvoluntary ctxt switches */
-        snprintf(fpath, sizeof(fpath), "/proc/%d/task/%d/status", pid, tid);
-        long v_sw = -1, nv_sw = -1;
-        if (read_small_file(fpath, buf, sizeof(buf)) > 0) {
-            char *vp = strstr(buf, "voluntary_ctxt_switches:");
-            if (vp) v_sw = strtol(vp + 24, NULL, 10);
-            char *nvp = strstr(buf, "nonvoluntary_ctxt_switches:");
-            if (nvp) nv_sw = strtol(nvp + 27, NULL, 10);
+        if (!unchanged) {
+            /* 2. stat: comm, state, processor (field 39 -> 36th token after ') ') */
+            snprintf(rel, sizeof(rel), "%d/stat", tid);
+            if (read_small_at(dfd, rel, buf, sizeof(buf)) <= 0) continue;
+            char *lp = strchr(buf, '(');
+            char *rp = strrchr(buf, ')');
+            if (!lp || !rp || rp <= lp) continue;
+            size_t clen = (size_t)(rp - lp - 1);
+            if (clen >= sizeof(c->comm)) clen = sizeof(c->comm) - 1;
+            memcpy(c->comm, lp + 1, clen);
+            c->comm[clen] = '\0';
+            for (size_t i = 0; i < clen; i++) {
+                if (c->comm[i] == ' ' || c->comm[i] == '\t' || c->comm[i] == '\n') c->comm[i] = '_';
+            }
+            char *q = rp + 2;
+            c->state = *q;
+            int cpu = -1;
+            int field = 0;
+            while (*q) {
+                if (field == 36) {
+                    cpu = (int)strtol(q, NULL, 10);
+                    break;
+                }
+                while (*q && *q != ' ') q++;
+                while (*q == ' ') q++;
+                field++;
+            }
+            c->cpu = cpu;
+
+            /* 3. status: voluntary & nonvoluntary ctxt switches */
+            snprintf(rel, sizeof(rel), "%d/status", tid);
+            long v_sw = -1, nv_sw = -1;
+            if (read_small_at(dfd, rel, buf, sizeof(buf)) > 0) {
+                char *vp = strstr(buf, "voluntary_ctxt_switches:");
+                if (vp) v_sw = strtol(vp + 24, NULL, 10);
+                char *nvp = strstr(buf, "nonvoluntary_ctxt_switches:");
+                if (nvp) nv_sw = strtol(nvp + 27, NULL, 10);
+            }
+            c->v_sw = v_sw;
+            c->nv_sw = nv_sw;
+            c->tid = tid;
+            c->valid = 1;
+            c->run_ns = run_ns;
+            c->wait_ns = wait_ns;
+            c->slices = slices;
         }
 
         fprintf(out, "T %llu %d %c %d %llu %llu %ld %ld %s\n",
-                (unsigned long long)t_ns, tid, state, cpu, run_ns, wait_ns, v_sw, nv_sw, comm);
+                (unsigned long long)t_ns, tid, c->state, c->cpu,
+                c->run_ns, c->wait_ns, c->v_sw, c->nv_sw, c->comm);
     }
     closedir(d);
 }
@@ -210,6 +268,7 @@ int main(int argc, char **argv) {
         if (target_pid <= 0 && match_str && (tick % 4 == 0)) {
             target_pid = find_pid_by_substr(match_str, my_uid);
             if (target_pid > 0) {
+                memset(g_cache, 0, sizeof(g_cache));
                 fprintf(out, "P %llu %d\n", (unsigned long long)now, target_pid);
             }
         }

@@ -151,30 +151,69 @@ def parse_s0_trace(
             cands = list(tid_arr.keys())
         main_tid = max(cands, key=lambda t: tid_in_call_run.get(t, 0.0)) if cands else -1
 
-    # Identify OpenMP / Torch worker threads:
-    # Persistent threads (alive across most calls, tid != main_tid, tid != target_pid) whose comm is
-    # 'python'/'pt_autograd*'/'gomp*' and whose in-call run_ns is concentrated during calls
-    # (excludes short-lived OcclusionReroute build_route threads and ROS subscriber threads active outside calls!)
+    # Identify OpenMP / Torch worker threads via persistence + tick-wise co-activity/correlation with main_tid
     omp_tids: List[int] = []
-    if call_wins and main_tid >= 0:
+    tid_corr: Dict[int, float] = {}
+    tid_coact: Dict[int, float] = {}
+    tid_delay: Dict[int, float] = {}
+    if call_wins and main_tid >= 0 and main_tid in tid_arr:
         c_min, c_max = min(a for a, _ in call_wins), max(b for _, b in call_wins)
-        tot_call_dur = sum((b - a) / 1e9 for a, b in call_wins)
+        m_ts = tid_arr[main_tid]["t"]
+        m_run = tid_arr[main_tid]["run"]
+        m_dr = np.maximum(0.0, np.diff(m_run))
+        m_active = (m_dr > 2e5)  # >0.2 ms in 50 ms tick
+        if len(m_active) >= 3:
+            m_active_pad = m_active.copy()
+            m_active_pad[1:] |= m_active[:-1]
+            m_active_pad[:-1] |= m_active[1:]
+        else:
+            m_active_pad = m_active
+
         for tid, a in tid_arr.items():
             if tid == main_tid or tid == target_pid:
                 continue
             comm = tid_comm.get(tid, "")
-            # Must persist until end of calls (OMP pool threads stay alive for process lifetime,
-            # unlike short-lived OcclusionReroute build_route threads)
-            persistent = (a["t"][-1] >= c_max - 1e9 and len(a["t"]) >= 10)
+            ts = a["t"]
+            tid_delay[tid] = float((ts[0] - m_ts[0]) / 1e9) if len(ts) and len(m_ts) else 0.0
+            # Tick-wise Δrun aligned to main_tid grid over overlap where tid is alive
+            alive = (m_ts[:-1] >= ts[0]) & (m_ts[1:] <= ts[-1]) if len(m_ts) >= 2 and len(ts) >= 2 else np.zeros(0, dtype=bool)
+            corr = 0.0
+            coact = 0.0
+            if np.sum(alive) >= 10:
+                t_interp = np.interp(m_ts, ts, a["run"])
+                t_dr = np.maximum(0.0, np.diff(t_interp))
+                t_sub = t_dr[alive]
+                m_sub = m_dr[alive]
+                s_t = float(np.sum(t_sub))
+                if s_t > 1e5:
+                    coact = float(np.sum(t_sub[m_active_pad[alive]]) / s_t)
+                    if np.std(t_sub) > 0 and np.std(m_sub) > 0:
+                        corr = float(np.corrcoef(t_sub, m_sub)[0, 1])
+            tid_corr[tid] = corr
+            tid_coact[tid] = coact
+
+            persistent = (ts[-1] >= c_max - 1e9 and len(ts) >= 10)
             if not persistent:
                 continue
             inc_r = tid_in_call_run.get(tid, 0.0)
-            tot_r = max(1e-9, tid_total_run.get(tid, 0.0))
-            # OpenMP / autograd worker: either comm starts with pt_autograd/gomp, OR python thread active >=35% inside calls
+            tot_r = tid_total_run.get(tid, 0.0)
             if comm.startswith(("pt_autograd", "gomp", "omp")):
                 omp_tids.append(tid)
-            elif comm in ("python", "python3") and inc_r >= 0.01 * max(0.1, tot_call_dur) and (inc_r / tot_r) >= 0.35:
-                omp_tids.append(tid)
+            elif force_main_tid is not None:
+                # Standalone S2 process: no ROS subscriber threads; any active sibling python thread is OMP worker
+                if comm in ("python", "python3") and tot_r >= 0.001:
+                    omp_tids.append(tid)
+            else:
+                # Online ROS node: libgomp worker is lazily spawned after main_tid, persists to end,
+                # and runs in lockstep with main_tid (high co-activity & positive correlation)
+                if (
+                    comm in ("python", "python3")
+                    and tid_delay[tid] >= 0.2
+                    and coact >= 0.85
+                    and corr >= 0.35
+                    and inc_r >= 0.01
+                ):
+                    omp_tids.append(tid)
 
     # Per-call 3-way split + P/E-core split + OMP worker + MLP forward ms
     per_call = []
@@ -294,6 +333,9 @@ def parse_s0_trace(
             "in_call_run_s": round(tid_in_call_run.get(t, 0.0), 4),
             "total_run_s": round(tid_total_run.get(t, 0.0), 4),
             "span_s": round(tid_span_s.get(t, 0.0), 2),
+            "spawn_delay_s": round(tid_delay.get(t, 0.0), 2),
+            "coact": round(tid_coact.get(t, 0.0), 3),
+            "corr": round(tid_corr.get(t, 0.0), 3),
             "is_main": (t == main_tid),
             "is_omp": (t in omp_tids),
         }
