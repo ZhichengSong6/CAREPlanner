@@ -159,6 +159,74 @@ def kill_pgrp(p: subprocess.Popen | None) -> None:
             pass
 
 
+def parse_world_info(world_path: Path) -> Dict[str, Any]:
+    """Parse static boxes and ground_plane_z from a .world file matching cube_inputs32.source_world."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(world_path).getroot()
+    boxes = []
+    for model in root.findall("./world/model"):
+        pose = np.fromstring(model.findtext("pose", "0 0 0 0 0 0"), sep=" ")
+        for link in model.findall("link"):
+            local = np.fromstring(link.findtext("pose", "0 0 0 0 0 0"), sep=" ")
+            for col in link.findall("collision"):
+                cp = np.fromstring(col.findtext("pose", "0 0 0 0 0 0"), sep=" ")
+                sz = col.findtext("geometry/box/size")
+                if sz is not None:
+                    boxes.append({
+                        "name": f"{model.get('name')}/{link.get('name')}",
+                        "center": (pose[:3] + local[:3] + cp[:3]).tolist(),
+                        "size": np.fromstring(sz, sep=" ").tolist(),
+                    })
+    includes = [i.findtext("uri") for i in root.findall("./world/include")]
+    return {
+        "path": world_path,
+        "world": str(world_path),
+        "sha256": sha256_file(world_path),
+        "boxes": boxes,
+        "ground_plane_z": 0.0 if "model://ground_plane" in includes else None,
+    }
+
+
+def synthesize_round12_prior_yaml(dst: Path) -> Path:
+    """Synthesize exact Round 39 round12_diagnostic_prior.yaml (same formula as round12_runtime.install_diagnostic_prior)."""
+    import yaml
+    modern = ROOT / "outputs/r1_unknown_task_lookahead_20261117/graduated_initial_prior_100mm_map.yaml"
+    frozen_static = FROZEN_TREE / "src/care_confidence_map/config/confidence_map_static_box_ray.yaml"
+    settings = yaml.safe_load(modern.read_text())
+    radii = yaml.safe_load(frozen_static.read_text())["current_body_prior"]["link_inflation_radius"]
+    settings["current_body_prior"]["link_inflation_radius"] = radii
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(yaml.safe_dump(settings))
+    return dst
+
+
+def prepare_isolated_frozen_env() -> tuple[str, Path]:
+    """Create read-only symlinks in /tmp so frozen .launch files run directly via roslaunch
+    with zero duplicate packages and full access to compiled C++ binaries."""
+    frozen_link = Path("/tmp/b3_frozen_src")
+    if frozen_link.is_symlink() or frozen_link.exists():
+        frozen_link.unlink()
+    frozen_link.symlink_to(FROZEN_TREE / "src")
+
+    devel_only = Path("/tmp/b3_devel_only")
+    devel_only.mkdir(parents=True, exist_ok=True)
+    (devel_only / ".catkin").write_text("")
+    lib_link = devel_only / "lib"
+    if lib_link.is_symlink() or lib_link.exists():
+        lib_link.unlink()
+    lib_link.symlink_to(ROOT / "devel/lib")
+
+    prior_yaml = synthesize_round12_prior_yaml(Path("/tmp/b3_round12_prior.yaml"))
+    setup_cmd = (
+        f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
+        f"export CMAKE_PREFIX_PATH=/tmp/b3_devel_only:/opt/ros/noetic "
+        f"ROS_PACKAGE_PATH=/tmp/b3_frozen_src:/opt/ros/noetic/share "
+        f"CARE_DIAGNOSTIC_PRIOR_CELL_FILTER='{STUDY}/612_round14/matched_prior_1227.json' "
+        f"CARE_TOF_NEAR_GUARD=true CARE_TOF_RENDER_NEAR=0.02"
+    )
+    return setup_cmd, prior_yaml
+
+
 def verify_forensics_readability(win_dir: Path, spec: Dict[str, Any], node_status: Dict[str, Any]) -> Dict[str, Any]:
     """Verify frozen safety forensics stack (physical_clearance.Geometry + cube_measure32 + reference CSV)
     cleanly reads this B3 window's outputs."""
@@ -192,7 +260,7 @@ def verify_forensics_readability(win_dir: Path, spec: Dict[str, Any], node_statu
     q_all = np.ascontiguousarray(sub["states"][:, :7], dtype=np.float64)
     stride = max(1, len(q_all) // 400)
     q_eval = np.ascontiguousarray(q_all[::stride], dtype=np.float64)
-    world_info = {"path": Path(spec["world"]), "sha256": spec["world_sha256"]}
+    world_info = parse_world_info(Path(spec["world"]))
     geom = Geometry()
     objects, values, links = geom.distances(q_eval, world_info)
     i, j = np.unravel_index(values.argmin(), values.shape)
@@ -245,15 +313,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
     env["DISPLAY"] = env.get("DISPLAY") or ":1"
     env["ROS_LOG_DIR"] = f"/tmp/b3_ros_log_{tag}"
 
-    frozen_link = Path("/tmp/b3_frozen_src")
-    if frozen_link.is_symlink() or frozen_link.exists():
-        frozen_link.unlink()
-    frozen_link.symlink_to(FROZEN_TREE / "src")
-
-    setup_cmd = (
-        f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
-        f"export CMAKE_PREFIX_PATH=/opt/ros/noetic ROS_PACKAGE_PATH=/tmp/b3_frozen_src:/opt/ros/noetic/share"
-    )
+    setup_cmd, prior_yaml = prepare_isolated_frozen_env()
     procs: List[subprocess.Popen] = []
     blocker = None
 
@@ -295,13 +355,10 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
             blocker = "gazebo_joint_states_timeout"
             raise RuntimeError(blocker)
 
-        # 3. Start frozen tof_fusion_self_filter + frozen confidence_map + frozen joint_velocity_rate_limiter
+        # 3. Launch frozen tof_fusion_self_filter.launch & confidence_map.launch identically to Round 39 F3a'
         p_tof = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/care_confidence_map/config/tof_fusion_self_filter.yaml /tof_fusion_self_filter && "
-             f"exec '{ROOT}/devel/lib/care_confidence_map/tof_fusion_self_filter_node' "
-             f"__name:=tof_fusion_self_filter "
-             f"_self_filter_urdf_file:=/tmp/b3_frozen_src/arm_description/urdf/Arm_with_self_filter_collision.urdf"],
+             f"{setup_cmd} && exec roslaunch care_confidence_map tof_fusion_self_filter.launch"],
             env=env, preexec_fn=os.setsid,
             stdout=(win_dir / "tof_fusion.log").open("w"), stderr=subprocess.STDOUT,
         )
@@ -309,28 +366,15 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
         p_map = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/care_confidence_map/config/round12_diagnostic_prior.yaml /confidence_map_node && "
-             f"exec '{ROOT}/devel/lib/care_confidence_map/confidence_map_node' "
-             f"__name:=confidence_map_node "
-             f"_confidence_map/query_dedicated_queue:=true "
-             f"_current_body_prior/geometry_backend:=samples "
-             f"_current_body_prior/body_samples_file:=/tmp/b3_frozen_src/care_confidence_map/config/body_samples.yaml "
-             f"_current_body_prior/primitive_urdf_file:=/tmp/b3_frozen_src/arm_description/urdf/Arm_with_self_filter_collision.urdf"],
+             f"{setup_cmd} && exec roslaunch care_confidence_map confidence_map.launch "
+             f"config_file:='{prior_yaml}' "
+             f"body_prior_geometry_backend:=primitive "
+             f"query_dedicated_queue:=true "
+             f"initialize_body_prior_once:=true"],
             env=env, preexec_fn=os.setsid,
             stdout=(win_dir / "confidence_map.log").open("w"), stderr=subprocess.STDOUT,
         )
         procs.append(p_map)
-
-        p_prior = subprocess.Popen(
-            ["bash", "-lc",
-             f"{setup_cmd} && exec /usr/bin/python3 -Bu '{ROOT}/devel/lib/care_confidence_map/initialize_body_prior_once.py' "
-             f"__name:=initial_body_prior_initializer "
-             f"_refresh_service:=/care_planner/confidence_map/refresh_body_prior "
-             f"_ready_topic:=/care_planner/confidence_map/initial_prior_ready"],
-            env=env, preexec_fn=os.setsid,
-            stdout=(win_dir / "body_prior.log").open("w"), stderr=subprocess.STDOUT,
-        )
-        procs.append(p_prior)
 
         p_lim = subprocess.Popen(
             ["bash", "-lc",
@@ -399,6 +443,9 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
     node_status = json.loads(status_p.read_text()) if status_p.is_file() else {}
     forensics = verify_forensics_readability(win_dir, spec, node_status) if node_status else {"readable": False, "error": "no_node_status"}
 
+    # Measure raw window disk footprint before cleanup (for C1 comparison projection)
+    raw_window_bytes = sum(f.stat().st_size for f in win_dir.rglob("*") if f.is_file())
+
     # Clean transient physics.bin & verbose logs to keep disk flat <= 92 GB (retain summary + forensics JSON)
     for fn in ("physics.bin", "low_level_reference_state.csv", "gazebo.log", "tof_fusion.log", "confidence_map.log", "roscore.log"):
         (win_dir / fn).unlink(missing_ok=True)
@@ -427,6 +474,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         "window_s_budget": window_s,
         "passed": passed,
         "blocker": blocker or "无",
+        "raw_window_mb": round(raw_window_bytes / 1e6, 2),
         "checks": {
             "startup_ok": startup_ok,
             "perception_ok": perception_ok,
@@ -443,18 +491,177 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         f"B3_DONE {tag} | passed={passed} blocker={rec['blocker']} | "
         f"js={node_status.get('js_msgs')} perc={node_status.get('perception_msgs')} "
         f"disp={node_status.get('max_disp_rad')}rad stop={node_status.get('stop_reason')} "
-        f"forensics={forensics_ok} (fcl_min={forensics.get('fcl_min_obj_mm')}mm) disk_v2={d_post:.3f}GB",
+        f"forensics={forensics_ok} (fcl_min={forensics.get('fcl_min_obj_mm')}mm, maps={forensics.get('map_snapshots_count')}) "
+        f"raw={rec['raw_window_mb']}MB disk_v2={d_post:.3f}GB",
         flush=True,
     )
     return rec
+
+
+def check_rosparam_diff() -> Dict[str, Any]:
+    """Compare /confidence_map_node rosparam dump of B3 confidence_map.launch vs frozen R39 F3a'
+    phaseC4_4_verified_regime_planner.launch. Must have 0 diffs."""
+    import yaml
+    setup_cmd, prior_yaml = prepare_isolated_frozen_env()
+
+    def dump_conf_params(launch_cmd: str) -> Dict[str, Any]:
+        out = subprocess.check_output(
+            ["bash", "-lc", f"{setup_cmd} && roslaunch --dump-params {launch_cmd}"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+        all_p = yaml.safe_load(out) or {}
+        return {k: v for k, v in all_p.items() if k.startswith("/confidence_map_node/") or k.startswith("/initial_body_prior_initializer/")}
+
+    r39_ref = dump_conf_params(
+        f"egocentric_arm_planner phaseC4_4_verified_regime_planner.launch "
+        f"confidence_map_config_file:='{prior_yaml}' "
+        f"confidence_query_dedicated_queue:=true "
+        f"body_prior_geometry_backend:=primitive "
+        f"geometry_backend:=primitive "
+        f"tof_fusion_enabled:=true"
+    )
+    b3_cur = dump_conf_params(
+        f"care_confidence_map confidence_map.launch "
+        f"config_file:='{prior_yaml}' "
+        f"body_prior_geometry_backend:=primitive "
+        f"query_dedicated_queue:=true "
+        f"initialize_body_prior_once:=true"
+    )
+    diffs = {}
+    for k in sorted(set(r39_ref) | set(b3_cur)):
+        if r39_ref.get(k) != b3_cur.get(k):
+            diffs[k] = {"r39_ref": r39_ref.get(k), "b3": b3_cur.get(k)}
+    res = {
+        "r39_ref_param_count": len(r39_ref),
+        "b3_param_count": len(b3_cur),
+        "diff_count": len(diffs),
+        "diffs": diffs,
+        "passed": len(r39_ref) > 20 and len(diffs) == 0,
+    }
+    (OUT_B3 / "C0_rosparam_diff.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    print("C0_ROSPARAM_DIFF:", json.dumps(res, indent=2, ensure_ascii=False), flush=True)
+    return res
+
+
+def run_nosim_dry_run() -> Dict[str, Any]:
+    """Full-chain no-Gazebo dry run: roscore + confidence_map.launch + limiter + recorder +
+    synthetic joint_states/ToF/map publisher -> borelli_2024 & renz_nbt -> verify_forensics_readability."""
+    setup_cmd, prior_yaml = prepare_isolated_frozen_env()
+    dry_dir = Path("/tmp/b3_nosim_dry_run")
+    if dry_dir.exists():
+        import shutil
+        shutil.rmtree(dry_dir, ignore_errors=True)
+    dry_dir.mkdir(parents=True)
+    rec_script = dry_dir / "_rec.py"
+    write_forensics_recorder_script(rec_script)
+
+    # Tiny synthetic publisher simulating /care_arm/joint_states + ToF + confidence_map/points (no Gazebo)
+    synth_script = dry_dir / "_synth.py"
+    synth_script.write_text(r'''#!/usr/bin/env python3
+import time, numpy as np, rospy
+import sensor_msgs.point_cloud2 as pc2
+from sensor_msgs.msg import JointState, PointCloud2, PointField
+from std_msgs.msg import Float64MultiArray, Header
+
+JOINT_NAMES = ["joint1","joint2","joint3","joint4","wrist_joint1","wrist_joint2","wrist_joint3"]
+rospy.init_node("b3_nosim_synth")
+q = np.zeros(7, dtype=np.float64)
+qd = np.zeros(7, dtype=np.float64)
+def cmd_cb(msg):
+    global qd
+    if len(msg.data) == 7:
+        qd = np.clip(np.asarray(msg.data, dtype=np.float64), -1.0, 1.0)
+rospy.Subscriber("/care_arm/arm_group_velocity_controller/command", Float64MultiArray, cmd_cb, queue_size=1)
+pub_js = rospy.Publisher("/care_arm/joint_states", JointState, queue_size=5)
+pub_tof = rospy.Publisher("/care_planner/perception/tof_fused_filtered", PointCloud2, queue_size=1)
+pub_map = rospy.Publisher("/care_planner/confidence_map/points", PointCloud2, queue_size=1)
+fields_co = [
+    PointField("x", 0, PointField.FLOAT32, 1), PointField("y", 4, PointField.FLOAT32, 1),
+    PointField("z", 8, PointField.FLOAT32, 1), PointField("confidence", 12, PointField.FLOAT32, 1),
+    PointField("occupancy", 16, PointField.FLOAT32, 1),
+]
+rate = rospy.Rate(50.0)
+k = 0
+while not rospy.is_shutdown():
+    q = np.clip(q + 0.02 * qd, -3.0, 3.0)
+    h = Header(stamp=rospy.Time.now(), frame_id="base_link")
+    pub_js.publish(JointState(header=h, name=JOINT_NAMES, position=q.tolist(), velocity=qd.tolist()))
+    if k % 5 == 0:
+        pub_tof.publish(pc2.create_cloud_xyz32(h, [[0.55, 0.25, 0.45], [0.60, 0.25, 0.50]]))
+        pub_map.publish(pc2.create_cloud(h, fields_co, [[0.1, 0.0, 0.3, 0.9, 0.1], [0.55, 0.25, 0.45, 0.9, 0.9]]))
+    k += 1
+    rate.sleep()
+''')
+
+    spec = load_dev_scene_spec(4)
+    port_ros = 13143
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ROS_MASTER_URI=f"http://127.0.0.1:{port_ros}", ROS_LOG_DIR="/tmp/b3_dry_roslog")
+    procs = []
+    method_results = {}
+    try:
+        p_core = subprocess.Popen(["bash", "-lc", f"{setup_cmd} && exec roscore -p {port_ros}"], env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(p_core); time.sleep(2.0)
+        p_lim = subprocess.Popen(
+            ["bash", "-lc",
+             f"{setup_cmd} && rosparam load /tmp/b3_frozen_src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml /joint_velocity_rate_limiter && "
+             f"exec /usr/bin/python3 -Bu /tmp/b3_frozen_src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py "
+             f"__name:=joint_velocity_rate_limiter _rate:=100.0 _input_topic:=/care_planner/execution/tracker_velocity_desired "
+             f"_output_topic:=/care_arm/arm_group_velocity_controller/command _input_timeout:=0.25"],
+            env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        procs.append(p_lim)
+        p_syn = subprocess.Popen(["bash", "-lc", f"{setup_cmd} && exec /usr/bin/python3 -Bu '{synth_script}'"], env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(p_syn); time.sleep(2.0)
+
+        for meth in SMOKE_METHODS:
+            mdir = dry_dir / meth
+            mdir.mkdir(parents=True, exist_ok=True)
+            p_rec = subprocess.Popen(["bash", "-lc", f"{setup_cmd} && exec /usr/bin/python3 -Bu '{rec_script}' '{mdir}'"], env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+            ns = EXT_DIR / ("borelli_2024/b3_borelli_ros_node.py" if meth == "borelli_2024" else "renz_nbt/b3_nbt_ros_node.py")
+            p_nd = subprocess.Popen(
+                ["bash", "-lc", f"{setup_cmd} && exec /usr/bin/python3 -Bu '{ns}' --q-goal '{json.dumps(spec['q_goal_eval'])}' --out-dir '{mdir}' --window-s 3.0"],
+                env=env, preexec_fn=os.setsid, stdout=(mdir / "node.log").open("w"), stderr=subprocess.STDOUT,
+            )
+            p_nd.wait(timeout=30.0)
+            os.killpg(os.getpgid(p_rec.pid), signal.SIGINT)
+            p_rec.wait(timeout=6.0)
+            st = json.loads((mdir / "smoke_node_status.json").read_text()) if (mdir / "smoke_node_status.json").is_file() else {}
+            fo = verify_forensics_readability(mdir, spec, st) if st else {"readable": False}
+            ok = bool(st.get("js_msgs", 0) > 10 and st.get("perception_msgs", 0) > 0 and st.get("max_disp_rad", 0) > 0.05 and st.get("stopped_cleanly") and fo.get("readable"))
+            method_results[meth] = {"passed": ok, "node_status": st, "forensics": fo}
+    finally:
+        for p in reversed(procs):
+            kill_pgrp(p)
+        subprocess.run(["rm", "-rf", "/tmp/b3_dry_roslog", str(dry_dir)])
+
+    res = {"passed": all(v["passed"] for v in method_results.values()), "methods": method_results}
+    (OUT_B3 / "C0_nosim_dry_run.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    print("C0_NOSIM_DRY_RUN:", json.dumps({k: v["passed"] for k, v in method_results.items()}), "ALL_PASS:", res["passed"], flush=True)
+    return res
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", type=str, default=None, help="Comma-separated tags like b3_sc04_borelli_2024")
     ap.add_argument("--window-s", type=float, default=60.0)
+    ap.add_argument("--check-rosparam", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     OUT_B3.mkdir(parents=True, exist_ok=True)
+    if args.check_rosparam:
+        r = check_rosparam_diff()
+        if not r["passed"]:
+            raise SystemExit(1)
+        if not args.dry_run and not args.only:
+            return
+    if args.dry_run:
+        r = run_nosim_dry_run()
+        if not r["passed"]:
+            raise SystemExit(1)
+        if not args.only:
+            return
     only_set = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
 
     results = []
@@ -464,7 +671,7 @@ def main() -> None:
             if only_set and tag not in only_set:
                 continue
             res_p = OUT_B3 / tag / "b3_smoke_result.json"
-            if res_p.is_file() and json.loads(res_p.read_text()).get("passed"):
+            if (not args.force) and res_p.is_file() and json.loads(res_p.read_text()).get("passed"):
                 print(f"SKIP already passed {tag}", flush=True)
                 results.append(json.loads(res_p.read_text()))
                 continue
