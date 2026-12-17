@@ -168,8 +168,10 @@ def run_window_d2(w: Dict[str, Any]) -> Dict[str, Any]:
     env["CARE_TOF_NEAR_GUARD"] = "true"
     env["CARE_FIXED_MASK_FILE"] = str(STUDY / "612_round11/b/phase_e_fixed_mount_voxels.json")
     env["CARE_DIAGNOSTIC_PRIOR_CELL_FILTER"] = str(STUDY / "612_round14/matched_prior_1227.json")
+    frozen_lib = str(ROOT / ".runtime_tmp/c629_build/frozen_recovered")
+    env["LD_LIBRARY_PATH"] = frozen_lib + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
 
-    ros_setup = f"source /opt/ros/noetic/setup.bash && source {FROZEN_TREE}/devel/setup.bash"
+    ros_setup = f"source /opt/ros/noetic/setup.bash && source {ROOT}/devel/setup.bash"
     procs: List[subprocess.Popen] = []
     try:
         # 1. Start private roscore
