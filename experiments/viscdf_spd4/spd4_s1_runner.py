@@ -426,7 +426,14 @@ def run_slot(slot: int) -> None:
         if rt_dir.exists() and rt_dir.parent == ROOT / ".runtime_tmp":
             shutil.rmtree(rt_dir, ignore_errors=True)
         if wdir.is_dir():
-            shutil.rmtree(wdir, ignore_errors=True)
+            # Keep only 1 KB launch_classification.json so launcher34 pending check stays 0; delete all raw streams
+            for child in list(wdir.iterdir()):
+                if child.name == "launch_classification.json":
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
         for extra_dir in (SIM_OUT / "contacts" / tag, SIM_OUT / "windows/timing" / tag, SIM_OUT / "SAFETY" / f"{tag}.json"):
             if extra_dir.is_dir():
                 shutil.rmtree(extra_dir, ignore_errors=True)
