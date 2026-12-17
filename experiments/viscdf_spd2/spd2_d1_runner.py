@@ -270,16 +270,13 @@ def inject_pyspy_into_ephemeral(record: Dict[str, Any], prof_dir: Path) -> Dict[
         raise RuntimeError(f"Expected unique waypoint launch anchor in {sh}, got {txt.count(anchor)}")
     ct_path = prof_dir / "pyspy_chrometrace.json"
     meta_path = prof_dir / "pyspy_meta.json"
-    meta_cmd = (
-        f"python3 -c \"import json,time; open({str(meta_path)!r},'w').write("
-        f"json.dumps({{'t0_mono_ns':time.monotonic_ns(),'t0_wall_ns':time.time_ns()}}))\"; "
-    )
+    wrapper_sh = CODE_SPD2 / "pyspy_exec_wrapper.sh"
     wrapped = (
-        f"{meta_cmd}exec {PYSPY_BIN} record --nonblocking --idle --threads -r 100 "
-        f"-f chrometrace -o {ct_path} -- "
+        f"exec bash {wrapper_sh} {meta_path} {ct_path} "
         f"python -u src/care_visibility_cdf/scripts/vbc_deadline_waypoint_online_node.py"
     )
     sh.write_text(txt.replace(anchor, wrapped, 1))
+    subprocess.run(["bash", "-n", str(sh)], check=True)
     return {
         "pyspy_bin": str(PYSPY_BIN),
         "chrometrace_raw": str(ct_path),
