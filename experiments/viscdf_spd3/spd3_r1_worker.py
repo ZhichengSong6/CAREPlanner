@@ -45,6 +45,20 @@ from observation_task_rejoin import task_rejoin_context
 from occupied_occlusion import RouteProposer
 from per_sensor_visibility_runtime import PerSensorVisibilityRuntime
 
+# Resolve frozen libknown_ground.so from native_F3ap_scope2.json (9d209126...) without touching frozen tree
+import ctypes as _ct
+_FROZEN_KNOWN_GROUND_SO = str(ROOT / ".runtime_tmp/c629_build/frozen_recovered/libknown_ground.so")
+_orig_cdll = _ct.CDLL
+
+
+def _patched_cdll(name, *args, **kwargs):
+    if isinstance(name, str) and name.endswith("libknown_ground.so") and not os.path.exists(name):
+        name = _FROZEN_KNOWN_GROUND_SO
+    return _orig_cdll(name, *args, **kwargs)
+
+
+_ct.CDLL = _patched_cdll
+
 DEFAULT_Q_MIN = [-2.617, -1.570, -2.094, -2.094, -3.141, -1.570, -3.141]
 DEFAULT_Q_MAX = [2.617, 1.570, 2.094, 2.094, 3.141, 1.570, 3.141]
 

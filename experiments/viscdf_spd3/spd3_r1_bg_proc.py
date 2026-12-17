@@ -26,6 +26,19 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from occupied_occlusion import RouteProposer
 
+import ctypes as _ct
+_FROZEN_KNOWN_GROUND_SO = str(ROOT / ".runtime_tmp/c629_build/frozen_recovered/libknown_ground.so")
+_orig_cdll = _ct.CDLL
+
+
+def _patched_cdll(name, *args, **kwargs):
+    if isinstance(name, str) and name.endswith("libknown_ground.so") and not os.path.exists(name):
+        name = _FROZEN_KNOWN_GROUND_SO
+    return _orig_cdll(name, *args, **kwargs)
+
+
+_ct.CDLL = _patched_cdll
+
 DEFAULT_Q_MIN = np.asarray([-2.617, -1.570, -2.094, -2.094, -3.141, -1.570, -3.141], dtype=float)
 DEFAULT_Q_MAX = np.asarray([2.617, 1.570, 2.094, 2.094, 3.141, 1.570, 3.141], dtype=float)
 
