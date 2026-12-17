@@ -37,6 +37,7 @@ from care_confidence_map.srv import (
 from observation_corridor_cost import BoundedCorridorQuery, body_path_probes, paired_legacy_corridor_costs, snapshot_cost
 from observation_task_rejoin import task_rejoin_context
 from per_sensor_visibility_runtime import PerSensorVisibilityRuntime
+from candidate_replacement_runtime import high_witness_sensor_preference
 
 DEFAULT_Q_MIN = [-2.617, -1.570, -2.094, -2.094, -3.141, -1.570, -3.141]
 DEFAULT_Q_MAX = [2.617, 1.570, 2.094, 2.094, 3.141, 1.570, 3.141]
@@ -232,8 +233,13 @@ def main() -> None:
         rejoin["paired_corridor_evaluator"] = task_legacy_corridor_pair
         rejoin["corridor_pair_kind"] = "legacy_common_snapshot"
 
-        # 3) Exact frozen PerSensorVisibilityRuntime.generate()
-        hybrid = runtime.generate(pts_np, q_zero, branch_seed_row=branch_seed, task_rejoin=rejoin)
+        # 3) Exact frozen PerSensorVisibilityRuntime.generate() with exact online high_witness_sensor_preference
+        gen_opts: Dict[str, Any] = {"task_rejoin": rejoin}
+        preferred = high_witness_sensor_preference(pts_np, True, 0.85)
+        if preferred:
+            gen_opts["preferred_sensor_ids"] = preferred
+            gen_opts["preference_reason"] = "all_points_above_z_threshold"
+        hybrid = runtime.generate(pts_np, q_zero, branch_seed_row=branch_seed, **gen_opts)
         call_wall_s = time.perf_counter() - t_call0
 
         # Wait up to 30ms for any in-flight BoundedCorridorQuery daemon thread to log its RTT
