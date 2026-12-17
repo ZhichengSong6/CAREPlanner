@@ -192,6 +192,13 @@ def apply_f3ap_f_overlay(record: Dict[str, Any]) -> None:
     )
 
 
+def cat_case_num(layout: int) -> int:
+    for w in json.loads(DEV_CATALOG.read_text())["windows"]:
+        if int(w["layout"]) == int(layout):
+            return int(w["case"])
+    raise KeyError(layout)
+
+
 def run_slot(slot: int) -> None:
     activate()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -234,12 +241,45 @@ def run_slot(slot: int) -> None:
         OUT=SIM_OUT,
     )
     m.require_scope()
-    record, row = m.prep("FAST1_DEV", slot, 1)
-    tag = record["tag"]
-    if spec["cfg"] == "F3ap_F":
-        apply_f3ap_f_overlay(record)
-
-    m.inherited_runner(row, tag).run("FAST1_DEV", slot, 1)
+    record = row = tag = None
+    for attempt in (1, 2):
+        # Skip an already-failed un-armed attempt if present in starts.jsonl
+        starts_p = SIM_OUT / "windows/starts.jsonl"
+        cand_tag = f"c642{spec['group']}{int(cat_case_num(spec['layout'])):03d}e{attempt}"
+        if starts_p.is_file() and any(json.loads(l).get("tag") == cand_tag for l in starts_p.read_text().splitlines() if l.strip()):
+            continue
+        record, row = m.prep("FAST1_DEV", slot, attempt)
+        tag = record["tag"]
+        if spec["cfg"] == "F3ap_F":
+            apply_f3ap_f_overlay(record)
+        try:
+            m.inherited_runner(row, tag).run("FAST1_DEV", slot, attempt)
+            break
+        except Exception as exc:
+            cls_p = SIM_OUT / "windows" / tag / "launch_classification.json"
+            armed = True
+            if cls_p.is_file():
+                armed = int(json.loads(cls_p.read_text()).get("arm_count", 1)) > 0
+            if armed or attempt == 2:
+                raise
+            print(f"PREARM_FLAKE_RETRY slot={slot} tag={tag} attempt={attempt}: {exc}", flush=True)
+            # Clean failed un-armed binaries, retain launch_classification.json
+            rt_dir = Path(record["folder"])
+            if rt_dir.exists() and rt_dir.parent == ROOT / ".runtime_tmp":
+                shutil.rmtree(rt_dir, ignore_errors=True)
+            wdir_fail = SIM_OUT / "windows" / tag
+            if wdir_fail.is_dir():
+                for ch in list(wdir_fail.iterdir()):
+                    if ch.name == "launch_classification.json":
+                        continue
+                    if ch.is_dir():
+                        shutil.rmtree(ch, ignore_errors=True)
+                    else:
+                        ch.unlink(missing_ok=True)
+            for ex in (SIM_OUT / "contacts" / tag, SIM_OUT / "windows/timing" / tag):
+                if ex.is_dir():
+                    shutil.rmtree(ex, ignore_errors=True)
+    assert tag is not None, f"Exhausted attempts for slot={slot}"
 
     wdir = SIM_OUT / "windows" / tag
     from p3_filter_history37 import enable as enable_p3_filter_history
