@@ -106,7 +106,12 @@ def load_all_28_d1_calls() -> List[Dict[str, Any]]:
 
 def find_r1_checkpoint() -> Path:
     p0 = STUDY / "viscdf_spd1/P0/p0_facts.json"
-    return Path(json.loads(p0.read_text())["checkpoint_path"])
+    if p0.is_file():
+        cp = Path(json.loads(p0.read_text())["checkpoint_path"])
+        if cp.is_file():
+            return cp
+    d1_pt = next((STUDY / "viscdf_spd2/D1").glob("c642*/projector_traces/*.json"))
+    return Path(json.loads(d1_pt.read_text())["per_sensor_hybrid"]["config"]["checkpoint"])
 
 
 def main() -> None:
