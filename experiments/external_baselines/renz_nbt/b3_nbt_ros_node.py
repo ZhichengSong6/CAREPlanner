@@ -38,12 +38,23 @@ VISCDF_PY = "/home/zhicheng/miniconda3/envs/viscdf/bin/python"
 
 
 class RenzNBTRosNode:
-    def __init__(self, q_goal_eval: np.ndarray, out_dir: Path, window_s: float = 60.0) -> None:
+    def __init__(
+        self,
+        q_goal_eval: np.ndarray,
+        out_dir: Path,
+        window_s: float = 60.0,
+        unknown_mode: str = "A",
+        tof_mode: str = "A",
+        poi_mode: str = "A",
+    ) -> None:
         self.q_goal = np.asarray(q_goal_eval, dtype=np.float64).reshape(7)
         _, T_ee_g, _, _ = fk_np(self.q_goal)
         self.poi_world = T_ee_g[:3, 3].copy()
         self.out_dir = Path(out_dir)
         self.window_s = float(window_s)
+        self.unknown_mode = str(unknown_mode).upper()
+        self.tof_mode = str(tof_mode).upper()
+        self.poi_mode = str(poi_mode).upper()
 
         self.lock = threading.Lock()
         self.q_cur: Optional[np.ndarray] = None
@@ -65,7 +76,12 @@ class RenzNBTRosNode:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         env.pop("PYTHONPATH", None)
         self.worker = subprocess.Popen(
-            [VISCDF_PY, "-Bu", str(BASE_DIR / "renz_nbt/b3_nbt_ipopt_worker.py")],
+            [
+                VISCDF_PY, "-Bu", str(BASE_DIR / "renz_nbt/b3_nbt_ipopt_worker.py"),
+                "--unknown-mode", self.unknown_mode,
+                "--tof-mode", self.tof_mode,
+                "--poi-mode", self.poi_mode,
+            ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, env=env,
         )
@@ -271,9 +287,19 @@ def main() -> None:
     ap.add_argument("--q-goal", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--window-s", type=float, default=60.0)
+    ap.add_argument("--unknown-mode", choices=["A", "B"], default="A")
+    ap.add_argument("--tof-mode", choices=["A", "B", "C"], default="A")
+    ap.add_argument("--poi-mode", choices=["A", "B", "C"], default="A")
     args = ap.parse_args()
     rospy.init_node("b3_renz_nbt_node", anonymous=False)
-    node = RenzNBTRosNode(np.array(json.loads(args.q_goal), dtype=np.float64), Path(args.out_dir), args.window_s)
+    node = RenzNBTRosNode(
+        np.array(json.loads(args.q_goal), dtype=np.float64),
+        Path(args.out_dir),
+        args.window_s,
+        unknown_mode=args.unknown_mode,
+        tof_mode=args.tof_mode,
+        poi_mode=args.poi_mode,
+    )
     node.run()
 
 

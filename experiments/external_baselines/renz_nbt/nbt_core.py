@@ -215,6 +215,120 @@ class VoxelInfoMap:
             return 0.0
         return float(np.mean(sub != self.UNKNOWN))
 
+    def get_unknown_obstacle_points(
+        self,
+        ref_pts: np.ndarray,
+        max_pts: int = 16,
+        min_z: float = 0.08,
+        max_dist: float = 0.55,
+    ) -> np.ndarray:
+        """Return nearest UNKNOWN voxel centers to ref_pts [K,3] for NBT-1 B."""
+        refs = np.asarray(ref_pts, dtype=np.float64).reshape(-1, 3)
+        if len(refs) == 0 or max_pts <= 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        lo = np.min(refs, axis=0) - max_dist
+        hi = np.max(refs, axis=0) + max_dist
+        lo[2] = max(lo[2], min_z)
+        i_lo = np.clip(np.floor((lo - self.origin) / self.res).astype(int), 0, np.array(self.shape) - 1)
+        i_hi = np.clip(np.ceil((hi - self.origin) / self.res).astype(int), 1, np.array(self.shape))
+        sub = self.state[i_lo[0]:i_hi[0], i_lo[1]:i_hi[1], i_lo[2]:i_hi[2]]
+        unk_rel = np.argwhere(sub == self.UNKNOWN)
+        if len(unk_rel) == 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        unk_ijk = unk_rel + i_lo[None, :]
+        centers = self.idx_to_world(unk_ijk)
+        centers = centers[centers[:, 2] >= min_z]
+        if len(centers) == 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        # Min distance from each UNKNOWN center to any reference point
+        d2 = np.min(np.sum((centers[:, None, :] - refs[None, :, :]) ** 2, axis=-1), axis=1)
+        keep = d2 <= (max_dist ** 2)
+        centers = centers[keep]
+        d2 = d2[keep]
+        if len(centers) == 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        order = np.argsort(d2)[:max_pts]
+        return centers[order]
+
+
+def select_nbt_obstacle_points(
+    unknown_mode: str,
+    vmap: VoxelInfoMap,
+    occ_pts: np.ndarray,
+    ref_pts: np.ndarray,
+    max_obs_pts: int = 24,
+) -> np.ndarray:
+    """NBT-1 candidate switch:
+      A (default): OCCUPIED voxels only (UNKNOWN is info-gain only).
+      B: OCCUPIED + nearest UNKNOWN voxel centers both enter Mohri collision potential.
+    """
+    mode = str(unknown_mode).upper()
+    occ = np.asarray(occ_pts, dtype=np.float64).reshape(-1, 3) if len(occ_pts) else np.zeros((0, 3), dtype=np.float64)
+    refs = np.asarray(ref_pts, dtype=np.float64).reshape(-1, 3)
+    if mode == "A":
+        if len(occ) > max_obs_pts and len(refs) > 0:
+            d = np.min(np.linalg.norm(occ[:, None, :] - refs[None, :, :], axis=-1), axis=1)
+            return occ[np.argsort(d)[:max_obs_pts]]
+        return occ[:max_obs_pts]
+    if mode == "B":
+        # Reserve up to half the slots for OCCUPIED (or all if fewer) and fill remainder with nearest UNKNOWN
+        n_occ_cap = max_obs_pts // 2
+        if len(occ) > n_occ_cap and len(refs) > 0:
+            d = np.min(np.linalg.norm(occ[:, None, :] - refs[None, :, :], axis=-1), axis=1)
+            occ_sel = occ[np.argsort(d)[:n_occ_cap]]
+        else:
+            occ_sel = occ
+        n_unk_cap = max(0, max_obs_pts - len(occ_sel))
+        unk_sel = vmap.get_unknown_obstacle_points(refs, max_pts=n_unk_cap)
+        if len(occ_sel) and len(unk_sel):
+            return np.vstack([occ_sel, unk_sel])
+        return unk_sel if len(unk_sel) else occ_sel
+    raise ValueError(f"Unknown NBT-1 unknown_mode: {unknown_mode!r}")
+
+
+def compute_nbt_poi_and_wgain(
+    poi_mode: str,
+    vmap: VoxelInfoMap,
+    ee_pos: np.ndarray,
+    goal_ee_pos: np.ndarray,
+    w_gain_base: float = 100.0,
+    goal_box_half: float = 0.15,
+    obs_thresh: float = 0.80,
+    lookahead_m: float = 0.25,
+) -> Tuple[np.ndarray, float]:
+    """NBT-3 candidate switch:
+      A (default): fixed POI = EE(q_goal_eval), constant w_gain = w_gain_base.
+      B: decay w_gain -> 0 once goal neighborhood observed fraction >= obs_thresh.
+      C: dynamic POI advancing along EE(q) -> EE(q_goal) segment (first UNKNOWN or lookahead).
+    """
+    mode = str(poi_mode).upper()
+    ee = np.asarray(ee_pos, dtype=np.float64).reshape(3)
+    goal = np.asarray(goal_ee_pos, dtype=np.float64).reshape(3)
+    if mode == "A":
+        return goal.copy(), float(w_gain_base)
+    if mode == "B":
+        frac = vmap.observed_fraction_in_box(goal - goal_box_half, goal + goal_box_half)
+        scale = max(0.0, 1.0 - frac / max(1e-6, obs_thresh))
+        return goal.copy(), float(w_gain_base * scale)
+    if mode == "C":
+        vec = goal - ee
+        dist = float(np.linalg.norm(vec))
+        if dist < 1e-4:
+            return goal.copy(), float(w_gain_base)
+        n_steps = max(2, int(math.ceil(dist / max(1e-3, vmap.res))))
+        ts = np.linspace(0.0, 1.0, n_steps + 1)[1:]
+        seg_pts = ee[None, :] + ts[:, None] * vec[None, :]
+        ijk = vmap.world_to_idx(seg_pts)
+        nx, ny, nz = vmap.shape
+        for pt, (ix, iy, iz) in zip(seg_pts, ijk):
+            if 0 <= ix < nx and 0 <= iy < ny and 0 <= iz < nz:
+                if vmap.state[ix, iy, iz] == VoxelInfoMap.UNKNOWN:
+                    return pt.copy(), float(w_gain_base)
+        # All voxels along segment are observed: advance lookahead point along segment toward goal
+        step = min(dist, lookahead_m)
+        return (ee + (vec / dist) * step).copy(), float(w_gain_base)
+    raise ValueError(f"Unknown NBT-3 poi_mode: {poi_mode!r}")
+
 
 class NBTMovingHorizonPlanner:
     """CasADi + real IPOPT 3.14.19 Moving Horizon OCP matching default_controller.yaml."""
@@ -301,20 +415,27 @@ class NBTMovingHorizonPlanner:
             cost += self.dt * (q_stage * ca.dot(dx, dx) + r_ctrl * ca.dot(uk, uk))
 
             if k % 2 == 0:
-                # URInformationGainTimeDecrease (exact upstream Eq. w_gain / (factor * gain + eps))
-                cam_p, cam_z = fk_cam_fn(xk)
-                to_poi = p_poi - cam_p
-                cos_ang = ca.dot(to_poi, cam_z) / (ca.sqrt(ca.dot(to_poi, to_poi) + 1e-8) * ca.sqrt(ca.dot(cam_z, cam_z) + 1e-8))
-                # Smooth approximation of step(cos >= 0.79) * cos for IPOPT C1 differentiability
-                gate = 0.5 * (1.0 + ca.tanh(6.0 * (cos_ang - fov_cos_thresh)))
-                factor = gate * ca.fmax(0.0, cos_ang)
-                # p=2 IDW over info_pts
-                diff_info = p_info_pts - ca.repmat(cam_p, 1, self.max_info_pts)
-                d2 = ca.sum1(diff_info * diff_info) + 1e-4  # [1, M]
-                inv_d2 = (1.0 / d2).T * (p_info_w > 0)
-                idw_w = inv_d2 / (ca.sum1(inv_d2) + 1e-8)
-                gain = ca.dot(idw_w, p_info_w)
-                cost += self.dt * (p_wgain / (factor * gain + eps_gain))
+                # URInformationGainTimeDecrease (supports single camera A/C or multi-camera 8-ToF B)
+                cam_out = fk_cam_fn(xk)
+                if isinstance(cam_out, list):
+                    cam_list = cam_out
+                else:
+                    cam_list = [cam_out]
+                total_fg = ca.MX(0.0)
+                for cam_p, cam_z in cam_list:
+                    to_poi = p_poi - cam_p
+                    cos_ang = ca.dot(to_poi, cam_z) / (ca.sqrt(ca.dot(to_poi, to_poi) + 1e-8) * ca.sqrt(ca.dot(cam_z, cam_z) + 1e-8))
+                    # Smooth approximation of step(cos >= 0.79) * cos for IPOPT C1 differentiability
+                    gate = 0.5 * (1.0 + ca.tanh(6.0 * (cos_ang - fov_cos_thresh)))
+                    factor = gate * ca.fmax(0.0, cos_ang)
+                    # p=2 IDW over info_pts
+                    diff_info = p_info_pts - ca.repmat(cam_p, 1, self.max_info_pts)
+                    d2 = ca.sum1(diff_info * diff_info) + 1e-4  # [1, M]
+                    inv_d2 = (1.0 / d2).T * (p_info_w > 0)
+                    idw_w = inv_d2 / (ca.sum1(inv_d2) + 1e-8)
+                    gain = ca.dot(idw_w, p_info_w)
+                    total_fg = total_fg + factor * gain
+                cost += self.dt * (p_wgain / (total_fg + eps_gain))
 
                 # URCollisionPotentialMohri (extended=True): w * ((min(d, margin)/margin) - 1)^2
                 link_spheres = link_pts_fn(xk)

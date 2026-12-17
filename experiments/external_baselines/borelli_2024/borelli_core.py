@@ -21,10 +21,89 @@ Implements Sections II-A, II-B, and II-C directly from the paper:
 """
 from __future__ import annotations
 
+from collections import deque
 import math
-from typing import List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Tuple
 
 import numpy as np
+
+BORELLI_MARGIN_PRESETS: Dict[str, Tuple[float, float]] = {
+    "A": (0.20, 0.20),  # Paper default (Fig. 7)
+    "B": (0.05, 0.10),  # Compact layout
+    "C": (0.02, 0.06),  # Near mainline margin
+}
+
+
+class SlidingPointCloudBuffer:
+    """Short-horizon (default 2.0 s) sliding-window buffer for Borelli-1 B."""
+
+    def __init__(self, window_s: float = 2.0, voxel_res: float = 0.025) -> None:
+        self.window_s = float(window_s)
+        self.voxel_res = float(voxel_res)
+        self._frames: Deque[Tuple[float, np.ndarray]] = deque()
+
+    def update(self, sim_s: float, pts: np.ndarray) -> np.ndarray:
+        t_now = float(sim_s)
+        arr = np.asarray(pts, dtype=np.float64).reshape(-1, 3) if len(pts) else np.zeros((0, 3), dtype=np.float64)
+        if len(arr):
+            self._frames.append((t_now, arr.copy()))
+        cutoff = t_now - self.window_s
+        while self._frames and self._frames[0][0] < cutoff:
+            self._frames.popleft()
+        if not self._frames:
+            return np.zeros((0, 3), dtype=np.float64)
+        merged = np.vstack([f[1] for f in self._frames])
+        if self.voxel_res > 0.0 and len(merged) > 1:
+            keys = np.floor(merged / self.voxel_res).astype(np.int64)
+            _, uniq_idx = np.unique(keys, axis=0, return_index=True)
+            merged = merged[np.sort(uniq_idx)]
+        return merged
+
+
+def assemble_borelli_obstacles(
+    unknown_mode: str,
+    pts_inst_filtered: np.ndarray,
+    sim_s: float = 0.0,
+    history_buf: Optional[SlidingPointCloudBuffer] = None,
+    map_occ_pts: Optional[np.ndarray] = None,
+    map_unk_pts: Optional[np.ndarray] = None,
+    z_floor_min: float = 0.03,
+) -> np.ndarray:
+    """Assemble obstacle point set P_hat according to Borelli-1 mode (A/B/C/D).
+
+    A (default): instantaneous filtered ToF cloud P_hat only.
+    B: 2 s sliding-window point-cloud history over filtered ToF clouds.
+    C: voxel map OCCUPIED centers (+ instantaneous filtered ToF cloud), NO UNKNOWN.
+    D: voxel map UNKNOWN centers + OCCUPIED centers (+ instantaneous filtered ToF cloud).
+    """
+    mode = str(unknown_mode).upper()
+    inst = (
+        np.asarray(pts_inst_filtered, dtype=np.float64).reshape(-1, 3)
+        if pts_inst_filtered is not None and len(pts_inst_filtered)
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    if mode == "A":
+        return inst
+    if mode == "B":
+        if history_buf is None:
+            return inst
+        return history_buf.update(sim_s, inst)
+    parts = [inst] if len(inst) else []
+    if mode in ("C", "D"):
+        if map_occ_pts is not None and len(map_occ_pts):
+            occ = np.asarray(map_occ_pts, dtype=np.float64).reshape(-1, 3)
+            occ = occ[np.isfinite(occ).all(axis=1) & (occ[:, 2] > z_floor_min)]
+            if len(occ):
+                parts.append(occ)
+    if mode == "D":
+        if map_unk_pts is not None and len(map_unk_pts):
+            unk = np.asarray(map_unk_pts, dtype=np.float64).reshape(-1, 3)
+            unk = unk[np.isfinite(unk).all(axis=1) & (unk[:, 2] > z_floor_min)]
+            if len(unk):
+                parts.append(unk)
+    if mode not in ("A", "B", "C", "D"):
+        raise ValueError(f"Unknown Borelli-1 unknown_mode: {unknown_mode!r}")
+    return np.vstack(parts) if parts else np.zeros((0, 3), dtype=np.float64)
 
 
 def smooth_sigmoid_activation(d: float, d_min: float, delta: float) -> float:
@@ -148,17 +227,30 @@ class BorelliTaskPriorityController:
         lambda_s: float = 1.5,
         lambda_p: float = 1.2,
         lambda_o: float = 1.0,
+        lambda_j: float = 1.0,
         damping: float = 0.05,
         qdot_max: float = 0.6,
+        margin_mode: Optional[str] = None,
+        goal_mode: str = "A",
     ) -> None:
         self.dof = int(dof)
+        if margin_mode is not None:
+            mm = str(margin_mode).upper()
+            if mm not in BORELLI_MARGIN_PRESETS:
+                raise ValueError(f"Unknown Borelli-2 margin_mode: {margin_mode!r}")
+            d_min, delta = BORELLI_MARGIN_PRESETS[mm]
         self.d_min = float(d_min)
         self.delta = float(delta)
         self.lambda_s = float(lambda_s)
         self.lambda_p = float(lambda_p)
         self.lambda_o = float(lambda_o)
+        self.lambda_j = float(lambda_j)
         self.damping = float(damping)
         self.qdot_max = float(qdot_max)
+        gm = str(goal_mode).upper()
+        if gm not in ("A", "B", "C"):
+            raise ValueError(f"Unknown Borelli-3 goal_mode: {goal_mode!r}")
+        self.goal_mode = gm
 
     @staticmethod
     def rigid_body_point_jacobian(
@@ -186,22 +278,16 @@ class BorelliTaskPriorityController:
         R_goal: np.ndarray,
         J_ee_6xN: np.ndarray,
         x_dot_o: float = 0.0,
+        q_cur: Optional[np.ndarray] = None,
+        q_goal: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, float]:
-        """Compute joint velocity command q_dot [dof] and safety activation a(d_curr)."""
-        # Priority 2 reference rate (Eqs. 7-8)
-        e_p = x_goal - x_ee
-        e_o = rotation_error_axis_angle(R_ee, R_goal)
-        v_p = self.lambda_p * e_p
-        v_o = self.lambda_o * e_o
-        # Bound task velocity magnitude smoothly
-        vp_n = float(np.linalg.norm(v_p))
-        if vp_n > 0.35:
-            v_p *= 0.35 / vp_n
-        vo_n = float(np.linalg.norm(v_o))
-        if vo_n > 0.60:
-            v_o *= 0.60 / vo_n
-        x_dot_2 = np.concatenate([v_p, v_o])
+        """Compute joint velocity command q_dot [dof] and safety activation a(d_curr).
 
+        Supports Borelli-3 goal_mode:
+          A (default): 2-level priority (Priority 1 avoidance > Priority 2 6-DoF EE pose).
+          B: 3-level priority (Priority 1 avoidance > Priority 2 6-DoF EE pose > Priority 3 null-space joint q_goal).
+          C: 2-level priority (Priority 1 avoidance > Priority 2 direct 7-DoF joint error lambda_j*(q_goal - q)).
+        """
         # Priority 1 safety task activation (Eq. 4)
         act = smooth_sigmoid_activation(d_curr, self.d_min, self.delta) if (mp_r is not None and amp_l is not None and J_mp_lin is not None) else 0.0
 
@@ -223,12 +309,39 @@ class BorelliTaskPriorityController:
             q_dot_1 = np.zeros(self.dof, dtype=np.float64)
             N1 = I_n
 
-        # Solve Priority 2 in null space N1: min || J2 (q_dot_1 + N1 z) - x_dot_2 ||^2 + mu^2 ||z||^2
-        J2_bar = J_ee_6xN @ N1
-        rhs = x_dot_2 - J_ee_6xN @ q_dot_1
-        A = J2_bar @ J2_bar.T + (self.damping ** 2) * np.eye(6, dtype=np.float64)
-        z = J2_bar.T @ np.linalg.solve(A, rhs)
-        q_dot = q_dot_1 + N1 @ z
+        if self.goal_mode == "C":
+            if q_cur is None or q_goal is None:
+                raise ValueError("Borelli-3 goal_mode='C' requires q_cur and q_goal")
+            q_dot_2_des = self.lambda_j * (np.asarray(q_goal, dtype=np.float64) - np.asarray(q_cur, dtype=np.float64))
+            q_dot = q_dot_1 + N1 @ q_dot_2_des
+        else:
+            # Priority 2 reference rate (Eqs. 7-8)
+            e_p = x_goal - x_ee
+            e_o = rotation_error_axis_angle(R_ee, R_goal)
+            v_p = self.lambda_p * e_p
+            v_o = self.lambda_o * e_o
+            # Bound task velocity magnitude smoothly
+            vp_n = float(np.linalg.norm(v_p))
+            if vp_n > 0.35:
+                v_p *= 0.35 / vp_n
+            vo_n = float(np.linalg.norm(v_o))
+            if vo_n > 0.60:
+                v_o *= 0.60 / vo_n
+            x_dot_2 = np.concatenate([v_p, v_o])
+
+            # Solve Priority 2 in null space N1: min || J2 (q_dot_1 + N1 z) - x_dot_2 ||^2 + mu^2 ||z||^2
+            J2_bar = J_ee_6xN @ N1
+            rhs = x_dot_2 - J_ee_6xN @ q_dot_1
+            A = J2_bar @ J2_bar.T + (self.damping ** 2) * np.eye(6, dtype=np.float64)
+            J2_bar_pinv = J2_bar.T @ np.linalg.inv(A)
+            z = J2_bar_pinv @ rhs
+            q_dot = q_dot_1 + N1 @ z
+
+            if self.goal_mode == "B" and q_cur is not None and q_goal is not None:
+                # Priority 3: null-space joint posture tracking toward q_goal_eval
+                N12 = N1 @ (I_n - J2_bar_pinv @ J2_bar)
+                q_dot_3_des = self.lambda_j * (np.asarray(q_goal, dtype=np.float64) - np.asarray(q_cur, dtype=np.float64))
+                q_dot = q_dot + N12 @ q_dot_3_des
 
         # Joint velocity saturation preserving direction
         max_abs = float(np.max(np.abs(q_dot)))

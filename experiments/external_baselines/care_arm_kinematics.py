@@ -61,12 +61,28 @@ def _parse_chain(urdf_path: Path = FROZEN_URDF):
 
     rev_chain = [joints_by_name[jn] for jn in JOINT_NAMES]
     T_ee_rel = joints_by_child["EE_link"]["T0"]
-    # Chain wrist_link3 -> EE_sensor2_link -> EE_sensor2_tof_link
+    # Chain wrist_link3 -> EE_sensor2_link -> EE_sensor2_tof_link (single EE ToF default A)
     T_cam_rel = joints_by_child["EE_sensor2_link"]["T0"] @ joints_by_child["EE_sensor2_tof_link"]["T0"]
-    return rev_chain, T_ee_rel, T_cam_rel
+    # All 8 link-mounted ToF sensors: (rev_joint_idx_0based, T_rel_from_that_joint_frame)
+    # link2 -> joint idx 1, link3 -> joint idx 2, link4 -> joint idx 3, wrist_link3 -> joint idx 6
+    tof_specs = [
+        (1, "link2_sensor1_link", "link2_sensor1_tof_link"),
+        (1, "link2_sensor2_link", "link2_sensor2_tof_link"),
+        (2, "link3_sensor1_link", "link3_sensor1_tof_link"),
+        (2, "link3_sensor2_link", "link3_sensor2_tof_link"),
+        (3, "link4_sensor1_link", "link4_sensor1_tof_link"),
+        (3, "link4_sensor2_link", "link4_sensor2_tof_link"),
+        (6, "EE_sensor1_link", "EE_sensor1_tof_link"),
+        (6, "EE_sensor2_link", "EE_sensor2_tof_link"),
+    ]
+    all_8_tof_rel = [
+        (j_idx, joints_by_child[s_lnk]["T0"] @ joints_by_child[tof_lnk]["T0"])
+        for j_idx, s_lnk, tof_lnk in tof_specs
+    ]
+    return rev_chain, T_ee_rel, T_cam_rel, all_8_tof_rel
 
 
-_REV_CHAIN, _T_EE_REL, _T_CAM_REL = _parse_chain()
+_REV_CHAIN, _T_EE_REL, _T_CAM_REL, _ALL_8_TOF_REL = _parse_chain()
 
 
 def fk_np(q: np.ndarray) -> Tuple[List[np.ndarray], np.ndarray, np.ndarray, List[Tuple[int, np.ndarray, np.ndarray, float]]]:
@@ -102,13 +118,24 @@ def point_jacobian_np(frames: List[np.ndarray], link_idx: int, p_world: np.ndarr
     return J
 
 
-def build_casadi_fk():
-    """Return (fk_cam_ca, link_pts_ca) symbolic functions for Renz NBT IPOPT OCP."""
+def build_casadi_fk(tof_mode: str = "A"):
+    """Return (fk_cam_ca, link_pts_ca) symbolic functions for Renz NBT IPOPT OCP.
+
+    tof_mode:
+      A (default): single end-effector ToF (EE_sensor2_tof_link, sensor 7) -> (cam_p, cam_z).
+      B: all 8 link-mounted ToF sensors from frozen Arm.urdf -> list of 8 (cam_p, cam_z).
+      C: 8-ToF voxel map + virtual EE camera at EE_link -> (ee_p, ee_z).
+    """
     import casadi as ca
+
+    mode = str(tof_mode).upper()
+    if mode not in ("A", "B", "C"):
+        raise ValueError(f"Unknown NBT-2 tof_mode: {tof_mode!r}")
 
     def _fk_all(q):
         T = ca.DM.eye(4)
         spheres = []
+        joint_Ts = []
         p_prev = T[:3, 3]
         for i, jinfo in enumerate(_REV_CHAIN):
             T_pre = T @ ca.DM(jinfo["T0"])
@@ -120,6 +147,7 @@ def build_casadi_fk():
                 ca.horzcat(0.0, 0.0, 0.0, 1.0),
             )
             T = T_pre @ Rz
+            joint_Ts.append(T)
             p_cur = T[:3, 3]
             if i >= 1:
                 spheres.append((0.5 * (p_prev + p_cur), LINK_RADII[i - 1]))
@@ -128,14 +156,22 @@ def build_casadi_fk():
         T_ee = T @ ca.DM(_T_EE_REL)
         spheres.append((T_ee[:3, 3], LINK_RADII[6]))
         T_cam = T @ ca.DM(_T_CAM_REL)
-        return T_cam[:3, 3], T_cam[:3, 2], spheres
+        return T_cam, T_ee, joint_Ts, spheres
 
     def fk_cam_ca(q):
-        cp, cz, _ = _fk_all(q)
-        return cp, cz
+        T_cam, T_ee, joint_Ts, _ = _fk_all(q)
+        if mode == "A":
+            return T_cam[:3, 3], T_cam[:3, 2]
+        if mode == "C":
+            return T_ee[:3, 3], T_ee[:3, 2]
+        cams = []
+        for j_idx, T_rel in _ALL_8_TOF_REL:
+            Ts = joint_Ts[j_idx] @ ca.DM(T_rel)
+            cams.append((Ts[:3, 3], Ts[:3, 2]))
+        return cams
 
     def link_pts_ca(q):
-        _, _, sps = _fk_all(q)
+        _, _, _, sps = _fk_all(q)
         return sps
 
     return fk_cam_ca, link_pts_ca

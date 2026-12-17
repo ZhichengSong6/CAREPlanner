@@ -33,6 +33,8 @@ sys.path.insert(0, str(BASE_DIR / "borelli_2024"))
 
 from borelli_core import (
     BorelliTaskPriorityController,
+    SlidingPointCloudBuffer,
+    assemble_borelli_obstacles,
     filter_robot_model_alg1,
     find_min_distance_pair_alg2,
     rotation_error_axis_angle,
@@ -41,23 +43,39 @@ from care_arm_kinematics import JOINT_NAMES, Q_MAX_EXEC, Q_MIN_EXEC, fk_np, poin
 
 
 class BorelliRosNode:
-    def __init__(self, q_goal_eval: np.ndarray, out_dir: Path, window_s: float = 60.0) -> None:
+    def __init__(
+        self,
+        q_goal_eval: np.ndarray,
+        out_dir: Path,
+        window_s: float = 60.0,
+        unknown_mode: str = "A",
+        margin_mode: str = "A",
+        goal_mode: str = "A",
+    ) -> None:
         self.q_goal = np.asarray(q_goal_eval, dtype=np.float64).reshape(7)
         _, T_ee_g, _, _ = fk_np(self.q_goal)
         self.x_goal = T_ee_g[:3, 3].copy()
         self.R_goal = T_ee_g[:3, :3].copy()
         self.out_dir = Path(out_dir)
         self.window_s = float(window_s)
+        self.unknown_mode = str(unknown_mode).upper()
+        self.margin_mode = str(margin_mode).upper()
+        self.goal_mode = str(goal_mode).upper()
 
         self.ctrl = BorelliTaskPriorityController(
-            dof=7, d_min=0.20, delta=0.20, lambda_s=1.5, lambda_p=1.2, lambda_o=1.0,
+            dof=7, lambda_s=1.5, lambda_p=1.2, lambda_o=1.0, lambda_j=1.0,
             damping=0.05, qdot_max=0.6,
+            margin_mode=self.margin_mode, goal_mode=self.goal_mode,
         )
+        self.history_buf = SlidingPointCloudBuffer(window_s=2.0, voxel_res=0.025) if self.unknown_mode == "B" else None
         self.lock = threading.Lock()
         self.q_cur: Optional[np.ndarray] = None
         self.q_init: Optional[np.ndarray] = None
         self.cloud_pts = np.zeros((0, 3), dtype=np.float64)
+        self.map_occ_pts = np.zeros((0, 3), dtype=np.float64)
+        self.map_unk_pts = np.zeros((0, 3), dtype=np.float64)
         self.cloud_msgs = 0
+        self.map_msgs = 0
         self.js_msgs = 0
         self.cmd_msgs = 0
         self.max_disp_rad = 0.0
@@ -69,6 +87,11 @@ class BorelliRosNode:
         self.pub_vel = rospy.Publisher("/care_planner/execution/tracker_velocity_desired", Float64MultiArray, queue_size=1)
         self.sub_js = rospy.Subscriber("/care_arm/joint_states", JointState, self._js_cb, queue_size=1, tcp_nodelay=True)
         self.sub_pc = rospy.Subscriber("/care_planner/perception/tof_fused_filtered", PointCloud2, self._pc_cb, queue_size=1, tcp_nodelay=True)
+        self.sub_map = (
+            rospy.Subscriber("/care_planner/confidence_map/points", PointCloud2, self._map_cb, queue_size=1, tcp_nodelay=True)
+            if self.unknown_mode in ("C", "D")
+            else None
+        )
 
     def _js_cb(self, msg: JointState) -> None:
         name_map = dict(zip(msg.name, msg.position))
@@ -89,6 +112,29 @@ class BorelliRosNode:
         with self.lock:
             self.cloud_pts = arr
             self.cloud_msgs += 1
+
+    def _map_cb(self, msg: PointCloud2) -> None:
+        fnames = [f.name for f in msg.fields]
+        has_conf = "confidence" in fnames and "occupancy" in fnames
+        fields = ("x", "y", "z", "confidence", "occupancy") if has_conf else ("x", "y", "z")
+        pts = list(pc2.read_points(msg, field_names=fields, skip_nans=True))
+        if not pts:
+            with self.lock:
+                self.map_msgs += 1
+            return
+        arr = np.asarray(pts, dtype=np.float64)
+        if has_conf:
+            conf = arr[:, 3]
+            occ = arr[:, 4]
+            occ_p = arr[(conf > 0.5) & (occ > 0.5), :3]
+            unk_p = arr[conf <= 0.5, :3]
+        else:
+            occ_p = arr[:, :3]
+            unk_p = np.zeros((0, 3), dtype=np.float64)
+        with self.lock:
+            self.map_occ_pts = occ_p
+            self.map_unk_pts = unk_p
+            self.map_msgs += 1
 
     def run(self) -> None:
         # Wait for initial joint state & first perception cloud
@@ -121,14 +167,21 @@ class BorelliRosNode:
                 with self.lock:
                     q = None if self.q_cur is None else self.q_cur.copy()
                     pts_raw = self.cloud_pts.copy()
+                    map_occ = self.map_occ_pts.copy()
+                    map_unk = self.map_unk_pts.copy()
                 if q is None:
                     rate.sleep()
                     continue
                 if q_ref is None:
                     q_ref = q.copy()
 
+                cur_sim_s = now_ns * 1e-9
                 frames, T_ee, _, capsules = fk_np(q)
-                p_hat = filter_robot_model_alg1(np.zeros((0, 3)), pts_raw, capsules, eps=0.025, z_floor_min=0.03)
+                p_inst = filter_robot_model_alg1(np.zeros((0, 3)), pts_raw, capsules, eps=0.025, z_floor_min=0.03)
+                p_hat = assemble_borelli_obstacles(
+                    self.unknown_mode, p_inst, sim_s=cur_sim_s, history_buf=self.history_buf,
+                    map_occ_pts=map_occ, map_unk_pts=map_unk, z_floor_min=0.03,
+                )
                 d_curr, mp_r, amp_l, l_idx = find_min_distance_pair_alg2(p_hat, capsules, control_points_only=None)
                 if math.isfinite(d_curr):
                     self.min_obs_dist = min(self.min_obs_dist, float(d_curr))
@@ -138,7 +191,6 @@ class BorelliRosNode:
                 # Check EE arrival tolerance (20 mm pos, 0.20 rad ori, 0.5 s hold)
                 pos_err = float(np.linalg.norm(self.x_goal - T_ee[:3, 3]))
                 ori_err = float(np.linalg.norm(rotation_error_axis_angle(T_ee[:3, :3], self.R_goal)))
-                cur_sim_s = now_ns * 1e-9
                 dt_sim = max(0.0, min(0.05, cur_sim_s - last_sim_s))
                 last_sim_s = cur_sim_s
 
@@ -154,6 +206,7 @@ class BorelliRosNode:
                     q_dot, act = self.ctrl.step(
                         d_curr, mp_r, amp_l, J_mp_lin,
                         T_ee[:3, 3], T_ee[:3, :3], self.x_goal, self.R_goal, J_ee,
+                        q_cur=q, q_goal=self.q_goal,
                     )
                     # Enforce native execution joint limits
                     q_next = q + 0.05 * q_dot
@@ -201,9 +254,19 @@ def main() -> None:
     ap.add_argument("--q-goal", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--window-s", type=float, default=60.0)
+    ap.add_argument("--unknown-mode", choices=["A", "B", "C", "D"], default="A")
+    ap.add_argument("--margin-mode", choices=["A", "B", "C"], default="A")
+    ap.add_argument("--goal-mode", choices=["A", "B", "C"], default="A")
     args = ap.parse_args()
     rospy.init_node("b3_borelli_2024_node", anonymous=False)
-    node = BorelliRosNode(np.array(json.loads(args.q_goal), dtype=np.float64), Path(args.out_dir), args.window_s)
+    node = BorelliRosNode(
+        np.array(json.loads(args.q_goal), dtype=np.float64),
+        Path(args.out_dir),
+        args.window_s,
+        unknown_mode=args.unknown_mode,
+        margin_mode=args.margin_mode,
+        goal_mode=args.goal_mode,
+    )
     node.run()
 
 
