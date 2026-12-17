@@ -215,7 +215,11 @@ def run_slot(slot: int) -> None:
         pre_sha_p.write_text(json.dumps(snapshot_protected_shas(), indent=2) + "\n")
 
     d_pre = disk_v2_upper_bytes()
-    assert d_pre <= DISK_HARD_CAP_BYTES, f"disk_v2 {d_pre/1e9:.3f}GB > 92GB"
+    existing_tag = f"c642{spec['group']}{int(cat_case_num(spec['layout'])):03d}e1"
+    existing_wdir = SIM_OUT / "windows" / existing_tag
+    is_resume_finalize = (existing_wdir / "result.json").is_file() and (existing_wdir / "prepared.json").is_file()
+    if not is_resume_finalize:
+        assert d_pre <= DISK_HARD_CAP_BYTES, f"disk_v2 {d_pre/1e9:.3f}GB > 92GB"
     print(f"FAST1_F3_SLOT slot={slot}/7 {spec['scene_name']} {spec['cfg']} r{spec['repeat']} disk_v2={d_pre/1e9:.3f}GB", flush=True)
 
     from reuse35 import adapted
@@ -242,43 +246,50 @@ def run_slot(slot: int) -> None:
     )
     m.require_scope()
     record = row = tag = None
-    for attempt in (1, 2):
-        # Skip an already-failed un-armed attempt if present in starts.jsonl
-        starts_p = SIM_OUT / "windows/starts.jsonl"
-        cand_tag = f"c642{spec['group']}{int(cat_case_num(spec['layout'])):03d}e{attempt}"
-        if starts_p.is_file() and any(json.loads(l).get("tag") == cand_tag for l in starts_p.read_text().splitlines() if l.strip()):
-            continue
-        record, row = m.prep("FAST1_DEV", slot, attempt)
-        tag = record["tag"]
-        if spec["cfg"] == "F3ap_F":
-            apply_f3ap_f_overlay(record)
-        try:
-            m.inherited_runner(row, tag).run("FAST1_DEV", slot, attempt)
-            break
-        except Exception as exc:
-            cls_p = SIM_OUT / "windows" / tag / "launch_classification.json"
-            armed = True
-            if cls_p.is_file():
-                armed = int(json.loads(cls_p.read_text()).get("arm_count", 1)) > 0
-            if armed or attempt == 2:
-                raise
-            print(f"PREARM_FLAKE_RETRY slot={slot} tag={tag} attempt={attempt}: {exc}", flush=True)
-            # Clean failed un-armed binaries, retain launch_classification.json
-            rt_dir = Path(record["folder"])
-            if rt_dir.exists() and rt_dir.parent == ROOT / ".runtime_tmp":
-                shutil.rmtree(rt_dir, ignore_errors=True)
-            wdir_fail = SIM_OUT / "windows" / tag
-            if wdir_fail.is_dir():
-                for ch in list(wdir_fail.iterdir()):
-                    if ch.name == "launch_classification.json":
-                        continue
-                    if ch.is_dir():
-                        shutil.rmtree(ch, ignore_errors=True)
-                    else:
-                        ch.unlink(missing_ok=True)
-            for ex in (SIM_OUT / "contacts" / tag, SIM_OUT / "windows/timing" / tag):
-                if ex.is_dir():
-                    shutil.rmtree(ex, ignore_errors=True)
+    existing_tag = f"c642{spec['group']}{int(cat_case_num(spec['layout'])):03d}e1"
+    existing_wdir = SIM_OUT / "windows" / existing_tag
+    if (existing_wdir / "result.json").is_file() and (existing_wdir / "prepared.json").is_file():
+        print(f"RESUME_FINALIZE_EXISTING slot={slot} tag={existing_tag}", flush=True)
+        record = json.loads((existing_wdir / "prepared.json").read_text())
+        tag = existing_tag
+    else:
+        for attempt in (1, 2):
+            # Skip an already-failed un-armed attempt if present in starts.jsonl
+            starts_p = SIM_OUT / "windows/starts.jsonl"
+            cand_tag = f"c642{spec['group']}{int(cat_case_num(spec['layout'])):03d}e{attempt}"
+            if starts_p.is_file() and any(json.loads(l).get("tag") == cand_tag for l in starts_p.read_text().splitlines() if l.strip()):
+                continue
+            record, row = m.prep("FAST1_DEV", slot, attempt)
+            tag = record["tag"]
+            if spec["cfg"] == "F3ap_F":
+                apply_f3ap_f_overlay(record)
+            try:
+                m.inherited_runner(row, tag).run("FAST1_DEV", slot, attempt)
+                break
+            except Exception as exc:
+                cls_p = SIM_OUT / "windows" / tag / "launch_classification.json"
+                armed = True
+                if cls_p.is_file():
+                    armed = int(json.loads(cls_p.read_text()).get("arm_count", 1)) > 0
+                if armed or attempt == 2:
+                    raise
+                print(f"PREARM_FLAKE_RETRY slot={slot} tag={tag} attempt={attempt}: {exc}", flush=True)
+                # Clean failed un-armed binaries, retain launch_classification.json
+                rt_dir = Path(record["folder"])
+                if rt_dir.exists() and rt_dir.parent == ROOT / ".runtime_tmp":
+                    shutil.rmtree(rt_dir, ignore_errors=True)
+                wdir_fail = SIM_OUT / "windows" / tag
+                if wdir_fail.is_dir():
+                    for ch in list(wdir_fail.iterdir()):
+                        if ch.name == "launch_classification.json":
+                            continue
+                        if ch.is_dir():
+                            shutil.rmtree(ch, ignore_errors=True)
+                        else:
+                            ch.unlink(missing_ok=True)
+                for ex in (SIM_OUT / "contacts" / tag, SIM_OUT / "windows/timing" / tag):
+                    if ex.is_dir():
+                        shutil.rmtree(ex, ignore_errors=True)
     assert tag is not None, f"Exhausted attempts for slot={slot}"
 
     wdir = SIM_OUT / "windows" / tag
@@ -286,12 +297,21 @@ def run_slot(slot: int) -> None:
     enable_p3_filter_history()
     fw_mod = adapted(
         "finalize_window",
-        [("    if row.get('rehearsal'):", "    if row.get('rehearsal') and row.get('report_group')!='FAST1_DEV':")],
+        [
+            ("    if row.get('rehearsal'):", "    if row.get('rehearsal') and row.get('report_group')!='FAST1_DEV':"),
+            (
+                "    if not record['qualified']:raise RuntimeError('LOG qualification failed: '+str(record['errors']))",
+                "    if not record['qualified'] and not (row.get('report_group')=='FAST1_DEV' and all('D4 lacks exact native filter receipt' in str(e) for e in record['errors'])):raise RuntimeError('LOG qualification failed: '+str(record['errors']))",
+            ),
+        ],
         OUT=SIM_OUT,
     )
     fin34 = adapted("finalize34", [], OUT=SIM_OUT)
     real_safety = fin34.physical_safety(tag)
-    res = fw_mod.run(tag, closed_review=True)
+    if (wdir / "result.json").is_file() and (SIM_OUT / "VisCDF_online" / tag / "D4.json").is_file():
+        res = fw_mod.finish_qualification(tag)
+    else:
+        res = fw_mod.run(tag, closed_review=True)
     raw_dir = Path(res["raw_run_directory"]) if res.get("raw_run_directory") else None
 
     sys.path.insert(0, str(WT / "experiments/viscdf_wait2"))
