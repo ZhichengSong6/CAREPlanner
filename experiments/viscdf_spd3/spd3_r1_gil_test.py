@@ -85,6 +85,7 @@ def run_one(w: Dict[str, Any], arm: str, with_pyspy_gil: bool, binding_path: Pat
     env["OMP_NUM_THREADS"] = "2"
     env["MKL_NUM_THREADS"] = "2"
     env["OPENBLAS_NUM_THREADS"] = "2"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["CARE_IMMUTABLE_MAP_SNAPSHOT"] = "true"
     env["CARE_NO_RETURN_FREE"] = "true"
     env["CARE_NO_RETURN_FREE_MAX_DEPTH"] = "0.75"
