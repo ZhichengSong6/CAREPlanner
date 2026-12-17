@@ -1,0 +1,45 @@
+{
+  "round": 42,
+  "generated_beijing": "2026-12-17",
+  "branch": "research/viscdf-round42-external-baselines",
+  "directory": "experiments/external_baselines/",
+  "methods": {
+    "renz_nbt": {
+      "name": "Renz et al., ICRA 2025 — Next-Best-Trajectory (NBT)",
+      "repo": "https://github.com/rst-tu-dortmund/mhp4hri",
+      "branch": "next-best-trajectory-github",
+      "commit": "09925546e8ffd13d1b4b24c2bdbb9b17832f8808",
+      "license": "GNU GPL-3.0 (core mhp4hri); bundled UFOMap BSD-2-Clause; bundled EigenRand MIT; IPOPT EPL-2.0; optional global ergodic reference time_optimal_ergodic_search has unknown license and is excluded",
+      "dependencies": {
+        "ros_version": "ROS Noetic (exact match with host noetic + Gazebo 11.15.1)",
+        "ufomap": "Bundled C++17 source in mhp_ufomap/ufomap_bundled/ufomap; compiled cleanly on host (libMap.so, CUDA 11.8.89, liblz4 1.9.2)",
+        "solver": "IPOPT (installed in viscdf conda env: IPOPT 3.14.19 + CasADi 3.7.2 + C++ headers; Armadillo installed in /usr/include/armadillo)",
+        "non_conflicting_optional_missing": [
+          "ompl (only used in optional global PathPilot robot_path_pilot; not needed for local NBT)",
+          "view_controller_msgs (dead CMake/package.xml entry, unused in any C++/Python file)",
+          "MA57 HSL linear solver (third-party; IPOPT falls back to open-source MUMPS/SPRAL)"
+        ]
+      },
+      "license_or_noetic_gazebo11_conflict": false,
+      "implementation_mode": "Upstream algorithm & parameters directly from commit 09925546 (UFOMap raycast infoGainKernel + IDW/time-decay RobotInformationGainTimeDecrease + extended Mohri collision potential + IPOPT 3.14.19 NLP on dt=0.1, n=21 grid), adapted cleanly to 7-DoF CARE arm without installing system apt packages."
+    },
+    "borelli_2024": {
+      "name": "Borelli et al., arXiv:2412.04649v1 (Dec 2024) — Generating Whole-Body Avoidance Motion through Localized Proximity Sensing",
+      "source_check": "Checked arXiv:2412.04649v1 PDF, ResearchGate, UniGe/MACLab & author profiles, GitHub: no public code repository exists.",
+      "implementation_mode": "按论文实现 (faithful implementation from paper)",
+      "license": "Paper implementation (no external restrictive license)",
+      "dependencies": {
+        "ros_version": "ROS Noetic + Gazebo 11 (Python/NumPy/SciPy + frozen URDF kinematics/geometry; 0 conflicts)"
+      },
+      "license_or_noetic_gazebo11_conflict": false,
+      "paper_sections_and_equations": {
+        "Sec_II_A_Alg1_Eq1": "Robot Model Filtering: trace ray from sensor origin x_j through measurement p, check intersection p_cap with robot AABB tree T(q), discard if ||p - p_cap|| <= eps.",
+        "Sec_II_B_Alg2_Eq2": "Minimum Distance Points: across all link AABB trees AT_l and filtered obstacle cloud P_hat, find global closest link l, surface point mp_r, obstacle point Amp_l, and d_curr = ||mp_r - Amp_l||.",
+        "Sec_II_C_Eq3_Eq4": "Priority-1 Safety Task: reference rate x_dot_bar = x_dot_o + lambda_s*(d_min + Delta - d_curr); piecewise smooth sigmoid activation a(d) = 1 (d<d_min), s(d) (d_min<=d<=d_min+Delta), 0 (d>d_min+Delta).",
+        "Sec_II_C_Eq5_Eq6": "Rigid-body minimum-point Jacobian: 0_J_{mp/0} = 0_S_{mp/l_mp} * 0_J_{l_mp/0} with skew-symmetric lever arm [0_r_{mp/l_mp}]^T.",
+        "Sec_II_C_Eq7_Eq8_Eq9": "Priority-2 Goal-Reaching Task in null space of Priority 1: EE position x_dot_bar_p = lambda_p*(x_goal - x_ee), orientation x_dot_bar_o = lambda_o*n*theta, 6xN EE Jacobian 0_J_{e/0}; resolved via Simetti [35] / Albini [10,36] task-priority control.",
+        "Sec_III_IV_Figs4_7_TableI": "UR10e 6-DoF + 30 VL53L8CX 8x8 45-deg ToF on Link 3; static front/side plane tests (Figs. 5-6: WB > SM clearance by ~100 mm) & HRI trials (Table I: SR 0.281m, SL 0.169m, WBR 0.279m, WBL 0.295m; activation band ~0.20-0.40m in Fig. 7)."
+      }
+    }
+  }
+}
