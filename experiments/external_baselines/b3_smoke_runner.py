@@ -245,7 +245,10 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
     env["DISPLAY"] = env.get("DISPLAY") or ":1"
     env["ROS_LOG_DIR"] = f"/tmp/b3_ros_log_{tag}"
 
-    setup_cmd = f"source /opt/ros/noetic/setup.bash && source '{FROZEN_TREE}/devel/setup.bash'"
+    setup_cmd = (
+        f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
+        f"export ROS_PACKAGE_PATH='{FROZEN_TREE}/src':\"$ROS_PACKAGE_PATH\""
+    )
     procs: List[subprocess.Popen] = []
     blocker = None
 
