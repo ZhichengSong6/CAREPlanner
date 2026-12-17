@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import subprocess
 import sys
@@ -31,8 +32,11 @@ from std_msgs.msg import Float64MultiArray
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
+sys.path.insert(0, str(BASE_DIR / "borelli_2024"))
 
+from borelli_core import rotation_error_axis_angle
 from care_arm_kinematics import JOINT_NAMES, Q_MAX_EXEC, Q_MIN_EXEC, fk_np
+from pbstream_contact_watcher import RealtimeMovingContactWatcher
 
 VISCDF_PY = "/home/zhicheng/miniconda3/envs/viscdf/bin/python"
 
@@ -46,15 +50,18 @@ class RenzNBTRosNode:
         unknown_mode: str = "A",
         tof_mode: str = "A",
         poi_mode: str = "A",
+        contact_csv: Optional[Path] = None,
     ) -> None:
         self.q_goal = np.asarray(q_goal_eval, dtype=np.float64).reshape(7)
         _, T_ee_g, _, _ = fk_np(self.q_goal)
         self.poi_world = T_ee_g[:3, 3].copy()
+        self.R_goal = T_ee_g[:3, :3].copy()
         self.out_dir = Path(out_dir)
         self.window_s = float(window_s)
         self.unknown_mode = str(unknown_mode).upper()
         self.tof_mode = str(tof_mode).upper()
         self.poi_mode = str(poi_mode).upper()
+        self.contact_csv = Path(contact_csv) if contact_csv else None
 
         self.lock = threading.Lock()
         self.q_cur: Optional[np.ndarray] = None
@@ -66,11 +73,23 @@ class RenzNBTRosNode:
         self.cmd_msgs = 0
         self.solve_count = 0
         self.solve_ms_list = []
+        self.step_wall_ms_list = []
+        self.compute_wall_s = 0.0
+        self.compute_sim_s = 0.0
+        self.cmd_norm_during_compute = []
         self.max_disp_rad = 0.0
         self.u_cmd = np.zeros(7, dtype=np.float64)
         self.stop_event = threading.Event()
         self.stopped_cleanly = False
         self.stop_reason = "running"
+        self.contact_detected = False
+        self.first_contact_sim_ns: Optional[int] = None
+        self.init_q_dist: Optional[float] = None
+        self.min_q_dist = float("inf")
+        self.final_q_dist: Optional[float] = None
+        self.min_pos_err = float("inf")
+        self.min_ori_err = float("inf")
+        self.reached_sim_s: Optional[float] = None
 
         # Spawn persistent IPOPT 3.14.19 worker
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -135,8 +154,8 @@ class RenzNBTRosNode:
         else:
             free_p = np.zeros((0, 3), dtype=np.float64)
             occ_p = arr[:, :3]
-        # Downsample free_pts for lightweight IPC while keeping all occ_pts (up to 400)
-        if len(free_p) > 400:
+        # Keep all observed FREE cells when unknown_mode=='B' so startup prior & sensor FREE voxels are never lost
+        if self.unknown_mode != "B" and len(free_p) > 400:
             free_p = free_p[:: max(1, len(free_p) // 400)]
         if len(occ_p) > 400:
             occ_p = occ_p[:: max(1, len(occ_p) // 400)]
@@ -152,6 +171,7 @@ class RenzNBTRosNode:
                 q = None if self.q_cur is None else self.q_cur.copy()
                 fp = self.free_pts.copy()
                 op = self.occ_pts.copy()
+                u_active = self.u_cmd.copy()
             if q is None:
                 time.sleep(0.05)
                 continue
@@ -164,6 +184,8 @@ class RenzNBTRosNode:
                 "occ_pts": op.tolist(),
             }
             try:
+                t_w0 = time.monotonic()
+                t_s0 = rospy.Time.now().to_sec()
                 self.worker.stdin.write(json.dumps(req) + "\n")
                 self.worker.stdin.flush()
                 while True:
@@ -173,15 +195,35 @@ class RenzNBTRosNode:
                     if ln.strip().startswith("{"):
                         resp = json.loads(ln)
                         break
+                t_w1 = time.monotonic()
+                t_s1 = rospy.Time.now().to_sec()
+                dt_w = max(0.0, t_w1 - t_w0)
+                dt_s = max(0.0, t_s1 - t_s0)
                 u_new = np.asarray(resp["u_cmd"], dtype=np.float64).reshape(7)
                 u_prev = u_new
                 with self.lock:
                     self.u_cmd = u_new
                     self.solve_count += 1
                     self.solve_ms_list.append(float(resp.get("solve_ms", 0.0)))
+                    self.step_wall_ms_list.append(dt_w * 1000.0)
+                    self.compute_wall_s += dt_w
+                    self.compute_sim_s += dt_s
+                    self.cmd_norm_during_compute.append(float(np.max(np.abs(u_active))))
             except Exception:
                 return
             time.sleep(0.02)
+
+    def _check_contact_csv(self, arm_ns: int, fh_state: dict) -> bool:
+        if self.contact_csv is None:
+            return False
+        if fh_state.get("watcher") is None:
+            fh_state["watcher"] = RealtimeMovingContactWatcher(self.contact_csv.parent)
+        hit_ns = fh_state["watcher"].poll(arm_ns)
+        if hit_ns is not None:
+            self.contact_detected = True
+            self.first_contact_sim_ns = int(hit_ns)
+            return True
+        return False
 
     def run(self) -> None:
         t_wait = time.monotonic()
@@ -193,6 +235,7 @@ class RenzNBTRosNode:
             time.sleep(0.05)
 
         t_arm_ns = rospy.Time.now().to_nsec()
+        t_arm_wall = time.monotonic()
         (self.out_dir / "node_arm_clock.json").write_text(json.dumps({"arm_clock_ns": int(t_arm_ns)}) + "\n")
 
         planner_thr = threading.Thread(target=self._planner_loop, daemon=True)
@@ -204,7 +247,9 @@ class RenzNBTRosNode:
 
         q_ref = None
         last_sim_s = rospy.Time.now().to_sec()
-        goal_hold_s = 0.0
+        goal_hold_start_s: Optional[float] = None
+        contact_fh_state: dict = {}
+        loop_idx = 0
         rate = rospy.Rate(100.0)
         try:
             while not rospy.is_shutdown():
@@ -213,6 +258,10 @@ class RenzNBTRosNode:
                 if elapsed_s >= self.window_s:
                     self.stop_reason = "window_60s_complete"
                     break
+                if (loop_idx % 5 == 0) and self._check_contact_csv(t_arm_ns, contact_fh_state):
+                    self.stop_reason = "gazebo_contact_abort"
+                    break
+                loop_idx += 1
                 with self.lock:
                     q = None if self.q_cur is None else self.q_cur.copy()
                     q_dot = self.u_cmd.copy()
@@ -222,22 +271,32 @@ class RenzNBTRosNode:
                 if q_ref is None:
                     q_ref = q.copy()
 
+                q_dist = float(np.linalg.norm(self.q_goal - q))
+                if self.init_q_dist is None:
+                    self.init_q_dist = q_dist
+                self.min_q_dist = min(self.min_q_dist, q_dist)
+                self.final_q_dist = q_dist
+
                 cur_sim_s = now_ns * 1e-9
                 dt_sim = max(0.0, min(0.05, cur_sim_s - last_sim_s))
                 last_sim_s = cur_sim_s
 
-                # Check goal tolerance (joint err <= 0.05 rad or EE pos <= 20 mm)
+                # Main-line arrival tolerance: EE pos <= 20 mm AND ori <= 0.20 rad held >= 0.10 s
                 _, T_ee, _, _ = fk_np(q)
                 pos_err = float(np.linalg.norm(self.poi_world - T_ee[:3, 3]))
-                j_err = float(np.max(np.abs(self.q_goal - q)))
-                if j_err <= 0.05 or pos_err <= 0.020:
-                    goal_hold_s += dt_sim
+                ori_err = float(np.linalg.norm(rotation_error_axis_angle(T_ee[:3, :3], self.R_goal)))
+                self.min_pos_err = min(self.min_pos_err, pos_err)
+                self.min_ori_err = min(self.min_ori_err, ori_err)
+                if pos_err <= 0.020 and ori_err <= 0.20:
+                    if goal_hold_start_s is None:
+                        goal_hold_start_s = elapsed_s
                     q_dot = np.zeros(7, dtype=np.float64)
-                    if goal_hold_s >= 0.5:
+                    if (elapsed_s - goal_hold_start_s) >= 0.15:
+                        self.reached_sim_s = goal_hold_start_s
                         self.stop_reason = "goal_tolerance_hold"
                         break
                 else:
-                    goal_hold_s = 0.0
+                    goal_hold_start_s = None
                     q_next = q + 0.05 * q_dot
                     q_dot = np.where((q_next < Q_MIN_EXEC) & (q_dot < 0), 0.0, q_dot)
                     q_dot = np.where((q_next > Q_MAX_EXEC) & (q_dot > 0), 0.0, q_dot)
@@ -251,7 +310,11 @@ class RenzNBTRosNode:
                 except rospy.ROSInterruptException:
                     break
         finally:
+            t_end_wall = time.monotonic()
+            t_end_ns = rospy.Time.now().to_nsec()
             self.stop_event.set()
+            if contact_fh_state.get("watcher") is not None:
+                contact_fh_state["watcher"].close()
             zero = Float64MultiArray(data=[0.0] * 7)
             for _ in range(15):
                 if rospy.is_shutdown():
@@ -266,8 +329,21 @@ class RenzNBTRosNode:
                 self.worker.kill()
             self.stopped_cleanly = True
             ref_csv.close()
+            wall_s = max(1e-6, t_end_wall - t_arm_wall)
+            sim_s = max(0.0, (t_end_ns - t_arm_ns) * 1e-9)
+            step_arr = np.asarray(self.step_wall_ms_list, dtype=np.float64) if self.step_wall_ms_list else np.zeros(0)
+            q_red = (
+                (self.init_q_dist - self.min_q_dist) / self.init_q_dist
+                if (self.init_q_dist is not None and self.init_q_dist > 1e-6 and math.isfinite(self.min_q_dist))
+                else 0.0
+            )
             summary = {
                 "method": "renz_nbt",
+                "config": {
+                    "unknown_mode": self.unknown_mode,
+                    "tof_mode": self.tof_mode,
+                    "poi_mode": self.poi_mode,
+                },
                 "js_msgs": self.js_msgs,
                 "perception_msgs": self.map_msgs,
                 "cmd_msgs": self.cmd_msgs,
@@ -276,8 +352,28 @@ class RenzNBTRosNode:
                 "max_disp_rad": round(self.max_disp_rad, 4),
                 "stopped_cleanly": self.stopped_cleanly,
                 "stop_reason": self.stop_reason,
+                "contact_detected_realtime": self.contact_detected,
+                "first_contact_sim_ns": self.first_contact_sim_ns,
                 "arm_clock_ns": int(t_arm_ns),
-                "end_clock_ns": int(rospy.Time.now().to_nsec()),
+                "end_clock_ns": int(t_end_ns),
+                "wall_s": round(wall_s, 3),
+                "sim_s": round(sim_s, 3),
+                "mean_rtf": round(sim_s / wall_s, 4),
+                "compute_wall_s": round(self.compute_wall_s, 4),
+                "compute_sim_s": round(self.compute_sim_s, 4),
+                "compute_rtf": round(self.compute_sim_s / self.compute_wall_s, 4) if self.compute_wall_s > 1e-6 else None,
+                "step_count": int(len(step_arr)),
+                "step_ms_p50": round(float(np.percentile(step_arr, 50)), 2) if len(step_arr) else None,
+                "step_ms_p95": round(float(np.percentile(step_arr, 95)), 2) if len(step_arr) else None,
+                "motion_during_compute": "continue_prev_cmd",
+                "prev_cmd_norm_during_compute_p50": round(float(np.median(self.cmd_norm_during_compute)), 4) if self.cmd_norm_during_compute else 0.0,
+                "reached_sim_s": None if self.reached_sim_s is None else round(self.reached_sim_s, 3),
+                "init_q_dist_rad": None if self.init_q_dist is None else round(self.init_q_dist, 4),
+                "min_q_dist_rad": None if not math.isfinite(self.min_q_dist) else round(self.min_q_dist, 4),
+                "final_q_dist_rad": None if self.final_q_dist is None else round(self.final_q_dist, 4),
+                "q_dist_reduction_frac": round(float(q_red), 4),
+                "min_pos_err_m": None if not math.isfinite(self.min_pos_err) else round(self.min_pos_err, 4),
+                "min_ori_err_rad": None if not math.isfinite(self.min_ori_err) else round(self.min_ori_err, 4),
             }
             (self.out_dir / "smoke_node_status.json").write_text(json.dumps(summary, indent=2) + "\n")
 
@@ -290,6 +386,7 @@ def main() -> None:
     ap.add_argument("--unknown-mode", choices=["A", "B"], default="A")
     ap.add_argument("--tof-mode", choices=["A", "B", "C"], default="A")
     ap.add_argument("--poi-mode", choices=["A", "B", "C"], default="A")
+    ap.add_argument("--contact-csv", default="")
     args = ap.parse_args()
     rospy.init_node("b3_renz_nbt_node", anonymous=False)
     node = RenzNBTRosNode(
@@ -299,6 +396,7 @@ def main() -> None:
         unknown_mode=args.unknown_mode,
         tof_mode=args.tof_mode,
         poi_mode=args.poi_mode,
+        contact_csv=Path(args.contact_csv) if args.contact_csv else None,
     )
     node.run()
 
