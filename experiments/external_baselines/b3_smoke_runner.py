@@ -247,7 +247,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
     setup_cmd = (
         f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
-        f"export ROS_PACKAGE_PATH='{FROZEN_TREE}/src':\"$ROS_PACKAGE_PATH\""
+        f"export ROS_PACKAGE_PATH='{FROZEN_TREE}/src:/opt/ros/noetic/share'"
     )
     procs: List[subprocess.Popen] = []
     blocker = None
@@ -266,7 +266,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         # 2. Start frozen Gazebo 11 + frozen CARE arm + frozen JointGroupVelocityController + 8 ToF sensors
         p_gz = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && exec roslaunch arm_description gazebo_velocity_control.launch "
+             f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/arm_description/launch/gazebo_velocity_control.launch' "
              f"world_file:='{spec['world']}' gazebo_gui:=false use_rviz:=false "
              f"apply_initial_joint_overrides:=false enable_rgb:=false"],
             env=env, preexec_fn=os.setsid,
@@ -292,7 +292,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
         # 3. Start frozen tof_fusion_self_filter + frozen confidence_map + frozen joint_velocity_rate_limiter
         p_tof = subprocess.Popen(
-            ["bash", "-lc", f"{setup_cmd} && exec roslaunch care_confidence_map tof_fusion_self_filter.launch"],
+            ["bash", "-lc", f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/care_confidence_map/launch/tof_fusion_self_filter.launch'"],
             env=env, preexec_fn=os.setsid,
             stdout=(win_dir / "tof_fusion.log").open("w"), stderr=subprocess.STDOUT,
         )
@@ -300,7 +300,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
 
         p_map = subprocess.Popen(
             ["bash", "-lc",
-             f"{setup_cmd} && exec roslaunch care_confidence_map confidence_map.launch "
+             f"{setup_cmd} && exec roslaunch '{FROZEN_TREE}/src/care_confidence_map/launch/confidence_map.launch' "
              f"config_file:='{FROZEN_TREE}/src/care_confidence_map/config/round12_diagnostic_prior.yaml' "
              f"initialize_body_prior_once:=true"],
             env=env, preexec_fn=os.setsid,
@@ -311,7 +311,7 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         p_lim = subprocess.Popen(
             ["bash", "-lc",
              f"{setup_cmd} && rosparam load '{FROZEN_TREE}/src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml' /joint_velocity_rate_limiter && "
-             f"exec rosrun egocentric_arm_planner joint_velocity_rate_limiter_node.py "
+             f"exec /usr/bin/python3 -Bu '{FROZEN_TREE}/src/egocentric_arm_planner/scripts/joint_velocity_rate_limiter_node.py' "
              f"__name:=joint_velocity_rate_limiter "
              f"_rate:=100.0 "
              f"_input_topic:=/care_planner/execution/tracker_velocity_desired "
