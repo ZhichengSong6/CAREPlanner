@@ -56,6 +56,40 @@ from pbstream_contact_watcher import scan_moving_contacts
 
 _WG_LIB = None
 _MASK_IDS: Optional[np.ndarray] = None
+_P3_CUBE_CTX = None
+
+
+def get_p3_cube_context():
+    """Lazy loader for exact Round 40 P3 UNKNOWN-cube surface distance context."""
+    global _P3_CUBE_CTX
+    if _P3_CUBE_CTX is None:
+        for _d in ("viscdf_round39", "viscdf_round38", "viscdf_round37", "viscdf_round36", "viscdf_round35", "viscdf_round34", "viscdf_round33", "viscdf_round32"):
+            p = str(WT / "experiments" / _d)
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import a1_safety_forensics39 as sf
+        import p5_amendment_safety_metrics39 as sm
+        from cube_measure32 import CENTERS
+        fk = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
+        urdf_pts = sm.dense_urdf_surface_points(sf.FROZEN_URDF)
+        _P3_CUBE_CTX = (fk, urdf_pts, sf.MOVING_LINKS, CENTERS)
+    return _P3_CUBE_CTX
+
+
+def cube_surface_dist_m(q: np.ndarray, cid: int) -> float:
+    fk, urdf_pts, moving_links, centers = get_p3_cube_context()
+    vc = centers[int(cid)]
+    best = 1e9
+    for lk in moving_links:
+        T = fk.link_pose(lk, q)
+        pw = urdf_pts[lk] @ T[:3, :3].T + T[:3, 3]
+        excess = np.maximum(np.abs(pw - vc) - 0.025, 0.0)
+        d = float(np.linalg.norm(excess, axis=1).min())
+        if d < best:
+            best = d
+            if best == 0.0:
+                return 0.0
+    return best
 
 
 def bjt_now() -> str:
@@ -357,7 +391,11 @@ def score_window_offline(
     final_q_dist = node_status.get("final_q_dist_rad")
     q_dist_reduction = float(node_status.get("q_dist_reduction_frac") or 0.0)
     unknown_min_mm = None
+    unknown_min_signed_mm = None
     unknown_start_mm = None
+    unk_lt_5mm_duration_s = 0.0
+    first_unk_lt_5mm_sim_s = None
+    unk_cube_motion_s = 0.0
     n_js_eval = 0
     n_maps = 0
 
@@ -365,11 +403,13 @@ def score_window_offline(
         with np.load(js_p) as z:
             t_all = z["t_ns"]
             q_all = z["q"]
+            dq_all = z["dq"] if "dq" in z else np.zeros_like(q_all)
         # Restrict strictly to [arm_ns, cutoff_ns] (or up to first contact if contact occurred)
         eff_hi = min(cutoff_ns, first_contact_ns) if (has_contact and first_contact_ns is not None) else cutoff_ns
         m = (t_all >= arm_ns) & (t_all <= eff_hi)
         t_w = t_all[m]
         q_w = q_all[m]
+        dq_w = dq_all[m]
         n_js_eval = int(len(t_w))
         if n_js_eval > 0:
             q_dists = np.linalg.norm(q_w - q_goal[None, :], axis=1)
@@ -419,11 +459,33 @@ def score_window_offline(
                         dists[lo_i:hi_i] = d_chunk
                         cells[lo_i:hi_i] = c_chunk
                         links[lo_i:hi_i] = l_chunk
+                    unknown_min_signed_mm = round(float(np.min(dists)) * 1000.0, 2)
                     unknown_min_mm = round(max(0.0, float(np.min(dists))) * 1000.0, 2)
-                    unknown_start_mm = round(max(0.0, float(dists[0])) * 1000.0, 2)
+                    unknown_start_mm = round(float(dists[0]) * 1000.0, 2)
+                    # Q4 graded metrics: <5mm cumulative duration, first <5mm sim time, & R40 P3 UNKNOWN cube motion time
+                    if n_js_eval >= 2:
+                        dts = np.clip(np.diff(t_w) * 1e-9, 0.0, 0.05)
+                        dts = np.append(dts, float(np.median(dts)))
+                    else:
+                        dts = np.array([0.01], dtype=np.float64)
+                    lt5_mask = dists < 0.005
+                    unk_lt_5mm_duration_s = round(float(np.sum(dts[lt5_mask])), 3)
+                    if np.any(lt5_mask):
+                        first_i = int(np.flatnonzero(lt5_mask)[0])
+                        first_unk_lt_5mm_sim_s = round((int(t_w[first_i]) - arm_ns) * 1e-9, 3)
+                    # Exact Round 40 P3 inside-UNKNOWN-cube motion time (max|dq| >= 0.01 and cube_surface_dist == 0.0)
+                    inside_mov_s = 0.0
+                    for k_i in range(n_js_eval):
+                        if float(np.max(np.abs(dq_w[k_i]))) < 0.01:
+                            continue
+                        dc = float(dists[k_i])
+                        if dc <= 0.0434:
+                            if dc <= 0.0 or cube_surface_dist_m(q_w[k_i], int(cells[k_i])) == 0.0:
+                                inside_mov_s += float(dts[k_i])
+                    unk_cube_motion_s = round(inside_mov_s, 3)
 
     success = bool(reached_raw and not has_contact)
-    unk_below_5mm = bool(unknown_min_mm is not None and unknown_min_mm < 5.0)
+    unk_below_5mm = bool(unknown_min_signed_mm is not None and unknown_min_signed_mm < 5.0)
     stuck = bool((not success) and (q_dist_reduction < 0.10))
     return {
         "success": success,
@@ -434,8 +496,12 @@ def score_window_offline(
         "contact_frames": int(contact_frames),
         "first_contact_sim_s": round((first_contact_ns - arm_ns) * 1e-9, 3) if first_contact_ns is not None else None,
         "unknown_min_mm": unknown_min_mm,
+        "unknown_min_signed_mm": unknown_min_signed_mm,
         "unknown_start_mm": unknown_start_mm,
         "unk_below_5mm": unk_below_5mm,
+        "unk_lt_5mm_duration_s": unk_lt_5mm_duration_s,
+        "first_unk_lt_5mm_sim_s": first_unk_lt_5mm_sim_s,
+        "unk_cube_motion_s": unk_cube_motion_s,
         "stuck": stuck,
         "q_dist_reduction_lt_10pct_raw": bool(q_dist_reduction < 0.10),
         "init_q_dist_rad": None if init_q_dist is None else round(float(init_q_dist), 4),
@@ -934,7 +1000,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sanity-sc04", action="store_true")
-    ap.add_argument("--stage", choices=["p1_s1", "p1_s2", "p2_s1", "p2_s2", "p3", "all"], default="all")
+    ap.add_argument("--stage", choices=["p1_s1", "p1_s2", "p2_s1", "p2_s2", "p3", "q5", "all"], default="all")
     ap.add_argument("--window-s", type=float, default=60.0)
     args = ap.parse_args()
 
@@ -1020,6 +1086,30 @@ def main() -> None:
         )
         print(f"P2_STEP2_DONE winner={winner}", flush=True)
         all_rows.extend(rows)
+
+    # Q5: Borelli contract supplement (Bor-1D+2A+3A on all 10 GEN-dev scenes x 1 rep)
+    if args.stage == "q5":
+        jobs = [
+            {
+                "stage": "Q5_bor_contract_2A3A",
+                "method": "borelli_2024",
+                "combo": "Bor-1D+2A+3A",
+                "config": {"unknown_mode": "D", "margin_mode": "A", "goal_mode": "A"},
+                "layout": lay,
+                "repeat": 1,
+                "tag": f"r43b_q5_bor_D_A_A_sc{lay:02d}_r1",
+            }
+            for lay in all_layouts
+        ]
+        rows = run_stage_jobs("Q5_bor_contract_2A3A", jobs, scenes, seed_offset=4305, window_s=args.window_s)
+        ranked = rank_combos(rows, ["Bor-1D+2A+3A"])
+        out43b = STUDY / "viscdf_round43b"
+        out43b.mkdir(parents=True, exist_ok=True)
+        (out43b / "Q5_bor_1D_2A_3A_summary.json").write_text(
+            json.dumps({"stage": "Q5_bor_contract_2A3A", "ranked": ranked, "windows": rows}, indent=2, ensure_ascii=False) + "\n"
+        )
+        print(f"Q5_DONE ranked={ranked}", flush=True)
+        return
 
     # P3 Contract Sample (20 windows: 10 NBT-1B + 10 Borelli-1D)
     if args.stage in ("p3", "all"):

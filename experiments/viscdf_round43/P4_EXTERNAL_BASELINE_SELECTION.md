@@ -1,15 +1,23 @@
-# Round 43 P4 — External Baseline Development-Scene Selection Record
+# Round 43 / 43b P4 — External Baseline Development-Scene Selection Record (Revised Q1)
 
 > **Status: PRELIMINARY SELECTION ONLY — NOT OFFICIALLY FROZEN.**
-> Official freeze requires user review of these Round 43 dev-selection results and confirmation of the formal comparison design.
-> Scope: 10 GEN-dev scenes ONLY (`hard_original_dev`: `06, 19, 26, 39`; `simple_dev`: `04, 16, 17, 20, 25, 36`). **Zero** sealed test scenes accessed; **zero** mainline comparison numbers reported; frozen tree (`22cdd037...`), Round 39 data, Round 41 archive (`cc6b7583d031d26b`), and `f3ap-fast-runtime` (`248902f`) verified 100% untouched (`34/34` protected SHAs 0 diffs).
+> Official freeze requires user review of Round 43/43b results and confirmation of the formal comparison design.
+> Scope: 10 GEN-dev scenes ONLY (`hard_original_dev`: `06, 19, 26, 39`; `simple_dev`: `04, 16, 17, 20, 25, 36`). **Zero** test simulations launched; **zero** mainline comparison numbers reported; frozen tree (`22cdd037...`), Round 39 data, Round 41 archive (`cc6b7583d031d26b`), and `f3ap-fast-runtime` (`248902f`) verified 100% untouched (`34/34` protected SHAs 0 diffs).
 
-## 1. Selected Configurations (by Pre-Registered Round 43 Rules)
+## 0. Q1 Revision Note (Tie-Break Rule Correction)
+- **Original Round 43 Tie-Break Rule**: `success_rate -> UNK<5mm windows -> median arrival time`. Under this rule, all 20/20 windows entered `UNK<5mm` and Borelli's top 2 tied on arrival (`12/20` vs `12/20`), so the tie broke on a 0.05 s median-time difference (`3.41 s` vs `3.46 s`), selecting `Bor-2C+3A` despite it having **double the contacts** (`8/20` vs `4/20`).
+- **Revised Q1 Tie-Break Rule (User-Approved)**: **`到达率 → 接触少 → 用时`** (`success_rate DESC -> contact_windows ASC -> median_arrival_s ASC`).
+- **Revised Preliminary Selections**:
+  - **Renz NBT**: **`NBT-2C+3B`** (**unchanged** — tied `7/20` with `NBT-2A+3C`, fewer contacts `10/20 < 12/20`, and shorter arrival `8.20 s < 8.25 s`).
+  - **Borelli 2024**: **`Bor-2A+3A`** (**revised from `Bor-2C+3A`** — tied `12/20`, half as many contacts `4/20 < 8/20`, median arrival `3.46 s`, AND retains both original paper defaults `d_min=0.20 m / Δ=0.20 m` and 6-DoF EE Priority 2).
+- Original-rule results (`Bor-2C+3A` and `P3` `Bor-1D+2C+3A`) are preserved verbatim below for full audit transparency.
 
-| Method | Selected Combo | Switch Values | Selection Rationale |
-|---|---|---|---|
-| **Renz NBT** | **`NBT-2C+3B`** | `NBT-1 = A` (UNKNOWN info-only, paper default)<br>`NBT-2 = C` (8-ToF map + virtual EE camera)<br>`NBT-3 = B` (decay `w_gain -> 0` when goal neighborhood observed) | P1 Step 1 Top 2 (`NBT-2A+3C` 2/5, `NBT-2C+3B` 1/5; all other 7 combos 0/5). P1 Step 2 tied on success (`7/20` vs `7/20`) and `UNK<5mm` (`20` vs `20`); `NBT-2C+3B` won tie-break #3 on shorter median arrival time (`8.20 s < 8.25 s`, and also had fewer contacts `10` vs `12`). |
-| **Borelli 2024** | **`Bor-2C+3A`** | `Borelli-1 = A` (instantaneous filtered ToF `P̂`, paper default)<br>`Borelli-2 = C` (`d_min = 0.02 m, Δ = 0.06 m`)<br>`Borelli-3 = A` (Priority 2 = 6-DoF EE pose, paper default) | P2 Step 1: all 9 combos tied `2/5` & `UNK<5mm=5`; Top 2 by shortest median arrival time were `Bor-2C+3A` (`3.37 s`) and `Bor-2A+3A` (`3.38 s`). P2 Step 2 tied `12/20` (12/12 Easy, 0/8 Hard) & `UNK<5mm=20`; `Bor-2C+3A` won tie-break #3 (`3.41 s < 3.46 s`). *Note for user review before freeze*: `Bor-2A+3A` achieved identical `12/20` success with half as many contacts (`4` vs `8`) because its larger `0.20/0.20 m` margin halted in front of obstacles rather than colliding. |
+## 1. Selected Configurations (Revised Q1 Rule vs Original Rule)
+
+| Method | Revised Q1 Selection | Original R43 Selection | Revised Switch Values | Selection Rationale |
+|---|---|---|---|---|
+| **Renz NBT** | **`NBT-2C+3B`** | `NBT-2C+3B` (unchanged) | `NBT-1 = A` (UNKNOWN info-only, paper default)<br>`NBT-2 = C` (8-ToF map + virtual EE camera)<br>`NBT-3 = B` (decay `w_gain -> 0` when goal neighborhood observed) | P1 Step 1 Top 2 (`NBT-2A+3C` 2/5, `NBT-2C+3B` 1/5). P1 Step 2 tied `7/20` vs `7/20`; `NBT-2C+3B` wins on fewer contacts (`10 < 12`) AND shorter arrival (`8.20 s < 8.25 s`). |
+| **Borelli 2024** | **`Bor-2A+3A`** | `Bor-2C+3A` (superseded) | `Borelli-1 = A` (instantaneous filtered ToF `P̂`, paper default)<br>`Borelli-2 = A` (`d_min = 0.20 m, Δ = 0.20 m`, paper default)<br>`Borelli-3 = A` (Priority 2 = 6-DoF EE pose, paper default) | P2 Step 2 tied `12/20` (12/12 Easy, 0/8 Hard); under revised tie-break (`到达率 → 接触少 → 用时`), `Bor-2A+3A` wins decisively on contacts (`4/20 < 8/20`) and preserves original paper defaults. |
 
 ## 2. P0 Runtime, RTF & Step-Latency Telemetry (190/190 Valid Windows)
 
@@ -53,16 +61,17 @@
 | 9 | `Bor-2A+3C` | 2/5 | 5 | 2 | 6.17 |
 
 ### P2 Step 2 — Borelli 2024 Top 2 (10 scenes × 2 reps = 40 windows)
-| Rank | Combo | Success | UNK<5mm | Contact | Med Arrival (s) | Selected |
-|---:|---|---:|---:|---:|---:|---|
-| 1 | `Bor-2C+3A` | 12/20 | 20 | 8 | 3.41 | **是** |
-| 2 | `Bor-2A+3A` | 12/20 | 20 | 4 | 3.46 | 否 |
+| Rank (Q1 Revised) | Combo | Success | UNK<5mm | Contact | Med Arrival (s) | Original Rule | Revised Q1 Selection |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `Bor-2A+3A` | 12/20 | 20 | 4 | 3.46 | 否 (Rank 2) | **是（更正后预选）** |
+| 2 | `Bor-2C+3A` | 12/20 | 20 | 8 | 3.41 | 是 (Rank 1) | 否（原规则保留） |
 
-### P3 Contract-Mode Sample (10 scenes × 1 rep = 20 windows, sched SHA `45ae126716ef`)
-| Method / Combo | Success | UNK<5mm | Contact | Stuck (<10% q-dist drop) | Med Arrival (s) |
-|---|---:|---:|---:|---:|---:|
-| `Bor-1D+2C+3A` (Borelli-1 D) | 2/10 | 10 | 4 | 7 | 6.48 |
-| `NBT-1B+2C+3B` (NBT-1 B) | 0/10 | 10 | 6 | 3 | — |
+### P3 & Q5 Contract-Mode Samples (10 scenes × 1 rep each)
+| Method / Combo | Success | UNK<5mm | Contact | Stuck (<10% q-dist drop) | Med Arrival (s) | Graded UNKNOWN (Start / Min Signed / <5mm Dur / Cube Motion) |
+|---|---:|---:|---:|---:|---:|---|
+| `Bor-1D+2A+3A` (Q5, revised selection) | 0/10 | 0 | 0 | 5 | — | `100.00 mm` / `+61.70 / +52.05 mm` / `0.00 / 0.00 s` / `0.00 s` |
+| `Bor-1D+2C+3A` (P3, original rule) | 2/10 | 10 | 4 | 7 | 6.48 | `100.00 mm` / `0.00 mm` (clamped; raw trace cleaned per R43 Task R) |
+| `NBT-1B+2C+3B` (P3, unchanged) | 0/10 | 10 | 6 | 3 | — | `100.00 mm` / `0.00 mm` (clamped; raw trace cleaned per R43 Task R) |
 
 ## 4. Decision Records (DR)
 - **DR-1 (Step-1 5-Scene Subset)**: Selected `sc04` (Easy, clamped, no-obs), `sc17` (Easy, nonblocking), `sc06` (Hard, detour), `sc19` (Hard, narrow_channel, clamped), `sc26` (Hard, detour, distinct goal) from the 10 GEN-dev scenes (`4H + 6E`) to maximize subcategory & goal diversity.
