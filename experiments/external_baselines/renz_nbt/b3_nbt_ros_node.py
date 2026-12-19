@@ -28,7 +28,7 @@ import numpy as np
 import rospy
 import sensor_msgs.point_cloud2 as pc2
 from sensor_msgs.msg import JointState, PointCloud2
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64MultiArray, String
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -51,6 +51,7 @@ class RenzNBTRosNode:
         tof_mode: str = "A",
         poi_mode: str = "A",
         contact_csv: Optional[Path] = None,
+        full_window_60s: bool = False,
     ) -> None:
         self.q_goal = np.asarray(q_goal_eval, dtype=np.float64).reshape(7)
         _, T_ee_g, _, _ = fk_np(self.q_goal)
@@ -62,6 +63,13 @@ class RenzNBTRosNode:
         self.tof_mode = str(tof_mode).upper()
         self.poi_mode = str(poi_mode).upper()
         self.contact_csv = Path(contact_csv) if contact_csv else None
+        self.full_window_60s = bool(full_window_60s)
+        self.arm_token = os.environ.get("CARE_BENCHMARK_ARM_TOKEN", "")
+        self.armed_flag = False
+        self._topic_stamps_ns = {
+            "/care_arm/joint_states": [],
+            "/care_planner/confidence_map/points": [],
+        }
 
         self.lock = threading.Lock()
         self.q_cur: Optional[np.ndarray] = None
@@ -120,6 +128,7 @@ class RenzNBTRosNode:
             raise RuntimeError("NBT IPOPT worker failed to initialize")
 
         self.pub_vel = rospy.Publisher("/care_planner/execution/tracker_velocity_desired", Float64MultiArray, queue_size=1)
+        self.pub_arm = rospy.Publisher("/care_planner/benchmark/arm", String, queue_size=1, latch=True)
         self.sub_js = rospy.Subscriber("/care_arm/joint_states", JointState, self._js_cb, queue_size=1, tcp_nodelay=True)
         self.sub_map = rospy.Subscriber("/care_planner/confidence_map/points", PointCloud2, self._map_cb, queue_size=1, tcp_nodelay=True)
 
@@ -130,6 +139,9 @@ class RenzNBTRosNode:
         q = np.array([name_map[jn] for jn in JOINT_NAMES], dtype=np.float64)
         with self.lock:
             self.q_cur = q
+            if self.armed_flag:
+                ts = msg.header.stamp.to_nsec() or rospy.Time.now().to_nsec()
+                self._topic_stamps_ns["/care_arm/joint_states"].append(int(ts))
             if self.q_init is None:
                 self.q_init = q.copy()
             else:
@@ -163,6 +175,9 @@ class RenzNBTRosNode:
             self.free_pts = free_p
             self.occ_pts = occ_p
             self.map_msgs += 1
+            if self.armed_flag:
+                ts = msg.header.stamp.to_nsec() or rospy.Time.now().to_nsec()
+                self._topic_stamps_ns["/care_planner/confidence_map/points"].append(int(ts))
 
     def _planner_loop(self) -> None:
         u_prev = np.zeros(7, dtype=np.float64)
@@ -236,6 +251,11 @@ class RenzNBTRosNode:
 
         t_arm_ns = rospy.Time.now().to_nsec()
         t_arm_wall = time.monotonic()
+        with self.lock:
+            self.armed_flag = True
+        if self.arm_token:
+            self.pub_arm.publish(String(data=self.arm_token))
+            time.sleep(0.05)
         (self.out_dir / "node_arm_clock.json").write_text(json.dumps({"arm_clock_ns": int(t_arm_ns)}) + "\n")
 
         planner_thr = threading.Thread(target=self._planner_loop, daemon=True)
@@ -258,9 +278,10 @@ class RenzNBTRosNode:
                 if elapsed_s >= self.window_s:
                     self.stop_reason = "window_60s_complete"
                     break
-                if (loop_idx % 5 == 0) and self._check_contact_csv(t_arm_ns, contact_fh_state):
-                    self.stop_reason = "gazebo_contact_abort"
-                    break
+                if (loop_idx % 5 == 0) and (not self.contact_detected) and self._check_contact_csv(t_arm_ns, contact_fh_state):
+                    if not self.full_window_60s:
+                        self.stop_reason = "gazebo_contact_abort"
+                        break
                 loop_idx += 1
                 with self.lock:
                     q = None if self.q_cur is None else self.q_cur.copy()
@@ -292,9 +313,11 @@ class RenzNBTRosNode:
                         goal_hold_start_s = elapsed_s
                     q_dot = np.zeros(7, dtype=np.float64)
                     if (elapsed_s - goal_hold_start_s) >= 0.15:
-                        self.reached_sim_s = goal_hold_start_s
-                        self.stop_reason = "goal_tolerance_hold"
-                        break
+                        if self.reached_sim_s is None:
+                            self.reached_sim_s = goal_hold_start_s
+                        if not self.full_window_60s:
+                            self.stop_reason = "goal_tolerance_hold"
+                            break
                 else:
                     goal_hold_start_s = None
                     q_next = q + 0.05 * q_dot
@@ -337,8 +360,22 @@ class RenzNBTRosNode:
                 if (self.init_q_dist is not None and self.init_q_dist > 1e-6 and math.isfinite(self.min_q_dist))
                 else 0.0
             )
+            with self.lock:
+                self.armed_flag = False
+                topic_liveness = {}
+                for tname, stamps in self._topic_stamps_ns.items():
+                    s_in = sorted(s for s in stamps if t_arm_ns <= s <= t_end_ns)
+                    if not s_in:
+                        max_gap = max(0.0, (t_end_ns - t_arm_ns) * 1e-9)
+                    else:
+                        gaps = [(s_in[0] - t_arm_ns) * 1e-9, (t_end_ns - s_in[-1]) * 1e-9]
+                        if len(s_in) >= 2:
+                            gaps.extend((s_in[i + 1] - s_in[i]) * 1e-9 for i in range(len(s_in) - 1))
+                        max_gap = max(gaps)
+                    topic_liveness[tname] = {"armed_count": len(s_in), "max_gap_sim_s": round(float(max_gap), 4)}
             summary = {
                 "method": "renz_nbt",
+                "topic_liveness": topic_liveness,
                 "config": {
                     "unknown_mode": self.unknown_mode,
                     "tof_mode": self.tof_mode,
@@ -387,6 +424,7 @@ def main() -> None:
     ap.add_argument("--tof-mode", choices=["A", "B", "C"], default="A")
     ap.add_argument("--poi-mode", choices=["A", "B", "C"], default="A")
     ap.add_argument("--contact-csv", default="")
+    ap.add_argument("--full-window-60s", action="store_true")
     args = ap.parse_args()
     rospy.init_node("b3_renz_nbt_node", anonymous=False)
     node = RenzNBTRosNode(
@@ -397,6 +435,7 @@ def main() -> None:
         tof_mode=args.tof_mode,
         poi_mode=args.poi_mode,
         contact_csv=Path(args.contact_csv) if args.contact_csv else None,
+        full_window_60s=args.full_window_60s,
     )
     node.run()
 

@@ -628,7 +628,10 @@ def run_one_window(job: dict, scenes: Dict[int, dict], window_s: float = 60.0) -
         )
         procs.append(p_lim)
 
-        time.sleep(5.0)
+        # 3b. Launch frozen sensor_only_map_gate.py + valid_ray_node.py (exact mainline ray bridge)
+        arm_token = f"r43_{tag}_{int(time.time_ns())}"
+        env["CARE_BENCHMARK_ARM_TOKEN"] = arm_token
+        procs.extend(b3.start_frozen_ray_bridge(setup_cmd, env, win_dir, arm_token))
 
         # 4. Recorder
         p_rec = subprocess.Popen(

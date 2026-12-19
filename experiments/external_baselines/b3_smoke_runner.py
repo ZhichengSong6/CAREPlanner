@@ -200,9 +200,21 @@ def synthesize_round12_prior_yaml(dst: Path) -> Path:
     return dst
 
 
+FROZEN_BASELINE_RT = ROOT / "outputs/r1_unknown_task_lookahead_20261117/baseline/fixed/runtime"
+FROZEN_GATE_SCRIPT = FROZEN_BASELINE_RT / "scripts/sensor_only_map_gate.py"
+FROZEN_VALID_RAY_SCRIPT = FROZEN_TREE / "scripts/valid_ray_node.py"
+F3AP_NATIVE_MANIFEST = STUDY / "viscdf_round39/c/native_F3ap_scope2.json"
+MAINLINE_OPTICS_RECEIPT = STUDY / "612_round19/xf/exact_g1_optics/optics_receipt.json"
+MAINLINE_LINK_CLEARANCE_JSON = (
+    '{"base_link": 0.1, "link1": 0.1, "link2": 0.1, "link3": 0.1, '
+    '"link4": 0.1421, "wrist_link1": 0.1806, "wrist_link2": 0.1812, "wrist_link3": 0.21}'
+)
+
+
 def prepare_isolated_frozen_env() -> tuple[str, Path]:
-    """Create read-only symlinks in /tmp so frozen .launch files run directly via roslaunch
-    with zero duplicate packages and full access to compiled C++ binaries."""
+    """Create read-only symlinks in /tmp so frozen .launch files AND exact frozen F3a' binaries
+    (confidence_map_node, tof_fusion_self_filter_node, shared libs) run directly via roslaunch
+    with zero duplicate packages and 100% identical sensor->map pipeline to mainline F3a'-F."""
     frozen_link = Path("/tmp/b3_frozen_src")
     if frozen_link.is_symlink() or frozen_link.exists():
         frozen_link.unlink()
@@ -211,20 +223,125 @@ def prepare_isolated_frozen_env() -> tuple[str, Path]:
     devel_only = Path("/tmp/b3_devel_only")
     devel_only.mkdir(parents=True, exist_ok=True)
     (devel_only / ".catkin").write_text("")
-    lib_link = devel_only / "lib"
-    if lib_link.is_symlink() or lib_link.exists():
-        lib_link.unlink()
-    lib_link.symlink_to(ROOT / "devel/lib")
+    lib_dir = devel_only / "lib"
+    if lib_dir.is_symlink():
+        lib_dir.unlink()
+    elif lib_dir.is_dir():
+        import shutil
+        shutil.rmtree(lib_dir)
+    lib_dir.mkdir(parents=True, exist_ok=True)
+
+    # Mirror ROOT/devel/lib entries, then override with EXACT frozen F3a' binaries & .so libs
+    base_lib = ROOT / "devel/lib"
+    for child in base_lib.iterdir():
+        dst = lib_dir / child.name
+        if child.name == "care_confidence_map":
+            dst.mkdir(parents=True, exist_ok=True)
+            for sub in child.iterdir():
+                (dst / sub.name).symlink_to(sub.resolve())
+        else:
+            dst.symlink_to(child.resolve())
+
+    manifest = json.loads(F3AP_NATIVE_MANIFEST.read_text())
+    for rel_key, entry in manifest["binaries"].items():
+        if not rel_key.startswith("devel/lib/"):
+            continue
+        sub_rel = rel_key[len("devel/lib/"):]
+        src_bin = Path(entry["file"])
+        assert src_bin.is_file(), f"Missing frozen F3a' binary: {src_bin}"
+        dst_bin = lib_dir / sub_rel
+        dst_bin.parent.mkdir(parents=True, exist_ok=True)
+        if dst_bin.is_symlink() or dst_bin.exists():
+            dst_bin.unlink()
+        dst_bin.symlink_to(src_bin)
 
     prior_yaml = synthesize_round12_prior_yaml(Path("/tmp/b3_round12_prior.yaml"))
     setup_cmd = (
         f"source /opt/ros/noetic/setup.bash && source '{ROOT}/devel/setup.bash' && "
         f"export CMAKE_PREFIX_PATH=/tmp/b3_devel_only:/opt/ros/noetic "
         f"ROS_PACKAGE_PATH=/tmp/b3_frozen_src:/opt/ros/noetic/share "
+        f"LD_LIBRARY_PATH=/tmp/b3_devel_only/lib:${{LD_LIBRARY_PATH:-}} "
+        f"CARE_DIAGNOSTIC_RUN=true "
+        f"CARE_TRACKING_GRID_DIAGNOSTICS=true "
+        f"CARE_DIAGNOSTIC_PREARM_RAYS=false "
         f"CARE_DIAGNOSTIC_PRIOR_CELL_FILTER='{STUDY}/612_round14/matched_prior_1227.json' "
-        f"CARE_TOF_NEAR_GUARD=true CARE_TOF_RENDER_NEAR=0.02"
+        f"CARE_NO_RETURN_FREE=true "
+        f"CARE_NO_RETURN_INTRINSICS=gazebo_square "
+        f"CARE_NO_RETURN_FREE_MAX_DEPTH=0.75 "
+        f"CARE_NO_RETURN_OPTICS_RECEIPT='{MAINLINE_OPTICS_RECEIPT}' "
+        f"CARE_TOF_NEAR_GUARD=true CARE_TOF_RENDER_NEAR=0.02 "
+        f"CARE_SENSOR_ONLY=true CARE_KNOWN_GROUND_ENABLED=false "
+        f"CARE_ANALYTIC_GROUND_APPLY=false CARE_SELF_VOLUME_ONLY=true "
+        f"CARE_INITIAL_LINK_CLEARANCE_M='{MAINLINE_LINK_CLEARANCE_JSON}'"
     )
     return setup_cmd, prior_yaml
+
+
+def start_frozen_ray_bridge(
+    setup_cmd: str,
+    env: Dict[str, str],
+    win_dir: Path,
+    arm_token: str,
+) -> List[subprocess.Popen]:
+    """Launch unmodified frozen sensor_only_map_gate.py & valid_ray_node.py directly from
+    frozen runtime trees (no copy/rewrite) and wait for initial prior lock + no_return_ready."""
+    assert FROZEN_GATE_SCRIPT.is_file(), f"Missing frozen gate script: {FROZEN_GATE_SCRIPT}"
+    assert FROZEN_VALID_RAY_SCRIPT.is_file(), f"Missing frozen valid_ray_node: {FROZEN_VALID_RAY_SCRIPT}"
+    gate_trace = win_dir / "sensor_gate_trace.jsonl"
+    valid_trace = win_dir / "valid_interval_rays.jsonl"
+    gate_trace.unlink(missing_ok=True)
+    valid_trace.unlink(missing_ok=True)
+
+    env_bridge = dict(env)
+    env_bridge["CARE_BENCHMARK_ARM_TOKEN"] = arm_token
+    env_bridge["CARE_SENSOR_GATE_TRACE"] = str(gate_trace)
+    env_bridge["CARE_NO_RETURN_FREE"] = "true"
+    env_bridge["CARE_NO_RETURN_INTRINSICS"] = "gazebo_square"
+    env_bridge["CARE_NO_RETURN_FREE_MAX_DEPTH"] = "0.75"
+    env_bridge["CARE_SENSOR_ONLY"] = "true"
+    env_bridge["CARE_KNOWN_GROUND_ENABLED"] = "false"
+    env_bridge["CARE_ANALYTIC_GROUND_APPLY"] = "false"
+    env_bridge["CARE_SELF_VOLUME_ONLY"] = "true"
+    env_bridge["CARE_INITIAL_LINK_CLEARANCE_M"] = MAINLINE_LINK_CLEARANCE_JSON
+
+    # Wait up to 20s for tof_fusion to load /tof_fusion_self_filter/ray_no_return_intrinsics=gazebo_square & /use_sim_time=true
+    t_pre = time.monotonic()
+    while time.monotonic() - t_pre < 20.0:
+        ok_nr = subprocess.run(
+            ["bash", "-lc", f"{setup_cmd} && rosparam get /tof_fusion_self_filter/ray_no_return_intrinsics 2>/dev/null | grep -qi gazebo_square"],
+            env=env_bridge,
+        ).returncode
+        if ok_nr == 0:
+            break
+        time.sleep(0.3)
+
+    p_gate = subprocess.Popen(
+        ["bash", "-lc", f"{setup_cmd} && exec /usr/bin/python3 -B '{FROZEN_GATE_SCRIPT}'"],
+        env=env_bridge, preexec_fn=os.setsid,
+        stdout=(win_dir / "sensor_only_map_gate.log").open("w"), stderr=subprocess.STDOUT,
+    )
+    p_valid = subprocess.Popen(
+        ["bash", "-lc", f"{setup_cmd} && exec /usr/bin/python3 -B '{FROZEN_VALID_RAY_SCRIPT}' _trace:='{valid_trace}'"],
+        env=env_bridge, preexec_fn=os.setsid,
+        stdout=(win_dir / "valid_interval_adapter.log").open("w"), stderr=subprocess.STDOUT,
+    )
+
+    # Wait up to 25s for initial body prior lock AND tof_fusion no_return_ready=true
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 25.0:
+        conf_log = win_dir / "confidence_map.log"
+        prior_ok = conf_log.is_file() and ("INITIAL TRUSTED-FREE REGION LOCKED" in conf_log.read_text(errors="ignore"))
+        gate_ok = gate_trace.is_file() and gate_trace.stat().st_size > 10
+        nr_rc = subprocess.run(
+            ["bash", "-lc", f"{setup_cmd} && rosparam get /tof_fusion_self_filter/no_return_ready 2>/dev/null | grep -qi true"],
+            env=env_bridge,
+        ).returncode
+        if prior_ok and gate_ok and nr_rc == 0:
+            break
+        time.sleep(0.5)
+    # Allow sensor_only_map_gate to ingest >=2 post-prior-lock map samples before arm token fires
+    time.sleep(1.5)
+    return [p_gate, p_valid]
 
 
 _GEOM_SINGLETON = None
@@ -396,8 +513,10 @@ def run_one_smoke(scene_cfg: Dict[str, Any], method: str, window_s: float = 20.0
         )
         procs.append(p_lim)
 
-        # Wait for perception topics to publish
-        time.sleep(5.0)
+        # 3b. Launch frozen sensor_only_map_gate.py + valid_ray_node.py (exact mainline ray bridge)
+        arm_token = f"b3_{tag}_{int(time.time_ns())}"
+        env["CARE_BENCHMARK_ARM_TOKEN"] = arm_token
+        procs.extend(start_frozen_ray_bridge(setup_cmd, env, win_dir, arm_token))
 
         # 4. Start forensics recorder
         p_rec = subprocess.Popen(

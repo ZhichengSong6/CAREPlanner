@@ -155,12 +155,16 @@ def build_protection_sets():
     ):
         hard_prefixes.add(p)
 
-    # 2. Protected STUDY rounds & assets: R39, R40, R41, R42, FAST-1, SPD-1/2 replay inputs, VIS-1 videos, GEN, disk_v2
+    # 2. Protected STUDY rounds & assets: R39..R45, FAST-1, SPD-1/2 replay inputs, VIS-1 videos, GEN, disk_v2
     for p in (
         STUDY / "viscdf_round39",
         STUDY / "viscdf_round40",
         STUDY / "viscdf_round41",
         STUDY / "viscdf_round42",
+        STUDY / "viscdf_round43",
+        STUDY / "viscdf_round43b",
+        STUDY / "viscdf_round44",
+        STUDY / "viscdf_round45",
         STUDY / "viscdf_fast1",
         STUDY / "viscdf_spd1/P2",
         STUDY / "viscdf_spd2/D1",
@@ -293,18 +297,70 @@ def build_protection_sets():
             if d.get("source_tree"):
                 hard_prefixes.add(Path(d["source_tree"]).parent)
 
-    # Resolve symlinks for exact paths (never touching GEN)
+    # Resolve symlinks for ALL exact paths AND recursively inside protected .runtime_tmp trees & active build manifests
+    # (R45b A10 fix: prevents deleting realpath targets of symlinks inside frozen builds like F3a_prime/tree)
     hard_exact_res = set(hard_exact)
-    for p in list(hard_exact):
-        if GEN_FORBIDDEN_RE.search(str(p)):
-            continue
-        if p.exists():
-            try:
-                hard_exact_res.add(p.resolve())
-            except OSError:
-                pass
+    hard_prefixes_res = set(hard_prefixes)
+    symlink_targets = set()
 
-    return {str(p) for p in hard_exact_res}, {str(p).rstrip("/") for p in hard_prefixes}
+    def register_resolved(p_in: Path) -> None:
+        if GEN_FORBIDDEN_RE.search(str(p_in)):
+            return
+        if not p_in.exists() and not p_in.is_symlink():
+            return
+        try:
+            rp = p_in.resolve(strict=True)
+        except OSError:
+            return
+        if GEN_FORBIDDEN_RE.search(str(rp)):
+            return
+        if p_in.is_symlink() or rp != p_in:
+            symlink_targets.add(str(rp))
+        if rp.is_dir():
+            hard_prefixes_res.add(rp)
+        else:
+            hard_exact_res.add(rp)
+
+    for p in list(hard_exact):
+        register_resolved(p)
+
+    # Walk every protected .runtime_tmp prefix to discover ALL internal symlinks (dirs + files)
+    rt_walk_roots = [p for p in list(hard_prefixes) if under(p, RT) and p.exists()]
+    for root_p in rt_walk_roots:
+        register_resolved(root_p)
+        if root_p.is_dir() and not root_p.is_symlink():
+            for parent, dirs, names in os.walk(root_p, followlinks=False):
+                kept_dirs = []
+                for d in dirs:
+                    dp = Path(parent, d)
+                    if dp.is_symlink():
+                        register_resolved(dp)
+                    else:
+                        kept_dirs.append(d)
+                dirs[:] = kept_dirs
+                for fn in names:
+                    fp = Path(parent, fn)
+                    if fp.is_symlink():
+                        register_resolved(fp)
+
+    # Also register every file/realpath listed in active frozen scope2 manifests
+    for mf in active_c_manifests:
+        if mf.is_file():
+            d = read_json(mf)
+            src_tree = Path(d["source_tree"]) if d.get("source_tree") else None
+            for section in ("sources", "binaries", "files"):
+                sec = d.get(section)
+                if isinstance(sec, dict):
+                    for rel_or_abs in sec.keys():
+                        cand = Path(rel_or_abs) if str(rel_or_abs).startswith("/") else (src_tree / rel_or_abs if src_tree else None)
+                        if cand is not None:
+                            register_resolved(cand)
+
+    return (
+        {str(p) for p in hard_exact_res},
+        {str(p).rstrip("/") for p in hard_prefixes_res},
+        sorted(symlink_targets),
+    )
 
 
 def is_protected(path: Path, hard_exact: set, hard_prefixes: set) -> bool:
@@ -651,7 +707,7 @@ def cmd_plan() -> None:
     OUT42.mkdir(parents=True, exist_ok=True)
     live = read_json(MONITOR)
     inv = two_level_inventory()
-    hard_exact, hard_prefixes = build_protection_sets()
+    hard_exact, hard_prefixes, _sym_targets = build_protection_sets()
     raw_cands = discover_candidates(hard_exact, hard_prefixes)
     safe_cands, summary = verify_candidates(raw_cands, hard_exact, hard_prefixes)
 
@@ -720,7 +776,7 @@ def cmd_apply() -> None:
     if pkg_pre != manifest["pkg_and_protected_shas_pre"]:
         raise RuntimeError("PKG/protected SHA changed between plan and apply!")
 
-    hard_exact, hard_prefixes = build_protection_sets()
+    hard_exact, hard_prefixes, _sym_targets = build_protection_sets()
     rows = []
     with gzip.open(ledger_p, "rt", encoding="utf-8") as gz:
         for ln in gz:
@@ -841,11 +897,76 @@ def cmd_verify_only() -> None:
     )
 
 
+def cmd_dry_run_a10() -> None:
+    """R45b A10 dry-run cleanup verification: ZERO deletions, verifies all resolved symlink targets are protected."""
+    out45 = STUDY / "viscdf_round45"
+    out45.mkdir(parents=True, exist_ok=True)
+    live = read_json(MONITOR)
+    hard_exact, hard_prefixes, sym_targets = build_protection_sets()
+    raw_cands = discover_candidates(hard_exact, hard_prefixes)
+    safe_cands, summary = verify_candidates(raw_cands, hard_exact, hard_prefixes)
+
+    # Explicit overlap check against every resolved symlink target (and any candidate whose realpath is protected)
+    cand_paths = {str(p) for p, _, _, _ in safe_cands}
+    sym_set = set(sym_targets)
+    direct_overlap = sorted(cand_paths & sym_set)
+    realpath_overlap = []
+    for p, _, _, _ in safe_cands:
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if is_protected(rp, hard_exact, hard_prefixes):
+            realpath_overlap.append({"candidate": str(p), "realpath": str(rp)})
+
+    # Specifically verify key F3a_prime symlink dependencies (c621_phasee_release / c621_sources / viscdf_round37/F3a)
+    key_symlinks_checked = []
+    for sym_p in (
+        RT / "viscdf_round38/F3a_prime/tree/src",
+        RT / "viscdf_round38/F3a_prime/tree/devel",
+        RT / "viscdf_round38/F3a_prime/tree/build",
+    ):
+        if sym_p.exists() or sym_p.is_symlink():
+            rp = sym_p.resolve()
+            key_symlinks_checked.append({
+                "path": str(sym_p),
+                "realpath": str(rp),
+                "protected": is_protected(rp, hard_exact, hard_prefixes),
+            })
+
+    passed = (len(direct_overlap) == 0 and len(realpath_overlap) == 0 and all(x["protected"] for x in key_symlinks_checked))
+    report = {
+        "round": "45b",
+        "stage": "R5_A10_cleanup_dryrun_verify",
+        "generated_beijing": beijing_now(),
+        "deletions_performed": 0,
+        "disk_v2_upper_gb": round(live["project_upper_bytes"] / 1e9, 3),
+        "resolved_symlink_target_count": len(sym_targets),
+        "resolved_symlink_targets_sample": sym_targets[:25],
+        "hard_exact_count": len(hard_exact),
+        "hard_prefixes_count": len(hard_prefixes),
+        "dryrun_candidate_summary": summary,
+        "direct_symlink_overlap_count": len(direct_overlap),
+        "realpath_protected_overlap_count": len(realpath_overlap),
+        "key_symlinks_checked": key_symlinks_checked,
+        "dryrun_passed": passed,
+    }
+    out_p = out45 / "A10_cleanup_dryrun_verify.json"
+    save_json(out_p, report)
+    print(
+        f"A10_DRYRUN_VERIFY passed={passed} deletions=0 symlink_targets={len(sym_targets)} "
+        f"overlap={len(direct_overlap)}/{len(realpath_overlap)} cands={summary['safe_file_count']} "
+        f"({summary['unique_freed_gb']}GB) disk={report['disk_v2_upper_gb']}GB",
+        flush=True,
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--verify-only", action="store_true")
+    ap.add_argument("--dry-run-a10", action="store_true")
     args = ap.parse_args()
     if args.plan:
         cmd_plan()
@@ -853,8 +974,10 @@ def main() -> None:
         cmd_apply()
     elif args.verify_only:
         cmd_verify_only()
+    elif args.dry_run_a10:
+        cmd_dry_run_a10()
     else:
-        ap.error("Specify --plan, --apply, or --verify-only")
+        ap.error("Specify --plan, --apply, --verify-only, or --dry-run-a10")
 
 
 if __name__ == "__main__":

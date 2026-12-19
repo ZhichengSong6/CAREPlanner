@@ -15,6 +15,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ import numpy as np
 import rospy
 import sensor_msgs.point_cloud2 as pc2
 from sensor_msgs.msg import JointState, PointCloud2
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64MultiArray, String
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -53,6 +54,7 @@ class BorelliRosNode:
         margin_mode: str = "A",
         goal_mode: str = "A",
         contact_csv: Optional[Path] = None,
+        full_window_60s: bool = False,
     ) -> None:
         self.q_goal = np.asarray(q_goal_eval, dtype=np.float64).reshape(7)
         _, T_ee_g, _, _ = fk_np(self.q_goal)
@@ -64,6 +66,15 @@ class BorelliRosNode:
         self.margin_mode = str(margin_mode).upper()
         self.goal_mode = str(goal_mode).upper()
         self.contact_csv = Path(contact_csv) if contact_csv else None
+        self.full_window_60s = bool(full_window_60s)
+        self.arm_token = os.environ.get("CARE_BENCHMARK_ARM_TOKEN", "")
+        self.armed_flag = False
+        self._topic_stamps_ns = {
+            "/care_arm/joint_states": [],
+            "/care_planner/perception/tof_fused_filtered": [],
+        }
+        if self.unknown_mode in ("C", "D"):
+            self._topic_stamps_ns["/care_planner/confidence_map/points"] = []
 
         self.ctrl = BorelliTaskPriorityController(
             dof=7, lambda_s=1.5, lambda_p=1.2, lambda_o=1.0, lambda_j=1.0,
@@ -106,6 +117,7 @@ class BorelliRosNode:
         self.reached_sim_s: Optional[float] = None
 
         self.pub_vel = rospy.Publisher("/care_planner/execution/tracker_velocity_desired", Float64MultiArray, queue_size=1)
+        self.pub_arm = rospy.Publisher("/care_planner/benchmark/arm", String, queue_size=1, latch=True)
         self.sub_js = rospy.Subscriber("/care_arm/joint_states", JointState, self._js_cb, queue_size=1, tcp_nodelay=True)
         self.sub_pc = rospy.Subscriber("/care_planner/perception/tof_fused_filtered", PointCloud2, self._pc_cb, queue_size=1, tcp_nodelay=True)
         self.sub_map = (
@@ -121,6 +133,9 @@ class BorelliRosNode:
         q = np.array([name_map[jn] for jn in JOINT_NAMES], dtype=np.float64)
         with self.lock:
             self.q_cur = q
+            if self.armed_flag:
+                ts = msg.header.stamp.to_nsec() or rospy.Time.now().to_nsec()
+                self._topic_stamps_ns["/care_arm/joint_states"].append(int(ts))
             if self.q_init is None:
                 self.q_init = q.copy()
             else:
@@ -133,6 +148,9 @@ class BorelliRosNode:
         with self.lock:
             self.cloud_pts = arr
             self.cloud_msgs += 1
+            if self.armed_flag:
+                ts = msg.header.stamp.to_nsec() or rospy.Time.now().to_nsec()
+                self._topic_stamps_ns["/care_planner/perception/tof_fused_filtered"].append(int(ts))
 
     def _map_cb(self, msg: PointCloud2) -> None:
         fnames = [f.name for f in msg.fields]
@@ -164,6 +182,9 @@ class BorelliRosNode:
             self.map_occ_pts = occ_p
             self.map_unk_pts = unk_p
             self.map_msgs += 1
+            if self.armed_flag and "/care_planner/confidence_map/points" in self._topic_stamps_ns:
+                ts = msg.header.stamp.to_nsec() or rospy.Time.now().to_nsec()
+                self._topic_stamps_ns["/care_planner/confidence_map/points"].append(int(ts))
 
     def _check_contact_csv(self, arm_ns: int, fh_state: dict) -> bool:
         if self.contact_csv is None:
@@ -190,6 +211,11 @@ class BorelliRosNode:
 
         t_arm_ns = rospy.Time.now().to_nsec()
         t_arm_wall = time.monotonic()
+        with self.lock:
+            self.armed_flag = True
+        if self.arm_token:
+            self.pub_arm.publish(String(data=self.arm_token))
+            time.sleep(0.05)
         (self.out_dir / "node_arm_clock.json").write_text(json.dumps({"arm_clock_ns": int(t_arm_ns)}) + "\n")
 
         ref_csv = (self.out_dir / "low_level_reference_state.csv").open("w", newline="")
@@ -210,9 +236,10 @@ class BorelliRosNode:
                 if elapsed_s >= self.window_s:
                     self.stop_reason = "window_60s_complete"
                     break
-                if (loop_idx % 5 == 0) and self._check_contact_csv(t_arm_ns, contact_fh_state):
-                    self.stop_reason = "gazebo_contact_abort"
-                    break
+                if (loop_idx % 5 == 0) and (not self.contact_detected) and self._check_contact_csv(t_arm_ns, contact_fh_state):
+                    if not self.full_window_60s:
+                        self.stop_reason = "gazebo_contact_abort"
+                        break
                 loop_idx += 1
                 with self.lock:
                     q = None if self.q_cur is None else self.q_cur.copy()
@@ -272,9 +299,11 @@ class BorelliRosNode:
                     q_dot = np.zeros(7, dtype=np.float64)
                     act = 0.0
                     if (elapsed_s - goal_hold_start_s) >= 0.15:
-                        self.reached_sim_s = goal_hold_start_s
-                        self.stop_reason = "goal_tolerance_hold"
-                        break
+                        if self.reached_sim_s is None:
+                            self.reached_sim_s = goal_hold_start_s
+                        if not self.full_window_60s:
+                            self.stop_reason = "goal_tolerance_hold"
+                            break
                 else:
                     goal_hold_start_s = None
                     q_dot, act = self.ctrl.step(
@@ -327,8 +356,22 @@ class BorelliRosNode:
                 if (self.init_q_dist is not None and self.init_q_dist > 1e-6 and math.isfinite(self.min_q_dist))
                 else 0.0
             )
+            with self.lock:
+                self.armed_flag = False
+                topic_liveness = {}
+                for tname, stamps in self._topic_stamps_ns.items():
+                    s_in = sorted(s for s in stamps if t_arm_ns <= s <= t_end_ns)
+                    if not s_in:
+                        max_gap = max(0.0, (t_end_ns - t_arm_ns) * 1e-9)
+                    else:
+                        gaps = [(s_in[0] - t_arm_ns) * 1e-9, (t_end_ns - s_in[-1]) * 1e-9]
+                        if len(s_in) >= 2:
+                            gaps.extend((s_in[i + 1] - s_in[i]) * 1e-9 for i in range(len(s_in) - 1))
+                        max_gap = max(gaps)
+                    topic_liveness[tname] = {"armed_count": len(s_in), "max_gap_sim_s": round(float(max_gap), 4)}
             summary = {
                 "method": "borelli_2024",
+                "topic_liveness": topic_liveness,
                 "config": {
                     "unknown_mode": self.unknown_mode,
                     "margin_mode": self.margin_mode,
@@ -378,6 +421,7 @@ def main() -> None:
     ap.add_argument("--margin-mode", choices=["A", "B", "C"], default="A")
     ap.add_argument("--goal-mode", choices=["A", "B", "C"], default="A")
     ap.add_argument("--contact-csv", default="")
+    ap.add_argument("--full-window-60s", action="store_true")
     args = ap.parse_args()
     rospy.init_node("b3_borelli_2024_node", anonymous=False)
     node = BorelliRosNode(
@@ -388,6 +432,7 @@ def main() -> None:
         margin_mode=args.margin_mode,
         goal_mode=args.goal_mode,
         contact_csv=Path(args.contact_csv) if args.contact_csv else None,
+        full_window_60s=args.full_window_60s,
     )
     node.run()
 
