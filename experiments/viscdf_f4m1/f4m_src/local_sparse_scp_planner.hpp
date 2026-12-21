@@ -371,6 +371,25 @@ private:
   ros::Subscriber probe_active_sub_;
   ros::Subscriber replan_request_sub_;
   ros::Subscriber smooth_replan_request_sub_;
+  ros::Subscriber handoff_anchor_sub_;
+  ros::Publisher candidate_splice_meta_pub_;
+  void handoffAnchorCallback(const std_msgs::StringConstPtr& msg);
+  struct HandoffAnchor {
+    uint64_t stamp_ns = 0;
+    uint64_t t_handoff_ns = 0;
+    double commit_end_s = 0.25;
+    Eigen::VectorXd q_handoff;
+    Eigen::VectorXd v_handoff;
+    Eigen::VectorXd q_ref_now;
+    ros::Time received;
+    bool valid = false;
+  };
+  HandoffAnchor latest_handoff_anchor_;
+  uint64_t last_smooth_anchor_stamp_ns_ = 0;
+  uint64_t plan_splice_parent_stamp_ns_ = 0;
+  uint64_t plan_splice_t_handoff_ns_ = 0;
+  Eigen::VectorXd plan_splice_q_;
+  Eigen::VectorXd plan_splice_v_;
   ros::Subscriber terminal_goal_sub_,terminal_audit_sub_,terminal_commit_sub_;
   bool terminal_retention_enabled_=false,terminal_goal_valid_=false;
   bool repair_goal_stopping_enabled_=false;

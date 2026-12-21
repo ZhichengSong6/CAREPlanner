@@ -522,6 +522,18 @@ class OptimizedTrajectoryContinuityNode:
             self.verification_topic, JointTrajectory, queue_size=1)
         self.committed_pub = rospy.Publisher(
             self.committed_topic, JointTrajectory, queue_size=1)
+        self.committed_splice_pub = rospy.Publisher(
+            '/care_planner/committed_trajectory_splice', String, queue_size=20)
+        self._handoff_anchor = None
+        self._splice_meta_by_raw = {}
+        self._splice_reject_late_count = 0
+        self._splice_reject_meas_count = 0
+        self.handoff_anchor_sub = rospy.Subscriber(
+            '/care_planner/execution/handoff_anchor', String,
+            self._handoff_anchor_cb, queue_size=2, tcp_nodelay=True)
+        self.candidate_splice_meta_sub = rospy.Subscriber(
+            '/care_planner/local_planner/candidate_splice_meta', String,
+            self._candidate_splice_meta_cb, queue_size=20, tcp_nodelay=True)
         self.execution_audit_pub = rospy.Publisher(
             self.execution_audit_topic, JointTrajectory, queue_size=1)
         self.execution_audit_identity_pub = rospy.Publisher(
@@ -1095,6 +1107,57 @@ class OptimizedTrajectoryContinuityNode:
             self._last_cycle_recovery_prefix_s = float(
                 self.cycle_recovery_prefixes_s[-1])
 
+    def _handoff_anchor_cb(self, msg):
+        if msg is None or not msg.data:
+            return
+        fields = _tokens(msg.data)
+        try:
+            anchor = {
+                'stamp_ns': int(fields['stamp_ns']),
+                't_handoff_ns': int(fields['t_handoff_ns']),
+                'commit_end_s': float(fields['commit_end_s']),
+                'q': [float(x) for x in fields['q'].split(',')],
+                'v': [float(x) for x in fields['v'].split(',')],
+                'q_ref_now': [float(x) for x in fields['q_ref_now'].split(',')],
+                'received': rospy.Time.now(),
+            }
+        except (KeyError, ValueError):
+            return
+        with self._state_guard('_handoff_anchor_cb'):
+            self._handoff_anchor = anchor
+
+    def _candidate_splice_meta_cb(self, msg):
+        if msg is None or not msg.data:
+            return
+        fields = _tokens(msg.data)
+        try:
+            raw_ns = int(fields['raw_candidate_stamp_ns'])
+            meta = {
+                'raw_stamp_ns': raw_ns,
+                'parent_stamp_ns': int(fields['parent_stamp_ns']),
+                't_handoff_ns': int(fields['t_handoff_ns']),
+                'q': [float(x) for x in fields['q'].split(',')],
+                'v': [float(x) for x in fields['v'].split(',')],
+            }
+        except (KeyError, ValueError):
+            return
+        with self._state_guard('_candidate_splice_meta_cb'):
+            self._splice_meta_by_raw[raw_ns] = meta
+            if len(self._splice_meta_by_raw) > 64:
+                for k in sorted(self._splice_meta_by_raw.keys())[:-64]:
+                    self._splice_meta_by_raw.pop(k, None)
+
+    def _anchor_measured_deviation_locked(self, joint_names, parent_stamp_ns, now):
+        anchor = self._handoff_anchor
+        if anchor is None or anchor['stamp_ns'] != parent_stamp_ns:
+            return math.nan
+        if (now - anchor['received']).to_sec() > 0.05:
+            return math.nan
+        measured = self._measured_positions_locked(joint_names)
+        if measured is None or len(measured) != len(anchor['q_ref_now']):
+            return math.nan
+        return max(abs(a - b) for a, b in zip(measured, anchor['q_ref_now']))
+
     def _execution_tracker_cb(self, msg):
         pairs = _TOKEN_RE.findall(msg.data)
         values = dict(pairs)
@@ -1599,7 +1662,7 @@ class OptimizedTrajectoryContinuityNode:
 
     def _repair_prefix_with_braking_tail(
             self, candidate, prefix_duration_s=None, consistent_motion=None,
-            normal_velocity_reference=False, motion_start=None):
+            normal_velocity_reference=False, motion_start=None, splice_anchor=None):
         def fail(reason):
             self._last_prefix_build_reason=reason
             if normal_velocity_reference and reason=='continuous_joint_limit' and getattr(self,'_normal_context_count',0)<6:
@@ -1664,7 +1727,13 @@ class OptimizedTrajectoryContinuityNode:
                 if not all(math.isfinite(x) for x in q+vel+applied):return fail("nonfinite_state")
                 if any(abs(v-u)>a*.05 for v,u,a in zip(vel,applied,self.repair_acceleration_limits)):
                     return fail("actuator_velocity_mismatch")
-                if motion_start is not None:
+                if splice_anchor is not None:
+                    if (len(splice_anchor['q']) != n or len(splice_anchor['v']) != n or
+                            not all(math.isfinite(x) for x in splice_anchor['q'] + splice_anchor['v'])):
+                        return fail("invalid_splice_anchor")
+                    q = list(splice_anchor['q'])
+                    vel = list(splice_anchor['v'])
+                elif motion_start is not None:
                     if (motion_start['source_stamp_ns']!=self._latest_measured_stamp_ns or
                             len(motion_start['q'])!=n or len(motion_start['velocity'])!=n or
                             not all(math.isfinite(x) for x in motion_start['q']+motion_start['velocity']) or
@@ -2304,6 +2373,27 @@ class OptimizedTrajectoryContinuityNode:
             restore=self._admission_entries.get(transfer_key,{}).get('geometric_restore')
             if restore is not None:
                 diag['geometric_restore']=copy.deepcopy(restore)
+        # F4M-1 Step 1: check if raw candidate carries a valid look-ahead splice anchor.
+        splice_meta = None
+        if not pending_probe:
+            sm = self._splice_meta_by_raw.get(int(raw.header.stamp.to_nsec()))
+            if sm is not None:
+                if now.to_nsec() + 10000000 >= sm['t_handoff_ns']:
+                    self._splice_reject_late_count += 1
+                    self._last_source = 'splice_dispatch_late_rejected'
+                    if transfer_key in self._admission_entries:
+                        self._admission_cancel_locked(transfer_key, 'rejected', self._last_source)
+                    return None, 'none'
+                mdev = self._anchor_measured_deviation_locked(candidate.joint_names, sm['parent_stamp_ns'], now)
+                if not math.isfinite(mdev) or mdev > 0.03:
+                    self._splice_reject_meas_count += 1
+                    self._last_source = 'splice_dispatch_measured_dev_rejected'
+                    if transfer_key in self._admission_entries:
+                        self._admission_cancel_locked(transfer_key, 'rejected', self._last_source)
+                    return None, 'none'
+                splice_meta = copy.deepcopy(sm)
+                diag['splice_meta'] = splice_meta
+
         view = "full_horizon"
         prefix_mode = bool(pending_repair or pending_probe)
         if self.repair_prefix_verification_enabled and prefix_mode:
@@ -2322,6 +2412,7 @@ class OptimizedTrajectoryContinuityNode:
             diag["cycle_recovery_prefix_index"] = int(
                 self._cycle_recovery_prefix_index if cycle_prefix_active else 0)
             diag["cycle_recovery_prefix_s"] = float(effective_prefix_s)
+            diag["commit_end_s"] = float(effective_prefix_s)
             diag["cycle_recovery_cycle_count"] = int(
                 self._cycle_recovery_cycle_count)
             self._last_probe_effective_prefix_s = (
@@ -2337,7 +2428,7 @@ class OptimizedTrajectoryContinuityNode:
             candidate = self._repair_prefix_with_braking_tail(
                 candidate, prefix_duration_s=effective_prefix_s,
                 consistent_motion=bool(self.repair_motion_consistency_enabled),
-                motion_start=start_proposal)
+                motion_start=start_proposal, splice_anchor=splice_meta)
             if candidate is None or not candidate.points:
                 self._last_source = "prefix_build_failed"
                 reason = getattr(self, '_last_prefix_build_reason', 'unknown')
@@ -2374,9 +2465,11 @@ class OptimizedTrajectoryContinuityNode:
                 diag['rolling_task_prefix_s'] = task_prefix
             diag['task_reference_duration_s'] = task_duration
             diag['task_execution_prefix_s'] = task_prefix
+            diag['commit_end_s'] = float(task_prefix)
             candidate = self._repair_prefix_with_braking_tail(
                 candidate, prefix_duration_s=task_prefix,
-                consistent_motion=True, normal_velocity_reference=True)
+                consistent_motion=True, normal_velocity_reference=True,
+                splice_anchor=splice_meta)
             if candidate is None or not candidate.points:
                 self._last_source = "normal_motion_build_failed"
                 if self._last_prefix_build_reason in ('live_state_stale', 'actuator_state_stale') and self._defer_preflight_locked(
@@ -3234,6 +3327,7 @@ class OptimizedTrajectoryContinuityNode:
                 self._publish_verification(refresh)
                 return
         committed_to_publish = None
+        committed_splice_msg = None
         event_to_publish = None
         verification_to_publish = None
         gcdf_to_publish = None
@@ -3457,7 +3551,22 @@ class OptimizedTrajectoryContinuityNode:
                             tracker_stopping = getattr(self, '_handoff_tracker_fields', {}).get('execution_state') == 'STOPPING'
                             if tracker_stopping:
                                 start_gate_source = 'tracker_stopping_before_commit'
-                            if tracker_stopping or (start_gate_limit is not None and
+                            splice_meta_c = (diag or {}).get('splice_meta')
+                            splice_commit_failed = False
+                            if splice_meta_c is not None:
+                                if now.to_nsec() > splice_meta_c['t_handoff_ns']:
+                                    splice_commit_failed = True
+                                    self._splice_reject_late_count += 1
+                                    start_gate_source = 'splice_commit_late_rejected'
+                                else:
+                                    mdev_c = self._anchor_measured_deviation_locked(
+                                        committed.joint_names, splice_meta_c['parent_stamp_ns'], now)
+                                    if not math.isfinite(mdev_c) or mdev_c > 0.03:
+                                        splice_commit_failed = True
+                                        self._splice_reject_meas_count += 1
+                                        start_gate_source = 'splice_commit_measured_dev_rejected'
+                            if tracker_stopping or splice_commit_failed or (
+                                    splice_meta_c is None and start_gate_limit is not None and
                                     (not math.isfinite(commit_start_mismatch) or
                                      commit_start_mismatch >
                                      start_gate_limit)):
@@ -3517,6 +3626,15 @@ class OptimizedTrajectoryContinuityNode:
                                 self._last_source = (
                                     "candidate_verified_safe_committed")
                                 committed_to_publish = copy.deepcopy(committed)
+                                sm_out = (diag or {}).get('splice_meta')
+                                committed_splice_msg = String(data=(
+                                    "execution_stamp_ns={} parent_stamp_ns={} t_handoff_ns={} commit_end_s={:.6f}".format(
+                                        execution_stamp_ns,
+                                        sm_out['parent_stamp_ns'] if sm_out else 0,
+                                        sm_out['t_handoff_ns'] if sm_out else 0,
+                                        float((diag or {}).get('commit_end_s', self.repair_execution_prefix_s)),
+                                    )
+                                ))
                                 event_to_publish = self._make_verification_event(
                                     seq, "safe", True, verification_age, view,
                                     execution_stamp_ns=execution_stamp_ns,
@@ -3539,6 +3657,8 @@ class OptimizedTrajectoryContinuityNode:
                     self._publish_summary_locked()
 
             if committed_to_publish is not None:
+                if committed_splice_msg is not None:
+                    self.committed_splice_pub.publish(committed_splice_msg)
                 self._publish_committed(
                     committed_to_publish, "candidate_verified_safe_committed", 0.0)
         if event_to_publish is not None:

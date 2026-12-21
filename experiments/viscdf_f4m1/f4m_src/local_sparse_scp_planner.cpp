@@ -579,6 +579,12 @@ bool LocalSparseSCPPlanner::initialize(
   candidate_trajectory_pub_ =
       nh_.advertise<trajectory_msgs::JointTrajectory>(
           candidate_trajectory_topic_, 1);
+  candidate_splice_meta_pub_ = nh_.advertise<std_msgs::String>(
+      "/care_planner/local_planner/candidate_splice_meta", 20);
+  handoff_anchor_sub_ = nh_.subscribe(
+      "/care_planner/execution/handoff_anchor", 2,
+      &LocalSparseSCPPlanner::handoffAnchorCallback, this,
+      ros::TransportHints().tcpNoDelay());
   observation_identity_pub_ = nh_.advertise<std_msgs::String>(
       "/care_planner/local_planner/observation_candidate_identity", 100);
   observation_dependency_pub_ = nh_.advertise<std_msgs::String>(
@@ -1563,6 +1569,45 @@ void LocalSparseSCPPlanner::qpRetryRequestCallback(
   ack.data = "token=" + msg->data + " status=" + status;
   qp_retry_ack_pub_.publish(ack);
   ROS_INFO_STREAM("[LocalSparseSCPPlanner] qp_retry " << ack.data);
+}
+
+void LocalSparseSCPPlanner::handoffAnchorCallback(
+    const std_msgs::StringConstPtr& msg) {
+  if (!msg || msg->data.empty()) return;
+  HandoffAnchor a;
+  auto parseVec = [&](const std::string& s, Eigen::VectorXd& out) -> bool {
+    std::vector<double> vals;
+    std::istringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+      try { vals.push_back(std::stod(item)); } catch (...) { return false; }
+    }
+    if (static_cast<int>(vals.size()) != dof_) return false;
+    out.resize(dof_);
+    for (int j = 0; j < dof_; ++j) out[j] = vals[static_cast<std::size_t>(j)];
+    return out.allFinite();
+  };
+  bool ok_q = false, ok_v = false, ok_qr = false;
+  std::istringstream iss(msg->data);
+  std::string tok;
+  while (iss >> tok) {
+    const auto eq = tok.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+    try {
+      if (k == "stamp_ns") a.stamp_ns = std::stoull(v);
+      else if (k == "t_handoff_ns") a.t_handoff_ns = std::stoull(v);
+      else if (k == "commit_end_s") a.commit_end_s = std::stod(v);
+      else if (k == "q") ok_q = parseVec(v, a.q_handoff);
+      else if (k == "v") ok_v = parseVec(v, a.v_handoff);
+      else if (k == "q_ref_now") ok_qr = parseVec(v, a.q_ref_now);
+    } catch (...) {}
+  }
+  if (!ok_q || !ok_v || !ok_qr || a.stamp_ns == 0 || a.t_handoff_ns == 0) return;
+  a.received = ros::Time::now();
+  a.valid = true;
+  std::lock_guard<std::mutex> lock(mutex_);
+  latest_handoff_anchor_ = std::move(a);
 }
 
 void LocalSparseSCPPlanner::smoothReplanRequestCallback(
@@ -2604,7 +2649,13 @@ void LocalSparseSCPPlanner::timerCallback(const ros::TimerEvent&) {
     }
 
     if (!plan_running_ && plan_requested_ && state_evidence_retry_pending_.empty()) {
+      const bool smooth_trigger =
+          (plan_request_reason_ == "smooth_handoff_normal" ||
+           plan_request_reason_ == "smooth_handoff_repair") &&
+          latest_handoff_anchor_.valid &&
+          latest_handoff_anchor_.stamp_ns != last_smooth_anchor_stamp_ns_;
       const bool interval_ok =
+          smooth_trigger ||
           last_plan_finish_time_.isZero() ||
           (ros::Time::now() - last_plan_finish_time_).toSec() >=
               min_replan_interval_s_;
@@ -4359,6 +4410,34 @@ bool LocalSparseSCPPlanner::startPlan() {
       }
       previous_command[j] = joint_state.velocity[index];
     }
+  }
+
+  // F4M-1 Step 1: if tracker is executing a committed prefix and t_handoff is
+  // >= 35 ms ahead with measured-vs-reference deviation <= 0.03 rad, start the
+  // new plan from the old trajectory's exact reference state (q_handoff, v_handoff).
+  HandoffAnchor anchor_copy;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    anchor_copy = latest_handoff_anchor_;
+    plan_splice_parent_stamp_ns_ = 0;
+    plan_splice_t_handoff_ns_ = 0;
+    plan_splice_q_.resize(0);
+    plan_splice_v_.resize(0);
+  }
+  const ros::Time plan_now = ros::Time::now();
+  if (!probe && anchor_copy.valid &&
+      (plan_now - anchor_copy.received).toSec() >= 0.0 &&
+      (plan_now - anchor_copy.received).toSec() <= 0.05 &&
+      anchor_copy.t_handoff_ns > plan_now.toNSec() + 35000000ULL &&
+      (q_current - anchor_copy.q_ref_now).lpNorm<Eigen::Infinity>() <= 0.03) {
+    q_current = anchor_copy.q_handoff;
+    previous_command = anchor_copy.v_handoff;
+    std::lock_guard<std::mutex> lock(mutex_);
+    plan_splice_parent_stamp_ns_ = anchor_copy.stamp_ns;
+    plan_splice_t_handoff_ns_ = anchor_copy.t_handoff_ns;
+    plan_splice_q_ = anchor_copy.q_handoff;
+    plan_splice_v_ = anchor_copy.v_handoff;
+    last_smooth_anchor_stamp_ns_ = anchor_copy.stamp_ns;
   }
 
   if (rolling_task && !repair && !reference.points.empty()) {
@@ -8294,6 +8373,20 @@ void LocalSparseSCPPlanner::publishCandidateTrajectory(
   observation_identity_pub_.publish(identity);
   ROS_INFO_STREAM("[OBS_CANDIDATE] observation_token=" << observation_token
                   << " raw_candidate_stamp_ns=" << msg.header.stamp.toNSec());
+  if (plan_splice_t_handoff_ns_ > 0 && plan_splice_q_.size() == dof_ && plan_splice_v_.size() == dof_) {
+    std::ostringstream sm;
+    sm << std::setprecision(12)
+       << "raw_candidate_stamp_ns=" << msg.header.stamp.toNSec()
+       << " parent_stamp_ns=" << plan_splice_parent_stamp_ns_
+       << " t_handoff_ns=" << plan_splice_t_handoff_ns_
+       << " q=";
+    for (int j = 0; j < dof_; ++j) { if (j) sm << ','; sm << plan_splice_q_[j]; }
+    sm << " v=";
+    for (int j = 0; j < dof_; ++j) { if (j) sm << ','; sm << plan_splice_v_[j]; }
+    std_msgs::String sm_msg;
+    sm_msg.data = sm.str();
+    candidate_splice_meta_pub_.publish(sm_msg);
+  }
   candidate_trajectory_pub_.publish(msg);
   if (repair_prefix_binding_enabled_) {
     CandidateTransfer planned;
