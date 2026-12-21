@@ -44,7 +44,7 @@ task_generator:
   use_quintic: true
   enable_time_scaling: true
   min_plan_duration: 0.05
-  max_plan_duration: 5.0
+  max_plan_duration: 20.0
   nominal_max_joint_velocity: 0.5
   joint_velocity_limits:
     joint1: 0.5
