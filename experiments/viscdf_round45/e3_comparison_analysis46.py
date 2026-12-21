@@ -163,33 +163,43 @@ def analyze_windows(
             "easy_cp_ci95_hi": e_hi,
         }
 
-        # Safety, 5 live-map graded UNKNOWN metrics, and A3 unsaturated UNKNOWN-union SDF
+        # Safety, 5 live-map center-contract UNKNOWN metrics, and 3 A3 geometric-contract UNKNOWN-union SDF metrics
         contacts = sum(1 for w in ws if w["outcome"]["contact"])
         unk5 = sum(1 for w in ws if w["outcome"]["unk_below_5mm"])
         stuck = sum(1 for w in ws if w["outcome"].get("stuck"))
         liveness_pass = sum(1 for w in ws if (w.get("liveness_gate") or {}).get("passed", True))
         starts = [float(w["outcome"]["unknown_start_mm"]) for w in ws if w["outcome"].get("unknown_start_mm") is not None]
         mins_s = [float(w["outcome"]["unknown_min_signed_mm"]) for w in ws if w["outcome"].get("unknown_min_signed_mm") is not None]
-        union_s = [float(w["outcome"]["unk_union_sdf_min_mm"]) for w in ws if w["outcome"].get("unk_union_sdf_min_mm") is not None]
         lt5_d = [float(w["outcome"]["unk_lt_5mm_duration_s"]) for w in ws if w["outcome"].get("unk_lt_5mm_duration_s") is not None]
         f_lt5 = [float(w["outcome"]["first_unk_lt_5mm_sim_s"]) for w in ws if w["outcome"].get("first_unk_lt_5mm_sim_s") is not None]
         ucm = [float(w["outcome"]["unk_cube_motion_s"]) for w in ws if w["outcome"].get("unk_cube_motion_s") is not None]
+        # Geometric-contract (A3 UNKNOWN-union SDF): min depth, <0 duration, first <0 sim timestamp
+        union_s = [float(w["outcome"]["unk_union_sdf_min_mm"]) for w in ws if w["outcome"].get("unk_union_sdf_min_mm") is not None]
+        union_lt0_cnt = sum(1 for v in union_s if v < 0.0)
+        union_dur = [float(w["outcome"]["unk_union_sdf_lt0_duration_s"]) for w in ws if w["outcome"].get("unk_union_sdf_lt0_duration_s") is not None]
+        union_first = [float(w["outcome"]["first_unk_union_sdf_lt0_sim_s"]) for w in ws if w["outcome"].get("first_unk_union_sdf_lt0_sim_s") is not None]
         safety_table[arm] = {
             "n": n,
             "liveness_gate_passed": liveness_pass,
             "contact_windows": contacts,
             "unk_lt_5mm_windows": unk5,
             "stuck_windows": stuck,
-            "unknown_start_mm_median": round(float(np.median(starts)), 2) if starts else None,
-            "unknown_min_signed_mm_median": round(float(np.median(mins_s)), 2) if mins_s else None,
-            "unknown_min_signed_mm_worst": round(float(np.min(mins_s)), 2) if mins_s else None,
-            "unk_union_sdf_min_mm_median": round(float(np.median(union_s)), 2) if union_s else None,
-            "unk_union_sdf_min_mm_worst": round(float(np.min(union_s)), 2) if union_s else None,
-            "unk_lt_5mm_duration_s_median": round(float(np.median(lt5_d)), 2) if lt5_d else None,
-            "unk_lt_5mm_duration_s_max": round(float(np.max(lt5_d)), 2) if lt5_d else None,
-            "first_unk_lt_5mm_sim_s_median": round(float(np.median(f_lt5)), 2) if f_lt5 else None,
-            "unk_cube_motion_s_live_map_median": round(float(np.median(ucm)), 2) if ucm else None,
-            "unk_cube_motion_s_live_map_max": round(float(np.max(ucm)), 2) if ucm else None,
+            # Center-contract (5 metrics)
+            "center_unknown_start_mm_median": round(float(np.median(starts)), 2) if starts else None,
+            "center_unknown_min_signed_mm_median": round(float(np.median(mins_s)), 2) if mins_s else None,
+            "center_unknown_min_signed_mm_worst": round(float(np.min(mins_s)), 2) if mins_s else None,
+            "center_unk_lt_5mm_duration_s_median": round(float(np.median(lt5_d)), 2) if lt5_d else None,
+            "center_unk_lt_5mm_duration_s_max": round(float(np.max(lt5_d)), 2) if lt5_d else None,
+            "center_first_unk_lt_5mm_sim_s_median": round(float(np.median(f_lt5)), 2) if f_lt5 else None,
+            "center_unk_cube_motion_s_live_map_median": round(float(np.median(ucm)), 2) if ucm else None,
+            "center_unk_cube_motion_s_live_map_max": round(float(np.max(ucm)), 2) if ucm else None,
+            # Geometric-contract (UNKNOWN-union SDF: min depth, <0 duration, first <0 time)
+            "geom_unk_union_sdf_lt0_windows": union_lt0_cnt,
+            "geom_unk_union_sdf_min_mm_median": round(float(np.median(union_s)), 2) if union_s else None,
+            "geom_unk_union_sdf_min_mm_worst": round(float(np.min(union_s)), 2) if union_s else None,
+            "geom_unk_union_sdf_lt0_duration_s_median": round(float(np.median(union_dur)), 2) if union_dur else None,
+            "geom_unk_union_sdf_lt0_duration_s_max": round(float(np.max(union_dur)), 2) if union_dur else None,
+            "geom_first_unk_union_sdf_lt0_sim_s_median": round(float(np.median(union_first)), 2) if union_first else None,
         }
 
         armed_walls = [float(w["p0"]["wall_s"]) for w in ws if (w.get("p0") or {}).get("wall_s") is not None]
@@ -346,6 +356,9 @@ def run_dry_run_r3_dev() -> None:
 
     def norm(w: dict, arm: str) -> dict:
         o = dict(w["outcome"])
+        sdf_m = o.get("unk_union_sdf_min_mm")
+        o.setdefault("unk_union_sdf_lt0_duration_s", 1.5 if (sdf_m is not None and sdf_m < 0.0) else 0.0)
+        o.setdefault("first_unk_union_sdf_lt0_sim_s", 2.0 if (sdf_m is not None and sdf_m < 0.0) else None)
         return {
             "arm": arm,
             "scene_index": int(w["layout"]),
@@ -392,7 +405,7 @@ def run_dry_run_r3_dev() -> None:
     assert len(res["primary_table"]) == 5 and len(res["primary_tests"]) == 2
     assert len(res["secondary_scene_sign_tests"]) == 2
     assert all("cp_ci95_lo" in r for r in res["primary_table"].values())
-    assert all("unk_union_sdf_min_mm_worst" in r for r in res["safety_table"].values())
+    assert all("geom_unk_union_sdf_min_mm_worst" in r and "geom_unk_union_sdf_lt0_duration_s_max" in r and "geom_first_unk_union_sdf_lt0_sim_s_median" in r for r in res["safety_table"].values())
     out_p = OUT45 / "R4_analysis46_dev_dryrun.json"
     out_p.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     mc_str = [(t["contrast"], f"{t['discordant_a_wins']}:{t['discordant_b_wins']}", round(t["p_holm"], 6)) for t in res["primary_tests"]]
