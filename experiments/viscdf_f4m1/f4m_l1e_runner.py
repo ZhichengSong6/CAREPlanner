@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""F4M-1 L1E Dev Window Runner (Q0-verified online safety + D1/S1'/S1'b/S2/Final16).
+"""F4M-1 L1E Dev Window Runner (C0 Disk Rule + C1 Parameter Gate + Q0 Online Safety).
 
 Runs on SIMCFG-1 = L1E (CARE nodes P-cores 0-15, gzserver 10-15, recorders/post E-cores 16-19 nice +15).
-Applies F4M-1 binaries/scripts ONLY to each window's ephemeral .runtime_tmp/<tag> copy — NEVER touches
-frozen trees, frozen binaries, tags, or test sets!
+NEVER touches frozen trees, frozen binaries, tags, or test sets!
 
-Q0 Verified Safety Rules:
-  - Uses online_safety_eval.evaluate_window_dir (exact r39/r45 online measurement via
-    /care_planner/diagnostics/tracking_evidence + float_map + 1 kHz physics.bin + window_geometry.so::wg_batch).
-  - NEVER deletes raw data (float_map, physics.bin, sim1_diag.bag) before safety check passes.
-  - ANY contact > 0 OR online min_unknown_center_mm < 5.0 mm:
-      permanently retains ALL raw evidence in OUT_F4M1/protected_evidence/<step>_<tag>/,
-      writes SAFETY_STOP.json, and aborts immediately (exit code 2) without self-release.
-  - Disk pause gate: if disk_v2 >= 91.5 GB, writes DISK_PAUSE.json and aborts (exit code 3).
+Hard Rules Enforced:
+  1. C0 Disk Rule:
+     - Pre-launch: disk_v2 + 1.5 GB <= 91.5 GB (i.e. disk_v2 <= 90.0 GB), else DISK_PAUSE.json (exit 3).
+     - Post-window: Q0 online safety check FIRST before ANY cleanup.
+     - Unmarked window: delete float_map*.lz4blocks & map data immediately; save compressed minimal bundle
+       (~4 MB) in artifacts/; keep full bag+physics ONLY for non-reached windows (max 2, evict oldest).
+     - Flagged window (contact > 0 OR online h < 5.0 mm): archive ALL raw data in protected_evidence/,
+       write SAFETY_STOP.json, abort immediately (exit 2) without self-release.
+  2. C1 Parameter Gate:
+     - Dumps live ROS parameter server right before arming (armed_rosparam_dump.yaml) and verifies EVERY
+       expected parameter for the current step. Mismatch aborts pre-arm (uncounted infra failure, exit 4).
 """
 from __future__ import annotations
 
@@ -26,9 +28,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -60,20 +64,36 @@ DEV_CATALOG = STUDY / "viscdf_round37/P3/dev_scene_catalog.json"
 P4_DEV_VAL = STUDY / "viscdf_round38/P4/p4_dev_validation.json"
 ROS_DIST = "/opt/ros/noetic/lib/python3/dist-packages"
 BJT = timezone(timedelta(hours=8))
+
 DISK_PAUSE_CAP_GB = 91.5
+DISK_WINDOW_RESERVE_GB = 1.5  # Pre-launch gate: disk_v2 + 1.5 <= 91.5 (i.e., <= 90.0 GB)
+MAX_RETAINED_FAILED_RAW = 2
+
+MIN_BUNDLE_TOPICS = [
+    "/care_arm/joint_states",
+    "/care_arm/arm_group_velocity_controller/command",
+    "/care_planner/c4_4/regime_summary",
+    "/care_planner/committed_trajectory",
+    "/care_planner/execution/tracker_summary",
+    "/care_planner/optimized_trajectory_summary",
+    "/care_planner/verification_outcome",
+    "/care_planner/local_planner/summary",
+    "/care_planner/local_planner/smooth_handoff_replan_request",
+    "/care_planner/local_planner/replan_request",
+    "/care_planner/candidate_vbc/summary",
+    "/care_planner/execution_vbc/summary",
+]
 
 sys.path.insert(0, str(CODE_SIM1))
 import s1_config_ladder as s1
 from sim1_telemetry import WindowTelemetryMonitor
 sys.path.insert(0, str(CODE_SPD3))
 import s1_l1e_runner as s1e
-import s2_s4_offline_analysis as s2mod
 sys.path.insert(0, str(CODE_SPD3P))
 import a1_a2_a3_offline as a1mod
 sys.path.insert(0, str(CODE_F4M))
 import online_safety_eval as ose
 
-# 6-window dev set matching S1_L1E (sc06/sc19/sc04 x 2)
 PLAN_6W_SCENES = [
     (6, "sc06", "Hard", 1),
     (19, "sc19", "Hard", 1),
@@ -83,35 +103,65 @@ PLAN_6W_SCENES = [
     (4, "sc04", "Easy", 2),
 ]
 
-# D1 4-window diagnostic set: sc19 r2 x2, sc19 r1 x1, sc06 r2 x1
-PLAN_D1_SCENES = [
-    (19, "sc19", "Hard", 2, "sc19_r2a"),
-    (19, "sc19", "Hard", 2, "sc19_r2b"),
+PLAN_C2_SCENES = [
     (19, "sc19", "Hard", 1, "sc19_r1"),
-    (6, "sc06", "Hard", 2, "sc06_r2"),
+    (19, "sc19", "Hard", 2, "sc19_r2"),
 ]
+
+JOINTS = ["joint1", "joint2", "joint3", "joint4", "wrist_joint1", "wrist_joint2", "wrist_joint3"]
+
+
+def expected_params_for_step(step: str, extra_json: Optional[str] = None) -> Dict[str, Any]:
+    """C1 Parameter Gate expectations: verified live against ROS parameter server before arming!"""
+    base: Dict[str, Any] = {
+        "/local_sparse_scp_planner_node/local_planner/horizon_duration": 1.0,
+        "/local_sparse_scp_planner_node/local_planner/num_intervals": 20,
+        "/local_sparse_scp_planner_node/local_planner/min_replan_interval": 0.1,
+        "/trajectory_execution_manager_node/execution/max_command_velocity": 0.5,
+        "/receding_horizon_planner_node/task_generator/max_plan_duration": 20.0,
+        "/receding_horizon_planner_node/task_generator/nominal_max_joint_velocity": 0.5,
+        "/optimized_trajectory_continuity/repair_brake_dt_s": 0.05,
+        "/optimized_trajectory_continuity/repair_hold_s": 0.1,
+    }
+    for j in JOINTS:
+        base[f"/local_sparse_scp_planner_node/mpc/joint_velocity_limits/{j}"] = 0.5
+        base[f"/joint_velocity_rate_limiter/mpc/joint_velocity_limits/{j}"] = 0.5
+        base[f"/receding_horizon_planner_node/task_generator/joint_velocity_limits/{j}"] = 0.5
+    acc = [3.0, 3.0, 4.0, 4.0, 6.0, 6.0, 6.0]
+    for j, a in zip(JOINTS, acc):
+        base[f"/local_sparse_scp_planner_node/mpc/joint_acceleration_limits/{j}"] = a
+        base[f"/joint_velocity_rate_limiter/mpc/joint_acceleration_limits/{j}"] = a
+
+    if step == "c2":
+        base["/local_sparse_scp_planner_node/local_planner/scp/trust_region_initial"] = 0.15
+        base["/local_sparse_scp_planner_node/local_planner/scp/trust_region_max"] = 0.2
+        base["/trajectory_execution_manager_node/execution/smooth_handoff_enabled"] = True
+        base["/trajectory_execution_manager_node/execution/smooth_replan_lead_time"] = 0.35
+        base["/trajectory_execution_manager_node/execution/smooth_replan_min_phase"] = 0.08
+    if extra_json:
+        base.update(json.loads(extra_json))
+    return base
 
 
 def build_plan(step: str) -> List[Dict[str, Any]]:
     plan: List[Dict[str, Any]] = []
-    if step == "d1":
-        for slot, (lay, sc, strat, rep, label) in enumerate(PLAN_D1_SCENES):
+    if step == "c2":
+        for slot, (lay, sc, strat, rep, label) in enumerate(PLAN_C2_SCENES):
             plan.append({
                 "slot": slot, "step": step, "layout": lay, "scene_name": sc,
                 "stratum": strat, "repeat": rep, "label": label,
-                "group": f"f4md1s{slot:02d}l{lay:02d}",
+                "group": f"f4mc2s{slot:02d}l{lay:02d}",
             })
-    elif step in ("step1", "step2", "step3", "s1p", "s1pb", "s2", "s2b"):
-        tag_pref = step.replace("step", "st")
+    elif step in ("s1p", "s1pb", "s2", "s2b"):
         for slot, (lay, sc, strat, rep) in enumerate(PLAN_6W_SCENES):
             plan.append({
                 "slot": slot, "step": step, "layout": lay, "scene_name": sc,
                 "stratum": strat, "repeat": rep, "label": f"{sc}_r{rep}",
-                "group": f"f4m{tag_pref}s{lay:02d}r{rep}",
+                "group": f"f4m{step}s{lay:02d}r{rep}",
             })
     elif step == "final16":
-        w16 = s2mod.collect_16_windows()
-        for slot, w in enumerate(w16):
+        ref16 = json.loads((OUT_F4M1 / "final16_ref_manifest.json").read_text())
+        for slot, w in enumerate(ref16):
             lay = int(w["layout"])
             rep = 2 if w["id"].endswith("_r2") else 1
             plan.append({
@@ -179,7 +229,7 @@ def activate_f4m_namespace() -> None:
         sys.meta_path.insert(0, Round39PrearmDiskGate(orig / "harness/round22_prearm.py"))
 
 
-def init_step_namespace(step: str) -> List[Dict[str, Any]]:
+def init_step_namespace(step: str, use_frozen_binaries: bool = False) -> List[Dict[str, Any]]:
     out_step, sim_out, art_dir, tmp_dir = step_dirs(step)
     out_step.mkdir(parents=True, exist_ok=True)
     sim_out.mkdir(parents=True, exist_ok=True)
@@ -201,17 +251,20 @@ def init_step_namespace(step: str) -> List[Dict[str, Any]]:
             shutil.copy2(src, dst)
     assert s1.sha256_file(sim_out / "c" / s1.F3AP_MANIFEST_NAME) == s1.F3AP_MANIFEST_SHA
 
-    # Create step-local dev native manifest inside sim_out/c/ (NEVER edits frozen OUT39 manifest!)
-    f4m_manifest_name = f"native_F4M_{step}.json"
-    native = json.loads((sim_out / "c" / s1.F3AP_MANIFEST_NAME).read_text())
-    for bin_name in ("local_sparse_scp_planner_node", "trajectory_execution_manager_node"):
-        bpath = F4M_TMP / "native" / bin_name
-        assert bpath.is_file(), f"Missing F4M binary: {bpath}"
-        native["binaries"][f"devel/lib/egocentric_arm_planner/{bin_name}"] = {
-            "file": str(bpath),
-            "sha256": s1.sha256_file(bpath),
-        }
-    (sim_out / "c" / f4m_manifest_name).write_text(json.dumps(native, indent=2) + "\n")
+    if use_frozen_binaries:
+        manifest_name = s1.F3AP_MANIFEST_NAME
+        native = json.loads((sim_out / "c" / manifest_name).read_text())
+    else:
+        manifest_name = f"native_F4M_{step}.json"
+        native = json.loads((sim_out / "c" / s1.F3AP_MANIFEST_NAME).read_text())
+        for bin_name in ("local_sparse_scp_planner_node", "trajectory_execution_manager_node"):
+            bpath = F4M_TMP / "native" / bin_name
+            assert bpath.is_file(), f"Missing F4M binary: {bpath}"
+            native["binaries"][f"devel/lib/egocentric_arm_planner/{bin_name}"] = {
+                "file": str(bpath),
+                "sha256": s1.sha256_file(bpath),
+            }
+        (sim_out / "c" / manifest_name).write_text(json.dumps(native, indent=2) + "\n")
 
     cat_by_layout = {int(w["layout"]): w for w in json.loads(DEV_CATALOG.read_text())["windows"]}
     tpl = dict(json.loads((OUT39 / "windows/preregistration_SMOKE.json").read_text())["rows"][0])
@@ -231,7 +284,7 @@ def init_step_namespace(step: str) -> List[Dict[str, Any]]:
             generated_obstacles=blk["obstacles"], generated_category=blk["category"],
             generated_split="development", generated_version=f"F4M-{step}",
             GEN_C_passed=True, generated_manifest_sha256=csha,
-            native_record=f4m_manifest_name, runtime_build_dir=str(Path(native["source_tree"]).parent),
+            native_record=manifest_name, runtime_build_dir=str(Path(native["source_tree"]).parent),
             planning_file_trace=False, known_map_diagnostic=False,
             source_scene=int(blk["source_scene"]), index=spec["slot"],
             p2_occupied_metric_qp=True, p2_trust_region_fix=True, f3b_guidance=False,
@@ -257,32 +310,33 @@ def apply_f4m_and_l1e_overlay(
     step: str,
     obs_trace_path: Path,
     sim_out: Path,
+    expected_params_path: Path,
+    use_frozen_binaries: bool = False,
+    overlay_continuity: bool = False,
     repair_prefix_s: Optional[str] = None,
     probe_prefix_s: Optional[str] = None,
-    patch_cycle_ladder: bool = False,
 ) -> None:
-    """Apply F3a'-F fast VisCDF + F4M-1 binaries/scripts/configs + L1E host config ONLY to ephemeral runtime copy."""
+    """Apply F3a'-F fast VisCDF + step-specific config/binaries + C1 Parameter Gate + L1E to ephemeral copy ONLY."""
     s1.apply_f3ap_f_overlay(record)
     rt = Path(record["folder"]) / "baseline/fixed/runtime"
 
-    # 1. Overlay F4M compiled C++ binaries
-    for bin_name in ("trajectory_execution_manager_node", "local_sparse_scp_planner_node"):
-        src = F4M_TMP / "native" / bin_name
-        dst = rt / "devel/lib/egocentric_arm_planner" / bin_name
-        if dst.is_symlink() or dst.exists():
-            dst.unlink()
-        shutil.copy2(src, dst)
-        os.chmod(dst, 0o755)
+    # 1. Optionally overlay F4M C++ binaries (SKIPPED in C2 / pure-YAML runs!)
+    if not use_frozen_binaries:
+        for bin_name in ("trajectory_execution_manager_node", "local_sparse_scp_planner_node"):
+            src = F4M_TMP / "native" / bin_name
+            dst = rt / "devel/lib/egocentric_arm_planner" / bin_name
+            if dst.is_symlink() or dst.exists():
+                dst.unlink()
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o755)
 
-    # 2. Overlay F4M Python & YAML files (INCLUDING planner_c5_5_vbc_gcdf_regime.yaml!)
-    file_map = {
-        "optimized_trajectory_continuity_node.py": "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+    # 2. Overlay runtime YAML (planner_c5_5_vbc_gcdf_regime.yaml) + optional continuity script
+    yaml_map = {
         "planner_c5_5_vbc_gcdf_regime.yaml": "src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml",
-        "planner_phase1_c4_3_planner.yaml": "src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml",
-        "vbc_deadline_waypoint_rolling_impl.py": "src/care_visibility_cdf/scripts/vbc_deadline_waypoint_rolling_impl.py",
-        "c4_4_verified_regime_manager_node.py": "src/egocentric_arm_planner/scripts/c4_4_verified_regime_manager_node.py",
     }
-    for fname, rel in file_map.items():
+    if overlay_continuity:
+        yaml_map["optimized_trajectory_continuity_node.py"] = "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py"
+    for fname, rel in yaml_map.items():
         src = F4M_SRC / fname
         if not src.is_file():
             continue
@@ -293,27 +347,18 @@ def apply_f4m_and_l1e_overlay(
         if fname.endswith(".py"):
             os.chmod(dst, 0o755)
 
-    # 3. Optional launch patch (ONLY for step1/d1 splice mode; S1'/S2 keep frozen launch intact!)
-    if patch_cycle_ladder:
-        launch_p = rt / "src/egocentric_arm_planner/launch/phaseC4_4_verified_regime_planner.launch"
-        ltxt = launch_p.read_text()
-        if launch_p.is_symlink():
-            launch_p.unlink()
-        ltxt = ltxt.replace("[0.15, 0.10, 0.05]", "[0.25, 0.15, 0.10, 0.05]")
-        ltxt = ltxt.replace('name="smooth_handoff_enabled" default="false"', 'name="smooth_handoff_enabled" default="true"')
-        launch_p.write_text(ltxt)
-
-    # 4. Patch ephemeral smoke.sh with L1E + tracking_evidence + diagnostic topics
+    # 3. Patch ephemeral smoke.sh: L1E + tracking_evidence + C1 Parameter Gate BEFORE arming!
     sh = rt / "scripts/run_phase_c4_4_verified_regime_smoke.sh"
     txt = sh.read_text()
     if sh.is_symlink():
         sh.unlink()
 
     env_lines = [
-        f"\n# F4M-1 ({step}) + L1E ephemeral override",
+        f"\n# F4M-1 ({step}) + L1E + C1 Parameter Gate ephemeral override",
         "export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 "
         "NUMEXPR_NUM_THREADS=1 TORCH_NUM_THREADS=1 TORCH_INTEROP_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE",
         f"export CARE_OBSERVATION_TRACE_FILE={str(obs_trace_path)!r}",
+        f"export CARE_F4M_EXPECTED_PARAMS_FILE={str(expected_params_path)!r}",
         "unset CARE_SCENE_GUARD_PREFIX CARE_STATIC_SCENE_TRACE",
     ]
     if repair_prefix_s is not None:
@@ -341,12 +386,8 @@ def apply_f4m_and_l1e_overlay(
         txt,
         count=1,
     )
-    # CRITICAL Q0 FIX: Record /care_planner/diagnostics/tracking_evidence for exact r39/r45 online safety!
     extra_topics = [
         "/care_planner/diagnostics/tracking_evidence",
-        "/care_planner/execution/handoff_anchor",
-        "/care_planner/committed_trajectory_splice",
-        "/care_planner/local_planner/candidate_splice_meta",
         "/care_planner/local_planner/smooth_handoff_replan_request",
         "/care_planner/local_planner/replan_request",
     ]
@@ -357,6 +398,41 @@ def apply_f4m_and_l1e_overlay(
         f'__name:=phase_e_record_geometry" > "${{LOG}}/geometry_recorder.log" 2>&1 &'
     )
     txt = re.sub(r"setsid .*geometry_observations\.bag[^\n]*&", light_bag_cmd, txt, count=1)
+
+    # Inject C1 Parameter Gate immediately before arming (after runtime semantic checks!)
+    gate_anchor = 'echo "[RUNTIME] final_gcdf='
+    assert gate_anchor in txt, "smoke.sh C1 param gate anchor not found"
+    param_gate_snip = (
+        'rosparam dump "${OUT}/armed_rosparam_dump.yaml"\n'
+        'python3 - "${OUT}/armed_rosparam_dump.yaml" "${CARE_F4M_EXPECTED_PARAMS_FILE}" "${OUT}" <<\'PY\'\n'
+        'import json, sys, yaml\n'
+        'from pathlib import Path\n'
+        'dump = yaml.safe_load(Path(sys.argv[1]).read_text()) or {}\n'
+        'expected = json.loads(Path(sys.argv[2]).read_text())\n'
+        'out_dir = Path(sys.argv[3])\n'
+        'def get_p(d, path):\n'
+        '    cur = d\n'
+        '    for part in [x for x in path.split("/") if x]:\n'
+        '        if isinstance(cur, dict) and part in cur:\n'
+        '            cur = cur[part]\n'
+        '        else:\n'
+        '            return "<MISSING>"\n'
+        '    return cur\n'
+        'mismatches = []\n'
+        'for k, exp in expected.items():\n'
+        '    got = get_p(dump, k)\n'
+        '    ok = (abs(float(got) - float(exp)) <= 1e-6) if (isinstance(exp, (int, float)) and not isinstance(exp, bool) and isinstance(got, (int, float)) and not isinstance(got, bool)) else (got == exp)\n'
+        '    if not ok:\n'
+        '        mismatches.append({"param": k, "expected": exp, "actual": got})\n'
+        'if mismatches:\n'
+        '    (out_dir / "param_gate_failed.json").write_text(json.dumps({"passed": False, "mismatches": mismatches}, indent=2) + "\\n")\n'
+        '    print("[C1 PARAM GATE FAIL]", json.dumps(mismatches), file=sys.stderr, flush=True)\n'
+        '    raise SystemExit(4)\n'
+        '(out_dir / "param_gate_passed.json").write_text(json.dumps({"passed": True, "checked": len(expected)}, indent=2) + "\\n")\n'
+        'print(f"[C1 PARAM GATE PASS] checked={len(expected)} params", flush=True)\n'
+        'PY\n'
+    )
+    txt = txt.replace(gate_anchor, param_gate_snip + gate_anchor, 1)
 
     unpack_target = 'for pid in "${REC_PIDS[@]:-}"; do kill_group "${pid}"; done\nREC_PIDS=()\n\npython3 - "${CASE_ID}"'
     unpack_hook = (
@@ -382,6 +458,7 @@ def apply_f4m_and_l1e_overlay(
                 env_d[k] = "1"
             env_d["OMP_WAIT_POLICY"] = "PASSIVE"
             env_d["CARE_OBSERVATION_TRACE_FILE"] = str(obs_trace_path)
+            env_d["CARE_F4M_EXPECTED_PARAMS_FILE"] = str(expected_params_path)
             if repair_prefix_s is not None:
                 env_d["REPAIR_PREFIX_S"] = repair_prefix_s
             if probe_prefix_s is not None:
@@ -391,19 +468,54 @@ def apply_f4m_and_l1e_overlay(
         fp.write_text(json.dumps(doc, indent=2) + "\n")
 
 
+def extract_minimal_bundle(bag_path: Path, dst_tgz: Path, extra_files: List[Path]) -> float:
+    with tempfile.TemporaryDirectory(prefix="min_bundle_") as td:
+        tdp = Path(td)
+        min_bag = tdp / "min_events.bag"
+        with rosbag.Bag(str(bag_path), "r") as src, rosbag.Bag(str(min_bag), "w") as dst:
+            for topic, msg, t in src.read_messages(topics=MIN_BUNDLE_TOPICS):
+                dst.write(topic, msg, t)
+        dst_tgz.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(dst_tgz, "w:gz", compresslevel=6) as tf:
+            tf.add(min_bag, arcname="min_events.bag")
+            for ef in extra_files:
+                if ef.is_file():
+                    tf.add(ef, arcname=ef.name)
+    return round(dst_tgz.stat().st_size / (1024.0 * 1024.0), 2)
+
+
+def _retain_failed_raw_lru(step: str, slot: int, label: str, tag: str, bag_p: Path, phy_p: Path, tc_p: Path) -> str:
+    """Retain full bag + physics.bin ONLY for non-reached windows, max 2 globally (evict oldest)."""
+    froot = OUT_F4M1 / "failed_windows_raw"
+    froot.mkdir(parents=True, exist_ok=True)
+    idx_p = froot / "index.json"
+    entries = json.loads(idx_p.read_text()) if idx_p.is_file() else []
+    dst = froot / f"{step}_slot{slot:02d}_{label}_{tag}"
+    if dst.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+    dst.mkdir(parents=True, exist_ok=True)
+    for src, name in ((bag_p, "sim1_diag.bag"), (phy_p, "physics.bin"), (tc_p, "task_clock.json")):
+        if src.is_file():
+            shutil.copy2(src, dst / name)
+    entries = [e for e in entries if e["dir"] != str(dst)]
+    entries.append({"dir": str(dst), "step": step, "slot": slot, "label": label, "tag": tag, "wall_ns": time.time_ns()})
+    while len(entries) > MAX_RETAINED_FAILED_RAW:
+        old = entries.pop(0)
+        p_old = Path(old["dir"])
+        if p_old.is_dir():
+            shutil.rmtree(p_old, ignore_errors=True)
+    idx_p.write_text(json.dumps(entries, indent=2) + "\n")
+    return str(dst)
+
+
 def analyze_bag_metrics(
     bag_path: Path,
     arm_s: float,
     end_s: float,
     worst_unk_sim_s: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Extract all kinematics, handoff, splice, continuity, and D1 diagnostic metrics from sim1_diag.bag.
-
-    NOTE: Safety clearances (UNKNOWN/OCCUPIED/contacts) are NEVER approximated here —
-    they come strictly from Q0-verified online_safety_eval.evaluate_window_dir!
-    """
     js_t, js_q, js_dq = [], [], []
-    cmd_t, cmd_dq = [], []
+    cmd_dq = []
     reg_rows = []
     comm_list = []
     trk_list = []
@@ -414,10 +526,9 @@ def analyze_bag_metrics(
     vbc_fail_cnt = 0
     vbc_reasons = Counter()
     start_mismatch_rej = 0
-    cont_rej_late = 0
-    cont_rej_meas = 0
-    commit_events = Counter()
-    lp_reasons = Counter()
+    p2_occ_requery = 0
+    p2_occ_exhausted = 0
+    lp_events = Counter()
     repair_entries = 0
     prev_reg = None
 
@@ -428,7 +539,6 @@ def analyze_bag_metrics(
             "/care_planner/c4_4/regime_summary",
             "/care_planner/committed_trajectory",
             "/care_planner/execution/tracker_summary",
-            "/care_planner/optimized_trajectory_summary",
             "/care_planner/verification_outcome",
             "/care_planner/local_planner/candidate_trajectory",
             "/care_planner/local_planner/summary",
@@ -443,7 +553,6 @@ def analyze_bag_metrics(
                     js_dq.append(list(msg.velocity[:7]))
             elif topic == "/care_arm/arm_group_velocity_controller/command":
                 if len(msg.data) >= 7 and arm_s <= ts <= end_s:
-                    cmd_t.append(ts)
                     cmd_dq.append(list(msg.data[:7]))
             elif topic == "/care_planner/c4_4/regime_summary":
                 kv = a1mod.parse_kv(msg.data)
@@ -479,34 +588,31 @@ def analyze_bag_metrics(
             elif topic == "/care_planner/local_planner/summary":
                 if arm_s <= ts <= end_s:
                     kv = a1mod.parse_kv(msg.data)
-                    lp_reasons[kv.get("status", kv.get("reason", "unknown"))] += 1
-            elif topic == "/care_planner/optimized_trajectory_summary":
-                if arm_s <= ts <= end_s:
-                    kv = a1mod.parse_kv(msg.data)
-                    ev = kv.get("event", kv.get("reason", ""))
+                    ev = kv.get("event", "")
                     if ev:
-                        commit_events[ev] += 1
+                        lp_events[ev] += 1
+                        if ev == "p2_occ_nonlinear_recheck_requery":
+                            p2_occ_requery += 1
+                        elif ev == "p2_occ_nonlinear_recheck_exhausted_hold":
+                            p2_occ_exhausted += 1
             elif topic == "/care_planner/verification_outcome":
                 if arm_s <= ts <= end_s:
                     kv = a1mod.parse_kv(msg.data)
-                    dec = kv.get("decision", kv.get("outcome", ""))
-                    rsn = kv.get("reason", "")
-                    if "unsafe" in msg.data or "reject" in msg.data or dec in ("unsafe", "rejected", "fail"):
+                    res = kv.get("result", "")
+                    if res and res != "safe":
                         vbc_fail_cnt += 1
-                        vbc_reasons[rsn or dec or "other"] += 1
-                    if "splice_commit_late_rejected" in msg.data:
-                        cont_rej_late += 1
-                    elif "splice_commit_measured_dev_rejected" in msg.data:
-                        cont_rej_meas += 1
-                    if "start_mismatch" in msg.data or "commit_start_mismatch" in msg.data or "measured_dev" in msg.data:
+                        vbc_reasons[res] += 1
+                    if "start_mismatch" in msg.data or "commit_start_mismatch" in msg.data:
                         start_mismatch_rej += 1
 
     js_t_arr = np.asarray(js_t, dtype=np.float64)
     js_dq_arr = np.asarray(js_dq, dtype=np.float64)
     js_v_inf = np.max(np.abs(js_dq_arr), axis=1) if len(js_dq_arr) else np.zeros(0)
     cmd_dq_arr = np.asarray(cmd_dq, dtype=np.float64)
-    per_joint_max_meas = [round(float(x), 4) for x in np.max(np.abs(js_dq_arr[(js_t_arr >= arm_s) & (js_t_arr <= end_s)]), axis=0)] if len(js_dq_arr) and np.any((js_t_arr >= arm_s) & (js_t_arr <= end_s)) else [0.0] * 7
+    m_arm_js = (js_t_arr >= arm_s) & (js_t_arr <= end_s)
+    per_joint_max_meas = [round(float(x), 4) for x in np.max(np.abs(js_dq_arr[m_arm_js]), axis=0)] if len(js_dq_arr) and np.any(m_arm_js) else [0.0] * 7
     per_joint_max_cmd = [round(float(x), 4) for x in np.max(np.abs(cmd_dq_arr), axis=0)] if len(cmd_dq_arr) else [0.0] * 7
+    v_max_meas = round(max(per_joint_max_meas), 4)
 
     reg_t_arr = np.asarray([r[0] for r in reg_rows], dtype=np.float64) if reg_rows else np.zeros(0)
     reg_s_list = [r[1] for r in reg_rows]
@@ -517,10 +623,8 @@ def analyze_bag_metrics(
         j = int(np.searchsorted(reg_t_arr, tq, "right")) - 1
         return reg_s_list[j] if j >= 0 else "NORMAL"
 
-    # Moving speeds (single-joint max L_inf >= 0.02 rad/s) + still fraction
     v_norm_mov, v_rep_mov = [], []
-    n_arm_js = 0
-    n_still_js = 0
+    n_arm_js = n_still_js = 0
     for k in range(len(js_t_arr)):
         if arm_s <= js_t_arr[k] <= end_s:
             n_arm_js += 1
@@ -534,19 +638,17 @@ def analyze_bag_metrics(
                     v_rep_mov.append(float(js_v_inf[k]))
     still_pct = round(100.0 * n_still_js / max(1, n_arm_js), 1)
 
-    # Handoffs falling in old brake/hold
     comm_win = [c for c in comm_list if arm_s - 0.5 <= c[0] <= end_s]
     n_dispatches = sum(1 for c in comm_list if arm_s <= c[0] <= end_s)
     trk_ts_arr = np.asarray([x[0] for x in trk_list], dtype=np.float64) if trk_list else np.zeros(0)
-    n_ho = 0
-    n_ho_brake_hold = 0
+    n_ho = n_ho_brake_hold = n_brakes_entered = 0
     for i in range(1, len(comm_win)):
         t_prev, st_prev, pt_prev, pq_prev, pv_prev = comm_win[i - 1]
         t_cur, st_cur, _, _, _ = comm_win[i]
         if t_cur < arm_s:
             continue
         n_ho += 1
-        t_bs, t_hs, dur_prev = a1mod.classify_traj_segments(pt_prev, pv_prev)
+        t_bs, t_hs, _ = a1mod.classify_traj_segments(pt_prev, pv_prev)
         sw_t = t_cur
         for x in trk_list:
             if x[1] == st_cur and x[0] >= t_cur - 0.05:
@@ -560,51 +662,26 @@ def analyze_bag_metrics(
             src_prev = trk_list[idx_trk][3]
         if phase_prev >= t_bs - 1e-4 or src_prev in ("trajectory_complete_hold", "last_reference_hold"):
             n_ho_brake_hold += 1
+            if phase_prev >= t_bs - 1e-4:
+                n_brakes_entered += 1
 
-    # Phase at worst_unk_sim_s (commit / brake / hold / splice) if requested
-    worst_phase_info: Dict[str, Any] = {}
-    if worst_unk_sim_s is not None and len(trk_ts_arr):
-        j_t = max(0, int(np.searchsorted(trk_ts_arr, worst_unk_sim_s, "right")) - 1)
-        t_ts, st_ns, ph_s, src_s = trk_list[j_t]
-        seg_phase = src_s or "unknown"
-        for c in reversed(comm_list):
-            if c[1] == st_ns:
-                t_bs, t_hs, dur_c = a1mod.classify_traj_segments(c[2], c[4])
-                if ph_s < t_bs - 1e-4:
-                    seg_phase = "commit_prefix"
-                elif ph_s < t_hs - 1e-4:
-                    seg_phase = "contingency_brake"
-                else:
-                    seg_phase = "hold"
-                break
-        worst_phase_info = {
-            "tracker_source": src_s,
-            "segment_phase": seg_phase,
-            "phase_s": round(ph_s, 4),
-            "execution_stamp_ns": st_ns,
-            "regime": reg_at(worst_unk_sim_s),
-        }
-
-    trk_acc = int(last_trk_kv.get("splice_accepted", "0") or 0)
-    trk_rej_late = int(last_trk_kv.get("splice_rejected_late", "0") or 0)
-    trk_rej_meas = int(last_trk_kv.get("splice_rejected_meas", "0") or 0)
-    trk_rej_geom = int(last_trk_kv.get("splice_rejected_geom", "0") or 0)
     cbrk = int(last_trk_kv.get("contingency_brakes", "0") or 0)
-    trk_smooth_req = int(last_trk_kv.get("smooth_replan_requests", "0") or 0)
-    trk_replan_req = int(last_trk_kv.get("replan_requests", "0") or 0)
+    if cbrk == 0:
+        cbrk = n_brakes_entered
 
     denom_003 = max(1, n_dispatches + start_mismatch_rej)
     return {
         "v_normal_med": round(float(np.median(v_norm_mov)), 3) if v_norm_mov else 0.0,
         "v_repair_med": round(float(np.median(v_rep_mov)), 3) if v_rep_mov else 0.0,
+        "v_max_meas_rad_s": v_max_meas,
         "per_joint_max_meas_rad_s": per_joint_max_meas,
         "per_joint_max_cmd_rad_s": per_joint_max_cmd,
         "still_pct": still_pct,
         "n_handoffs": n_ho,
         "n_handoffs_brake_hold": n_ho_brake_hold,
         "handoff_brake_hold_pct": round(100.0 * n_ho_brake_hold / max(1, n_ho), 1),
-        "requests_smooth": max(smooth_req_cnt, trk_smooth_req),
-        "requests_replan": max(replan_req_cnt, trk_replan_req),
+        "requests_smooth": smooth_req_cnt,
+        "requests_replan": replan_req_cnt,
         "plans_produced": cand_cnt,
         "vbc_failures": vbc_fail_cnt,
         "vbc_top_reasons": dict(vbc_reasons.most_common(6)),
@@ -612,24 +689,16 @@ def analyze_bag_metrics(
         "start_mismatch_003_rej": start_mismatch_rej,
         "start_mismatch_003_rej_pct": round(100.0 * start_mismatch_rej / denom_003, 1),
         "contingency_brakes": cbrk,
-        "splice_accepted": trk_acc,
-        "splice_rejected_total": trk_rej_late + trk_rej_meas + trk_rej_geom + cont_rej_late + cont_rej_meas,
-        "splice_rejected_detail": {
-            "trk_late": trk_rej_late, "trk_meas": trk_rej_meas, "trk_geom": trk_rej_geom,
-            "cont_late": cont_rej_late, "cont_meas": cont_rej_meas,
-        },
+        "p2_occ_requery": p2_occ_requery,
+        "p2_occ_exhausted": p2_occ_exhausted,
+        "lp_top_events": dict(lp_events.most_common(8)),
         "repair_entries": repair_entries,
-        "lp_top_status": dict(lp_reasons.most_common(5)),
-        "commit_top_events": dict(commit_events.most_common(6)),
-        "worst_phase_info": worst_phase_info,
     }
 
 
-def _copy_evidence_bundle(wdir: Path, raw_run_dir: Path, tc_p: Path, obs_trace_path: Path, dst_dir: Path) -> float:
-    """Copy full window raw evidence (float_map, physics.bin, bag, task_clock, prepared) to dst_dir; return MB."""
+def _copy_protected_bundle(wdir: Path, raw_run_dir: Path, tc_p: Path, obs_trace_path: Path, dst_dir: Path) -> float:
     dst_dir.mkdir(parents=True, exist_ok=True)
     total_b = 0
-    # Copy float_map.*, physics.bin, initial_native_state.npy, prepared.json from wdir
     for p in sorted(wdir.glob("float_map*")):
         if p.is_file():
             shutil.copy2(p, dst_dir / p.name)
@@ -639,38 +708,21 @@ def _copy_evidence_bundle(wdir: Path, raw_run_dir: Path, tc_p: Path, obs_trace_p
         if p.is_file():
             shutil.copy2(p, dst_dir / name)
             total_b += p.stat().st_size
-    bag_p = raw_run_dir / "sim1_diag.bag"
-    if bag_p.is_file():
-        shutil.copy2(bag_p, dst_dir / "sim1_diag.bag")
-        total_b += bag_p.stat().st_size
-    if tc_p.is_file():
-        shutil.copy2(tc_p, dst_dir / "task_clock.json")
-        total_b += tc_p.stat().st_size
-    if obs_trace_path.is_file():
-        shutil.copy2(obs_trace_path, dst_dir / "obs_research_trace.jsonl")
-        total_b += obs_trace_path.stat().st_size
+    for src, nm in ((raw_run_dir / "sim1_diag.bag", "sim1_diag.bag"), (raw_run_dir / "armed_rosparam_dump.yaml", "armed_rosparam_dump.yaml"), (tc_p, "task_clock.json"), (obs_trace_path, "obs_research_trace.jsonl")):
+        if src.is_file():
+            shutil.copy2(src, dst_dir / nm)
+            total_b += src.stat().st_size
     return round(total_b / (1024.0 * 1024.0), 2)
-
-
-def _measure_raw_bytes_mb(wdir: Path, raw_run_dir: Path) -> Dict[str, float]:
-    fm_b = sum(p.stat().st_size for p in wdir.glob("float_map*") if p.is_file())
-    phy_b = (wdir / "physics.bin").stat().st_size if (wdir / "physics.bin").is_file() else 0
-    bag_b = (raw_run_dir / "sim1_diag.bag").stat().st_size if (raw_run_dir / "sim1_diag.bag").is_file() else 0
-    return {
-        "float_map_mb": round(fm_b / (1024.0 * 1024.0), 2),
-        "physics_mb": round(phy_b / (1024.0 * 1024.0), 2),
-        "bag_mb": round(bag_b / (1024.0 * 1024.0), 2),
-        "total_raw_mb": round((fm_b + phy_b + bag_b) / (1024.0 * 1024.0), 2),
-    }
 
 
 def run_slot_child(
     step: str,
     slot: int,
-    keep_evidence: bool = False,
+    use_frozen_binaries: bool = False,
+    overlay_continuity: bool = False,
     repair_prefix_s: Optional[str] = None,
     probe_prefix_s: Optional[str] = None,
-    patch_cycle_ladder: bool = False,
+    expected_params_json: Optional[str] = None,
 ) -> None:
     activate_f4m_namespace()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -688,20 +740,22 @@ def run_slot_child(
         print(f"[{step.upper()} SKIP] slot={slot:02d} {spec['label']}", flush=True)
         return
 
-    # 91.5 GB disk pause gate
+    # C0 Pre-launch disk rule: disk_v2 + 1.5 GB <= 91.5 GB (i.e. <= 90.0 GB)
+    max_launch_gb = DISK_PAUSE_CAP_GB - DISK_WINDOW_RESERVE_GB
     for _ in range(6):
-        if s1.disk_v2_gb() < DISK_PAUSE_CAP_GB:
+        if s1.disk_v2_gb() <= max_launch_gb:
             break
         time.sleep(5.0)
     cur_disk = s1.disk_v2_gb()
-    if cur_disk >= DISK_PAUSE_CAP_GB:
+    if cur_disk > max_launch_gb:
         pause_doc = {
             "step": step, "slot": slot, "label": spec["label"],
-            "disk_v2_gb": round(cur_disk, 3), "cap_gb": DISK_PAUSE_CAP_GB,
+            "disk_v2_gb": round(cur_disk, 3), "projected_with_1_5gb": round(cur_disk + 1.5, 3),
+            "cap_gb": DISK_PAUSE_CAP_GB,
             "beijing": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S UTC+08:00"),
         }
         (out_step / "DISK_PAUSE.json").write_text(json.dumps(pause_doc, indent=2) + "\n")
-        print(f"!!! DISK PAUSE TRIGGERED: {pause_doc} !!!", flush=True)
+        print(f"!!! C0 DISK PAUSE TRIGGERED: {pause_doc} !!!", flush=True)
         sys.exit(3)
 
     from reuse35 import adapted
@@ -712,8 +766,8 @@ def run_slot_child(
             (
                 "if reasons(row) or row['project_upper_bytes']+14_000_000_000 > 100_000_000_000:\n"
                 "        raise RuntimeError('Disk monitoring or 14 GB reserve stops launches')",
-                "if reasons(row) or row['project_upper_bytes'] > 91_500_000_000:\n"
-                "        raise RuntimeError('F4M1 91.5GB disk gate stops launches')",
+                "if reasons(row) or row['project_upper_bytes'] > 90_000_000_000:\n"
+                "        raise RuntimeError('F4M1 C0 90.0GB pre-launch disk gate stops launches')",
             ),
             ("slot=mode['index'],round=34", "slot=mode['index'],round=48"),
             (
@@ -736,10 +790,14 @@ def run_slot_child(
         shutil.rmtree(slot_art, ignore_errors=True)
     slot_art.mkdir(parents=True, exist_ok=True)
     obs_trace_path = slot_art / "obs_research_trace.jsonl"
+    exp_params = expected_params_for_step(step, expected_params_json)
+    exp_params_p = slot_art / "expected_params.json"
+    exp_params_p.write_text(json.dumps(exp_params, indent=2) + "\n")
+
     apply_f4m_and_l1e_overlay(
-        record, step, obs_trace_path, sim_out,
+        record, step, obs_trace_path, sim_out, exp_params_p,
+        use_frozen_binaries=use_frozen_binaries, overlay_continuity=overlay_continuity,
         repair_prefix_s=repair_prefix_s, probe_prefix_s=probe_prefix_s,
-        patch_cycle_ladder=patch_cycle_ladder,
     )
 
     import run_task29
@@ -774,6 +832,13 @@ def run_slot_child(
     t_aff.start()
     try:
         rt_mod.run(cohort, slot, 1)
+    except Exception as exc:
+        raw_run_dir = Path(record["folder"]) / "baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime" / f"phase_e_goal_{row['case']}_live_{tag}" / "run"
+        if (raw_run_dir / "param_gate_failed.json").is_file():
+            shutil.copy2(raw_run_dir / "param_gate_failed.json", slot_art / "param_gate_failed.json")
+            print(f"!!! C1 PARAMETER GATE FAILED: {(slot_art / 'param_gate_failed.json').read_text()} !!!", flush=True)
+            sys.exit(4)
+        raise
     finally:
         stop_ev.set()
         t_aff.join(timeout=5.0)
@@ -783,6 +848,11 @@ def run_slot_child(
     timing_dir = sim_out / "windows/timing" / tag
     raw_run_dir = Path(record["folder"]) / "baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime" / f"phase_e_goal_{row['case']}_live_{tag}" / "run"
 
+    # Confirm C1 parameter gate passed!
+    assert (raw_run_dir / "param_gate_passed.json").is_file(), "Missing param_gate_passed.json!"
+    param_gate_info = json.loads((raw_run_dir / "param_gate_passed.json").read_text())
+    shutil.copy2(raw_run_dir / "param_gate_passed.json", slot_art / "param_gate_passed.json")
+
     s1.unpack_c3_diag_bag(raw_run_dir)
     tc_p = timing_dir / "task_clock.json"
     if not tc_p.is_file():
@@ -790,9 +860,7 @@ def run_slot_child(
     tc = json.loads(tc_p.read_text()) if tc_p.is_file() else {}
     arm_ns = int(tc.get("arm_clock_ns") or tc.get("arm_ros_ns") or 0)
     cut_ns = int(tc.get("completion_clock_ns") or tc.get("cutoff_ros_ns") or (arm_ns + 60_000_000_000))
-
-    # Measure raw size BEFORE any deletion
-    raw_sizes_mb = _measure_raw_bytes_mb(wdir, raw_run_dir)
+    disk_peak_gb = round(s1.disk_v2_gb(), 3)
 
     # =====================================================================
     # STEP A (Q0): VERIFIED ONLINE SAFETY CHECK FIRST — BEFORE ANY CLEANUP!
@@ -802,7 +870,6 @@ def run_slot_child(
     contacts = int(safety["contacts"])
     h_violation = bool(safety["h_violation"])
 
-    # Goal arrival check from exact 1 kHz physics.bin
     phy = np.memmap(wdir / "physics.bin", dtype=ose.PHYSICS_DTYPE, mode="r")
     m_win = (phy["ns"] >= arm_ns) & (phy["ns"] <= cut_ns)
     sys.path.insert(0, str(CODE39))
@@ -812,8 +879,7 @@ def run_slot_child(
     q_goal = q_goal_map.get(spec["layout"], np.asarray(cat[spec["layout"]]["q_goal"], dtype=np.float64))
     fk = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
     T_goal = fk.link_pose("wrist_link3", q_goal)
-    p_goal = T_goal[:3, 3]
-    R_goal = T_goal[:3, :3]
+    p_goal, R_goal = T_goal[:3, 3], T_goal[:3, :3]
 
     q_arr = np.asarray(phy["states"][m_win, :7], dtype=np.float64)[::10]
     ns_arr = np.asarray(phy["ns"][m_win], dtype=np.int64)[::10]
@@ -843,18 +909,18 @@ def run_slot_child(
 
     worst_sim_s = safety["worst_unknown"]["sim_ns"] * 1e-9
     metrics = analyze_bag_metrics(bag_path, arm_ns * 1e-9, arm_ns * 1e-9 + total_s, worst_unk_sim_s=worst_sim_s)
-    tel_summary = tel.summarize()
+    tel.summarize()
 
     # =====================================================================
-    # STEP B (Q0): EVIDENCE RETENTION & SAFETY-FIRST CLEANUP
+    # STEP B (C0): NEW PER-WINDOW DISK RULE & EVIDENCE RETENTION
     # =====================================================================
     flagged = bool(contacts > 0 or h_violation)
     evidence_dir_str = None
+    min_bundle_mb = None
     if flagged:
-        # Permanently archive ALL raw evidence into protected_evidence/ — NEVER delete!
         prot_root = OUT_F4M1 / "protected_evidence"
         prot_dir = prot_root / f"{step}_slot{slot:02d}_{spec['label']}_{tag}"
-        copied_mb = _copy_evidence_bundle(wdir, raw_run_dir, tc_p, obs_trace_path, prot_dir)
+        copied_mb = _copy_protected_bundle(wdir, raw_run_dir, tc_p, obs_trace_path, prot_dir)
         evidence_dir_str = str(prot_dir)
         manifest_p = prot_root / "PROTECTED_MANIFEST.json"
         man = json.loads(manifest_p.read_text()) if manifest_p.is_file() else {"protected_windows": []}
@@ -865,12 +931,18 @@ def run_slot_child(
             "beijing": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S UTC+08:00"),
         })
         manifest_p.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
-    elif keep_evidence:
-        ev_dir = slot_art / "evidence"
-        _copy_evidence_bundle(wdir, raw_run_dir, tc_p, obs_trace_path, ev_dir)
-        evidence_dir_str = str(ev_dir)
+    else:
+        # Unmarked: extract lightweight compressed minimal bundle (~4 MB), NO map pointclouds!
+        min_bundle_mb = extract_minimal_bundle(
+            bag_path,
+            slot_art / "min_bundle.tar.gz",
+            extra_files=[tc_p, obs_trace_path, raw_run_dir / "armed_rosparam_dump.yaml", raw_run_dir / "param_gate_passed.json"],
+        )
+        # Keep full bag + physics ONLY for non-reached windows (max 2 globally, evict oldest)
+        if not reached:
+            evidence_dir_str = _retain_failed_raw_lru(step, slot, spec["label"], tag, bag_path, wdir / "physics.bin", tc_p)
 
-    # Clean ephemeral runtime copy & duplicate wdir files ONLY AFTER safety check & evidence retention!
+    # Delete float_map*.lz4blocks + ephemeral runtime + raw duplicates AFTER safety check & retention
     rt_dir = Path(record["folder"])
     if rt_dir.is_dir():
         shutil.rmtree(rt_dir, ignore_errors=True)
@@ -882,9 +954,8 @@ def run_slot_child(
         "tag": tag, "reached": reached, "arrival_sim_s": arrival_sim_s,
         "contacts": contacts, "min_unknown_center_mm": safety["min_unknown_center_mm"],
         "min_occupied_center_mm": safety["min_occupied_center_mm"], "h_violation": h_violation,
+        "param_gate_checked": param_gate_info.get("checked"),
     }, indent=2) + "\n")
-    # If flagged, we ALREADY copied full evidence to protected_evidence/, so wdir raw duplicates can be trimmed cleanly
-    # while keeping protected_evidence/ permanently intact (zero duplicate bloat on 91.5 GB disk!).
     keep_names = {"result.json", "prepared.json", "launch_return.json", "ladder_native_return.json", "launch_classification.json"}
     if wdir.is_dir():
         for ch in list(wdir.iterdir()):
@@ -918,20 +989,22 @@ def run_slot_child(
         "min_occupied_center_mm": safety["min_occupied_center_mm"],
         "min_non_free_mm": safety["min_non_free_mm"],
         "h_violation": h_violation,
+        "param_gate_passed": True,
+        "param_gate_checked": param_gate_info.get("checked"),
         **metrics,
-        "raw_sizes_mb": raw_sizes_mb,
+        "min_bundle_mb": min_bundle_mb,
         "evidence_dir": evidence_dir_str,
         "rtf_median": rtf_med,
+        "disk_peak_gb": disk_peak_gb,
         "disk_v2_post_gb": round(s1.disk_v2_gb(), 3),
     }
     out_p.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n")
     print(
         f"[{step.upper()} {slot+1:02d}/{len(plan):02d}] {spec['label']} ({spec['stratum']}) | "
-        f"ok={reached} tot={total_s:.2f}s vN={metrics['v_normal_med']} vR={metrics['v_repair_med']} "
+        f"ok={reached} tot={total_s:.2f}s vN={metrics['v_normal_med']} vR={metrics['v_repair_med']} vmax={metrics['v_max_meas_rad_s']} "
         f"bh={metrics['handoff_brake_hold_pct']}% 003rej={metrics['start_mismatch_003_rej_pct']}% "
-        f"cbrk={metrics['contingency_brakes']} disp={metrics['dispatches']} sp_acc={metrics['splice_accepted']} "
-        f"cnt={contacts} online_h={safety['min_unknown_center_mm']}mm occ={safety['min_occupied_center_mm']}mm "
-        f"raw={raw_sizes_mb['total_raw_mb']}MB disk={rec['disk_v2_post_gb']}GB",
+        f"p2_occ={metrics['p2_occ_requery']}/{metrics['p2_occ_exhausted']} still={metrics['still_pct']}% "
+        f"cnt={contacts} online_h={safety['min_unknown_center_mm']}mm minB={min_bundle_mb}MB disk={rec['disk_v2_post_gb']}GB",
         flush=True,
     )
 
@@ -940,7 +1013,7 @@ def run_slot_child(
             "step": step, "slot": slot, "label": spec["label"], "tag": tag,
             "contacts": contacts, "min_unknown_center_mm": safety["min_unknown_center_mm"],
             "min_occupied_center_mm": safety["min_occupied_center_mm"], "h_violation": h_violation,
-            "worst_unknown": safety["worst_unknown"], "worst_phase_info": metrics["worst_phase_info"],
+            "worst_unknown": safety["worst_unknown"],
             "protected_evidence_dir": evidence_dir_str,
         }
         (out_step / "SAFETY_STOP.json").write_text(json.dumps(stop_doc, indent=2, ensure_ascii=False) + "\n")
@@ -976,13 +1049,10 @@ def aggregate_step(step: str) -> None:
     tot_003 = sum(r["start_mismatch_003_rej"] for r in recs)
     rej_003_pct = round(100.0 * tot_003 / max(1, tot_disp + tot_003), 1)
     cbrk_per_win = round(sum(r["contingency_brakes"] for r in recs) / max(1, len(recs)), 2)
-    sp_acc = sum(r["splice_accepted"] for r in recs)
-    sp_rej = sum(r["splice_rejected_total"] for r in recs)
     min_h = round(min(r["min_unknown_center_mm"] for r in recs), 3) if recs else None
-    min_nf = round(min(r["min_non_free_mm"] for r in recs), 3) if recs else None
-    raw_mb_med = round(float(np.median([r["raw_sizes_mb"]["total_raw_mb"] for r in recs])), 2) if recs else None
+    disk_peak = round(max(r["disk_peak_gb"] for r in recs), 3) if recs else None
 
-    if step in ("step1", "step2", "step3", "s1p", "s1pb", "s2", "s2b"):
+    if step in ("s1p", "s1pb", "s2", "s2b"):
         s1_dir = STUDY / "viscdf_spd3/S1"
         s1_recs = [json.loads(p.read_text()) for p in sorted(s1_dir.glob("slot_*_L1E_*.json"))]
         ref_arr = sum(1 for r in s1_recs if r["reached"])
@@ -990,7 +1060,7 @@ def aggregate_step(step: str) -> None:
         ref_easy_med = round(float(np.median([r["arrival_sim_s"] if r["reached"] else 60.0 for r in s1_recs if r["stratum"] == "Easy"])), 2)
         ref_all_med = round(float(np.median([r["arrival_sim_s"] if r["reached"] else 60.0 for r in s1_recs])), 2)
     elif step == "final16":
-        w16 = s2mod.collect_16_windows()
+        w16 = json.loads((OUT_F4M1 / "final16_ref_manifest.json").read_text())
         ref_arr = sum(1 for w in w16 if w["total_s"] < 59.99)
         ref_hard_med = round(float(np.median([w["total_s"] for w in w16 if w["stratum"] == "Hard"])), 2)
         ref_easy_med = round(float(np.median([w["total_s"] for w in w16 if w["stratum"] == "Easy"])), 2)
@@ -1026,15 +1096,14 @@ def aggregate_step(step: str) -> None:
         "handoff_brake_hold_pct": bh_pct,
         "start_mismatch_003_rej_pct": rej_003_pct,
         "contingency_brakes_per_win": cbrk_per_win,
-        "splice_accepted_total": sp_acc,
-        "splice_rejected_total": sp_rej,
         "contacts": contacts,
         "h_violations": h_viols,
         "online_h_min_mm": min_h,
-        "min_non_free_mm": min_nf,
-        "raw_data_med_mb": raw_mb_med,
-        "kept_by_rule": kept,
+        "p2_occ_requery_total": sum(r.get("p2_occ_requery", 0) for r in recs),
+        "p2_occ_exhausted_total": sum(r.get("p2_occ_exhausted", 0) for r in recs),
+        "disk_peak_gb": disk_peak,
         "disk_v2_end_gb": round(s1.disk_v2_gb(), 3),
+        "kept_by_rule": kept,
     }
     (out_step / f"{step}_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     print(f"\n=== F4M-1 {step.upper()} SUMMARY ===", flush=True)
@@ -1044,12 +1113,13 @@ def aggregate_step(step: str) -> None:
 def run_parent(
     step: str,
     slots: Optional[List[int]],
-    keep_evidence: bool,
+    use_frozen_binaries: bool,
+    overlay_continuity: bool,
     repair_prefix_s: Optional[str],
     probe_prefix_s: Optional[str],
-    patch_cycle_ladder: bool,
+    expected_params_json: Optional[str],
 ) -> None:
-    plan = init_step_namespace(step)
+    plan = init_step_namespace(step, use_frozen_binaries=use_frozen_binaries)
     _, _, _, tmp_dir = step_dirs(step)
     boot = tmp_dir / "bootstrap"
     target_slots = slots if slots is not None else [spec["slot"] for spec in plan]
@@ -1060,17 +1130,19 @@ def run_parent(
         env["CARE_ROUND25_COHORT"] = f"F4M_{step.upper()}"
         env["PYTHONPATH"] = f"{boot}:{env.get('PYTHONPATH', '')}".rstrip(":")
         cmd = [sys.executable, "-Bu", str(Path(__file__).resolve()), "--step", step, "--child-slot", str(slot)]
-        if keep_evidence:
-            cmd.append("--keep-evidence")
+        if use_frozen_binaries:
+            cmd.append("--use-frozen-binaries")
+        if overlay_continuity:
+            cmd.append("--overlay-continuity")
         if repair_prefix_s is not None:
             cmd.extend(["--repair-prefix-s", repair_prefix_s])
         if probe_prefix_s is not None:
             cmd.extend(["--probe-prefix-s", probe_prefix_s])
-        if patch_cycle_ladder:
-            cmd.append("--patch-cycle-ladder")
+        if expected_params_json is not None:
+            cmd.extend(["--expected-params", expected_params_json])
         r = subprocess.run(cmd, env=env)
-        if r.returncode in (2, 3):
-            reason = "ONLINE SAFETY STOP" if r.returncode == 2 else "DISK 91.5GB PAUSE"
+        if r.returncode in (2, 3, 4):
+            reason = {2: "ONLINE SAFETY STOP", 3: "C0 DISK PAUSE", 4: "C1 PARAMETER GATE FAIL"}[r.returncode]
             print(f"[{step.upper()}] {reason} on slot {slot} — aborting immediately!", flush=True)
             aggregate_step(step)
             sys.exit(r.returncode)
@@ -1081,13 +1153,14 @@ def run_parent(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--step", required=True, choices=["d1", "s1p", "s1pb", "s2", "s2b", "final16", "step1", "step2", "step3"])
+    ap.add_argument("--step", required=True, choices=["c2", "s1p", "s1pb", "s2", "s2b", "final16"])
     ap.add_argument("--child-slot", type=int, default=None)
-    ap.add_argument("--slots", type=str, default=None, help="Comma-separated slot indices")
-    ap.add_argument("--keep-evidence", action="store_true", help="Retain full raw evidence (float_map, physics, bag) for all slots")
+    ap.add_argument("--slots", type=str, default=None)
+    ap.add_argument("--use-frozen-binaries", action="store_true")
+    ap.add_argument("--overlay-continuity", action="store_true")
     ap.add_argument("--repair-prefix-s", type=str, default=None)
     ap.add_argument("--probe-prefix-s", type=str, default=None)
-    ap.add_argument("--patch-cycle-ladder", action="store_true")
+    ap.add_argument("--expected-params", type=str, default=None)
     ap.add_argument("--aggregate-only", action="store_true")
     args = ap.parse_args()
 
@@ -1095,16 +1168,22 @@ def main() -> None:
         aggregate_step(args.step)
     elif args.child_slot is not None:
         run_slot_child(
-            args.step, args.child_slot, keep_evidence=args.keep_evidence,
-            repair_prefix_s=args.repair_prefix_s, probe_prefix_s=args.probe_prefix_s,
-            patch_cycle_ladder=args.patch_cycle_ladder,
+            args.step, args.child_slot,
+            use_frozen_binaries=args.use_frozen_binaries,
+            overlay_continuity=args.overlay_continuity,
+            repair_prefix_s=args.repair_prefix_s,
+            probe_prefix_s=args.probe_prefix_s,
+            expected_params_json=args.expected_params,
         )
     else:
         slots = [int(x) for x in args.slots.split(",") if x.strip()] if args.slots else None
         run_parent(
-            args.step, slots, keep_evidence=args.keep_evidence,
-            repair_prefix_s=args.repair_prefix_s, probe_prefix_s=args.probe_prefix_s,
-            patch_cycle_ladder=args.patch_cycle_ladder,
+            args.step, slots,
+            use_frozen_binaries=args.use_frozen_binaries,
+            overlay_continuity=args.overlay_continuity,
+            repair_prefix_s=args.repair_prefix_s,
+            probe_prefix_s=args.probe_prefix_s,
+            expected_params_json=args.expected_params,
         )
 
 
