@@ -14,7 +14,6 @@
 #include <Eigen/Dense>
 
 #include <cstdint>
-#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -151,8 +150,6 @@ private:
       uint64_t execution_stamp_ns,
       double phase_s,
       double remaining_s);
-  void spliceMetaCallback(const std_msgs::StringConstPtr& msg);
-  void publishHandoffAnchorLocked(const ros::Time& now, double phase_s, const Eigen::VectorXd& q_ref_now);
 
   Eigen::VectorXd makeZeroVelocityCommand() const;
 
@@ -166,14 +163,12 @@ private:
   ros::Subscriber safety_hold_sub_;
   ros::Subscriber vbc_safety_hold_sub_;
   ros::Subscriber execution_vbc_stop_sub_;
-  ros::Subscriber splice_meta_sub_;
 
   ros::Publisher velocity_command_pub_;
   ros::Publisher reference_state_pub_;
   ros::Publisher summary_pub_;
   ros::Publisher replan_request_pub_;
   ros::Publisher smooth_replan_request_pub_;
-  ros::Publisher handoff_anchor_pub_;
 
   ros::Timer execution_timer_;
 
@@ -203,30 +198,6 @@ private:
   double active_trajectory_duration_s_ = 0.0;
   uint32_t active_trajectory_seq_ = 0;
   uint64_t active_execution_stamp_ns_ = 0;
-  double active_commit_end_s_ = 0.25;
-  bool active_contingency_brake_counted_ = false;
-
-  struct SpliceMeta {
-    uint64_t parent_stamp_ns = 0;
-    uint64_t t_handoff_ns = 0;
-    double commit_end_s = 0.25;
-  };
-  std::map<uint64_t, SpliceMeta> splice_meta_map_;
-  bool has_pending_splice_ = false;
-  trajectory_msgs::JointTrajectory pending_splice_trajectory_;
-  std::vector<int> pending_splice_mapping_;
-  ros::Time pending_splice_time_;
-  double pending_splice_duration_s_ = 0.0;
-  uint32_t pending_splice_seq_ = 0;
-  uint64_t pending_splice_stamp_ns_ = 0;
-  double pending_splice_commit_end_s_ = 0.25;
-  double default_commit_prefix_s_ = 0.25;
-  double splice_measured_max_error_ = 0.03;
-  unsigned long long splice_accepted_count_ = 0;
-  unsigned long long splice_rejected_late_count_ = 0;
-  unsigned long long splice_rejected_meas_count_ = 0;
-  unsigned long long splice_rejected_geom_count_ = 0;
-  unsigned long long contingency_brake_entered_count_ = 0;
 
   // Last valid reference is retained after trajectory completion so the robot
   // holds its final configuration instead of snapping back to home.

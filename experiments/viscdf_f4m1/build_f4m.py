@@ -36,6 +36,7 @@ SRC_DEST_MAP: Dict[str, str] = {
     "local_sparse_scp_planner.hpp": "src/egocentric_arm_planner/include/egocentric_arm_planner/local_sparse_scp_planner.hpp",
     "local_sparse_scp_planner.cpp": "src/egocentric_arm_planner/src/local_sparse_scp_planner.cpp",
     "optimized_trajectory_continuity_node.py": "src/egocentric_arm_planner/scripts/optimized_trajectory_continuity_node.py",
+    "planner_c5_5_vbc_gcdf_regime.yaml": "src/egocentric_arm_planner/config/planner_c5_5_vbc_gcdf_regime.yaml",
     "planner_phase1_c4_3_planner.yaml": "src/egocentric_arm_planner/config/planner_phase1_c4_3_planner.yaml",
     "vbc_deadline_waypoint_rolling_impl.py": "src/care_visibility_cdf/scripts/vbc_deadline_waypoint_rolling_impl.py",
     "c4_4_verified_regime_manager_node.py": "src/egocentric_arm_planner/scripts/c4_4_verified_regime_manager_node.py",

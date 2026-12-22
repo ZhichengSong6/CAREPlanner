@@ -152,11 +152,10 @@ local_planner:
   scp:
     max_iterations: 6
     step_tolerance_inf: 0.01
-    # Small local steps are intentional in REPAIR: the current trusted-free
-    # envelope is tiny and should expand through repeated sense/replan cycles.
-    trust_region_initial: 0.15
+    # S2b: scaled for 0.5 rad/s REPAIR motion seed & 0.18 rad frontier step
+    trust_region_initial: 0.25
     trust_region_min: 0.02
-    trust_region_max: 0.20
+    trust_region_max: 0.35
     trust_region_grow: 1.50
     trust_region_shrink: 0.50
     improvement_tolerance: 0.002

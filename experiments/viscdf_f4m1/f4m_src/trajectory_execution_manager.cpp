@@ -6,9 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <limits>
-#include <map>
 #include <sstream>
 
 namespace egocentric_arm_planner {
@@ -88,10 +86,6 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   execution_vbc_stop_sub_ = nh_.subscribe(
       "/care_planner/execution/vbc_stop_request", 20,
       &TrajectoryExecutionManager::executionVbcStopCallback, this);
-  splice_meta_sub_ = nh_.subscribe(
-      "/care_planner/committed_trajectory_splice", 20,
-      &TrajectoryExecutionManager::spliceMetaCallback, this,
-      ros::TransportHints().tcpNoDelay());
 
   velocity_command_pub_ = nh_.advertise<std_msgs::Float64MultiArray>(
       output_velocity_command_topic_, 1);
@@ -106,8 +100,6 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
       replan_request_topic_, 10);
   smooth_replan_request_pub_ = nh_.advertise<std_msgs::Bool>(
       smooth_replan_request_topic_, 10);
-  handoff_anchor_pub_ = nh_.advertise<std_msgs::String>(
-      "/care_planner/execution/handoff_anchor", 2);
 
   execution_timer_ = nh_.createTimer(
       ros::Duration(1.0 / execution_rate_),
@@ -207,10 +199,6 @@ bool TrajectoryExecutionManager::loadConfig() {
                      smooth_replan_lead_time_s_, smooth_replan_lead_time_s_);
   pnh_.param<double>("execution/smooth_replan_min_phase",
                      smooth_replan_min_phase_s_, smooth_replan_min_phase_s_);
-  pnh_.param<double>("execution/commit_prefix_s",
-                     default_commit_prefix_s_, default_commit_prefix_s_);
-  pnh_.param<double>("execution/splice_measured_max_error",
-                     splice_measured_max_error_, splice_measured_max_error_);
 
   pnh_.param<std::string>("execution/joint_states",
                           joint_state_topic_, joint_state_topic_);
@@ -366,61 +354,6 @@ void TrajectoryExecutionManager::executionVbcStopCallback(
   ROS_ERROR_STREAM("[TrajectoryExecutionManager] execution VBC stop token=" << stamp);
 }
 
-void TrajectoryExecutionManager::spliceMetaCallback(
-    const std_msgs::StringConstPtr& msg) {
-  if (!msg || msg->data.empty()) return;
-  uint64_t exec_ns = 0, parent_ns = 0, handoff_ns = 0;
-  double commit_end_s = default_commit_prefix_s_;
-  std::istringstream iss(msg->data);
-  std::string tok;
-  while (iss >> tok) {
-    const auto eq = tok.find('=');
-    if (eq == std::string::npos) continue;
-    const std::string k = tok.substr(0, eq);
-    const std::string v = tok.substr(eq + 1);
-    try {
-      if (k == "execution_stamp_ns") exec_ns = std::stoull(v);
-      else if (k == "parent_stamp_ns") parent_ns = std::stoull(v);
-      else if (k == "t_handoff_ns") handoff_ns = std::stoull(v);
-      else if (k == "commit_end_s") commit_end_s = std::stod(v);
-    } catch (...) {}
-  }
-  if (exec_ns == 0 || !std::isfinite(commit_end_s) || commit_end_s <= 0.0) return;
-  std::lock_guard<std::mutex> lock(data_mutex_);
-  splice_meta_map_[exec_ns] = SpliceMeta{parent_ns, handoff_ns, commit_end_s};
-  while (splice_meta_map_.size() > 64) splice_meta_map_.erase(splice_meta_map_.begin());
-}
-
-void TrajectoryExecutionManager::publishHandoffAnchorLocked(
-    const ros::Time& now, double phase_s, const Eigen::VectorXd& q_ref_now) {
-  if (!has_active_trajectory_ || active_execution_stamp_ns_ == 0 ||
-      phase_s >= active_commit_end_s_ - 1e-4) {
-    return;
-  }
-  const double ce = std::min(active_commit_end_s_, active_trajectory_duration_s_);
-  Eigen::VectorXd q_h, dq_h, ddq_h;
-  if (!sampleTrajectory(active_trajectory_, active_trajectory_mapping_, ce, q_h, dq_h, ddq_h)) {
-    return;
-  }
-  const ros::Time t_handoff = active_trajectory_start_time_ + ros::Duration(ce);
-  std::ostringstream oss;
-  oss << std::setprecision(12)
-      << "stamp_ns=" << active_execution_stamp_ns_
-      << " t_handoff_ns=" << t_handoff.toNSec()
-      << " now_ns=" << now.toNSec()
-      << " phase_s=" << phase_s
-      << " commit_end_s=" << ce
-      << " q=";
-  for (int j = 0; j < q_h.size(); ++j) { if (j) oss << ','; oss << q_h[j]; }
-  oss << " v=";
-  for (int j = 0; j < dq_h.size(); ++j) { if (j) oss << ','; oss << dq_h[j]; }
-  oss << " q_ref_now=";
-  for (int j = 0; j < q_ref_now.size(); ++j) { if (j) oss << ','; oss << q_ref_now[j]; }
-  std_msgs::String out;
-  out.data = oss.str();
-  handoff_anchor_pub_.publish(out);
-}
-
 void TrajectoryExecutionManager::limiterOutputCallback(
     const std_msgs::Float64MultiArrayConstPtr& msg) {
   if(!msg || msg->data.size()!=joint_names_.size())return;
@@ -499,67 +432,6 @@ void TrajectoryExecutionManager::trajectoryCallback(
       return;
     }
 
-    const auto meta_it = splice_meta_map_.find(execution_stamp_ns);
-    const bool has_splice_meta = (meta_it != splice_meta_map_.end() && meta_it->second.t_handoff_ns > 0);
-    const double commit_end_s = (meta_it != splice_meta_map_.end())
-        ? std::min(duration, meta_it->second.commit_end_s)
-        : std::min(duration, default_commit_prefix_s_);
-
-    if (has_splice_meta) {
-      const SpliceMeta meta = meta_it->second;
-      // 1. Parent & lateness check: if arrived after t_handoff or parent no longer active,
-      //    REJECT and continue executing the active trajectory's certified contingency brake.
-      if (!has_active_trajectory_ || active_execution_stamp_ns_ != meta.parent_stamp_ns ||
-          now.toNSec() > meta.t_handoff_ns) {
-        ++splice_rejected_late_count_;
-        ROS_WARN_STREAM("[TrajectoryExecutionManager] Reject late/mismatched splice exec="
-            << execution_stamp_ns << " parent=" << meta.parent_stamp_ns
-            << " active=" << active_execution_stamp_ns_
-            << " now_ns=" << now.toNSec() << " t_handoff_ns=" << meta.t_handoff_ns);
-        return;
-      }
-      // 2. Keep measured continuity check: measured state vs current reference <= 0.03 rad.
-      const double cur_phase = std::max(0.0, (now - active_trajectory_start_time_).toSec());
-      Eigen::VectorXd q_ref_now, dq_ref_now, ddq_ref_now;
-      if (has_joint_state_ &&
-          sampleTrajectory(active_trajectory_, active_trajectory_mapping_,
-                           std::min(cur_phase, active_trajectory_duration_s_),
-                           q_ref_now, dq_ref_now, ddq_ref_now)) {
-        const double meas_dev = (q_measured_ - q_ref_now).lpNorm<Eigen::Infinity>();
-        if (meas_dev > splice_measured_max_error_) {
-          ++splice_rejected_meas_count_;
-          ROS_WARN_STREAM("[TrajectoryExecutionManager] Reject splice: measured-ref dev "
-              << meas_dev << " > " << splice_measured_max_error_);
-          return;
-        }
-      }
-      // 3. Geometric splice continuity at t_handoff.
-      const double h_phase = std::max(0.0, (ros::Time().fromNSec(meta.t_handoff_ns) - active_trajectory_start_time_).toSec());
-      Eigen::VectorXd q_h, dq_h, ddq_h;
-      if (!sampleTrajectory(active_trajectory_, active_trajectory_mapping_,
-                            std::min(h_phase, active_trajectory_duration_s_),
-                            q_h, dq_h, ddq_h) ||
-          (q_start - q_h).lpNorm<Eigen::Infinity>() > 0.005 ||
-          (dq_start - dq_h).lpNorm<Eigen::Infinity>() > 0.05) {
-        ++splice_rejected_geom_count_;
-        ROS_WARN_STREAM("[TrajectoryExecutionManager] Reject splice: boundary mismatch at t_handoff");
-        return;
-      }
-      // Queue for exact timestamp splice at t_handoff (do NOT overwrite active_trajectory_ early!).
-      pending_splice_trajectory_ = *msg;
-      pending_splice_mapping_ = mapping;
-      pending_splice_time_ = ros::Time().fromNSec(meta.t_handoff_ns);
-      pending_splice_duration_s_ = duration;
-      pending_splice_seq_ = msg->header.seq;
-      pending_splice_stamp_ns_ = execution_stamp_ns;
-      pending_splice_commit_end_s_ = commit_end_s;
-      has_pending_splice_ = true;
-      ROS_INFO_STREAM("[TrajectoryExecutionManager] queued splice seq=" << msg->header.seq
-          << " exec=" << execution_stamp_ns << " t_handoff_ns=" << meta.t_handoff_ns
-          << " lead_ms=" << ((meta.t_handoff_ns - now.toNSec()) * 1e-6));
-      return;
-    }
-
     if (has_joint_state_ && reject_large_start_error_) {
       const double start_error =
           (q_start - q_measured_).lpNorm<Eigen::Infinity>();
@@ -580,9 +452,6 @@ void TrajectoryExecutionManager::trajectoryCallback(
     active_trajectory_duration_s_ = duration;
     active_trajectory_seq_ = msg->header.seq;
     active_execution_stamp_ns_ = execution_stamp_ns;
-    active_commit_end_s_ = commit_end_s;
-    active_contingency_brake_counted_ = false;
-    has_pending_splice_ = false;
     if (execution_vbc_stop_stamp_ns_ != execution_stamp_ns) {
       execution_vbc_stop_stamp_ns_ = 0;
       external_safety_hold_start_time_ = (external_safety_hold_ || vbc_safety_hold_)
@@ -703,39 +572,6 @@ void TrajectoryExecutionManager::executionTimerCallback(
       source=stop_state_.settled?"stopped_safety_hold":"stopping_hold";
     }
 
-    if (has_active_trajectory_ && has_pending_splice_ && !external_safety_hold &&
-        now >= pending_splice_time_) {
-      bool meas_ok = true;
-      if (has_joint_state_) {
-        const double old_p = std::min(
-            std::max(0.0, (now - active_trajectory_start_time_).toSec()),
-            active_trajectory_duration_s_);
-        Eigen::VectorXd q_old, dq_old, ddq_old;
-        if (sampleTrajectory(active_trajectory_, active_trajectory_mapping_, old_p, q_old, dq_old, ddq_old)) {
-          const double meas_dev = (q_measured_ - q_old).lpNorm<Eigen::Infinity>();
-          if (meas_dev > splice_measured_max_error_) {
-            meas_ok = false;
-            ++splice_rejected_meas_count_;
-            ROS_WARN_STREAM("[TrajectoryExecutionManager] Discard pending splice at t_handoff: meas_dev="
-                << meas_dev << " > " << splice_measured_max_error_ << "; executing contingency brake");
-          }
-        }
-      }
-      if (meas_ok) {
-        active_trajectory_ = pending_splice_trajectory_;
-        active_trajectory_mapping_ = pending_splice_mapping_;
-        active_trajectory_start_time_ = pending_splice_time_;
-        active_trajectory_received_time_ = now;
-        active_trajectory_duration_s_ = pending_splice_duration_s_;
-        active_trajectory_seq_ = pending_splice_seq_;
-        active_execution_stamp_ns_ = pending_splice_stamp_ns_;
-        active_commit_end_s_ = pending_splice_commit_end_s_;
-        active_contingency_brake_counted_ = false;
-        ++splice_accepted_count_;
-      }
-      has_pending_splice_ = false;
-    }
-
     if (has_active_trajectory_) {
       trajectory_seq = active_trajectory_seq_;
       execution_stamp_ns = active_execution_stamp_ns_;
@@ -775,22 +611,11 @@ void TrajectoryExecutionManager::executionTimerCallback(
         if (phase_s >= active_trajectory_duration_s_ - 1e-9) {
           complete = true;
           has_active_trajectory_ = false;
-          has_pending_splice_ = false;
           dq_ref.setZero();
           last_dq_ref_.setZero();
           source = "trajectory_complete_hold";
         } else {
           active = true;
-          if (!active_contingency_brake_counted_ && !has_pending_splice_ &&
-              phase_s >= active_commit_end_s_ + 0.005 &&
-              active_commit_end_s_ < active_trajectory_duration_s_ - 0.05 &&
-              dq_ref.lpNorm<Eigen::Infinity>() > 0.02) {
-            active_contingency_brake_counted_ = true;
-            ++contingency_brake_entered_count_;
-          }
-          if (!external_safety_hold && phase_s < active_commit_end_s_) {
-            publishHandoffAnchorLocked(now, phase_s, q_ref);
-          }
         }
       } else {
         ROS_WARN_THROTTLE(
@@ -1411,11 +1236,6 @@ void TrajectoryExecutionManager::publishSummary(
       << smooth_replan_request_count_
       << " smooth_replan_lead_time_s="
       << smooth_replan_lead_time_s_
-      << " splice_accepted=" << splice_accepted_count_
-      << " splice_rejected_late=" << splice_rejected_late_count_
-      << " splice_rejected_meas=" << splice_rejected_meas_count_
-      << " splice_rejected_geom=" << splice_rejected_geom_count_
-      << " contingency_brakes=" << contingency_brake_entered_count_
       << " source=" << source;
   msg.data = oss.str();
   summary_pub_.publish(msg);
@@ -1484,13 +1304,10 @@ void TrajectoryExecutionManager::maybePublishSmoothHandoffReplanRequest(
     uint64_t execution_stamp_ns,
     double phase_s,
     double remaining_s) {
-  (void)remaining_s;
-  const double commit_rem_s = active_commit_end_s_ - phase_s;
   if (!smooth_handoff_enabled_ || !trajectory_active ||
       execution_stamp_ns == 0 ||
       phase_s < smooth_replan_min_phase_s_ ||
-      commit_rem_s <= 0.01 ||
-      commit_rem_s > smooth_replan_lead_time_s_) {
+      remaining_s > smooth_replan_lead_time_s_) {
     return;
   }
 

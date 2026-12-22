@@ -315,6 +315,8 @@ def apply_f4m_and_l1e_overlay(
     overlay_continuity: bool = False,
     repair_prefix_s: Optional[str] = None,
     probe_prefix_s: Optional[str] = None,
+    frontier_step_inf: Optional[str] = None,
+    frontier_escalated_step_inf: Optional[str] = None,
 ) -> None:
     """Apply F3a'-F fast VisCDF + step-specific config/binaries + C1 Parameter Gate + L1E to ephemeral copy ONLY."""
     s1.apply_f3ap_f_overlay(record)
@@ -365,6 +367,10 @@ def apply_f4m_and_l1e_overlay(
         env_lines.append(f"export REPAIR_PREFIX_S={repair_prefix_s}")
     if probe_prefix_s is not None:
         env_lines.append(f"export PROBE_PREFIX_S={probe_prefix_s}")
+    if frontier_step_inf is not None:
+        env_lines.append(f"export FRONTIER_STEP_INF={frontier_step_inf}")
+    if frontier_escalated_step_inf is not None:
+        env_lines.append(f"export FRONTIER_ESCALATED_STEP_INF={frontier_escalated_step_inf}")
     hdr = "\n".join(env_lines) + "\n"
     if txt.startswith("#!"):
         nl = txt.find("\n")
@@ -722,6 +728,8 @@ def run_slot_child(
     overlay_continuity: bool = False,
     repair_prefix_s: Optional[str] = None,
     probe_prefix_s: Optional[str] = None,
+    frontier_step_inf: Optional[str] = None,
+    frontier_escalated_step_inf: Optional[str] = None,
     expected_params_json: Optional[str] = None,
 ) -> None:
     activate_f4m_namespace()
@@ -798,6 +806,7 @@ def run_slot_child(
         record, step, obs_trace_path, sim_out, exp_params_p,
         use_frozen_binaries=use_frozen_binaries, overlay_continuity=overlay_continuity,
         repair_prefix_s=repair_prefix_s, probe_prefix_s=probe_prefix_s,
+        frontier_step_inf=frontier_step_inf, frontier_escalated_step_inf=frontier_escalated_step_inf,
     )
 
     import run_task29
@@ -1117,6 +1126,8 @@ def run_parent(
     overlay_continuity: bool,
     repair_prefix_s: Optional[str],
     probe_prefix_s: Optional[str],
+    frontier_step_inf: Optional[str],
+    frontier_escalated_step_inf: Optional[str],
     expected_params_json: Optional[str],
 ) -> None:
     plan = init_step_namespace(step, use_frozen_binaries=use_frozen_binaries)
@@ -1138,6 +1149,10 @@ def run_parent(
             cmd.extend(["--repair-prefix-s", repair_prefix_s])
         if probe_prefix_s is not None:
             cmd.extend(["--probe-prefix-s", probe_prefix_s])
+        if frontier_step_inf is not None:
+            cmd.extend(["--frontier-step-inf", frontier_step_inf])
+        if frontier_escalated_step_inf is not None:
+            cmd.extend(["--frontier-escalated-step-inf", frontier_escalated_step_inf])
         if expected_params_json is not None:
             cmd.extend(["--expected-params", expected_params_json])
         r = subprocess.run(cmd, env=env)
@@ -1160,6 +1175,8 @@ def main() -> None:
     ap.add_argument("--overlay-continuity", action="store_true")
     ap.add_argument("--repair-prefix-s", type=str, default=None)
     ap.add_argument("--probe-prefix-s", type=str, default=None)
+    ap.add_argument("--frontier-step-inf", type=str, default=None)
+    ap.add_argument("--frontier-escalated-step-inf", type=str, default=None)
     ap.add_argument("--expected-params", type=str, default=None)
     ap.add_argument("--aggregate-only", action="store_true")
     args = ap.parse_args()
@@ -1173,6 +1190,8 @@ def main() -> None:
             overlay_continuity=args.overlay_continuity,
             repair_prefix_s=args.repair_prefix_s,
             probe_prefix_s=args.probe_prefix_s,
+            frontier_step_inf=args.frontier_step_inf,
+            frontier_escalated_step_inf=args.frontier_escalated_step_inf,
             expected_params_json=args.expected_params,
         )
     else:
@@ -1183,6 +1202,8 @@ def main() -> None:
             overlay_continuity=args.overlay_continuity,
             repair_prefix_s=args.repair_prefix_s,
             probe_prefix_s=args.probe_prefix_s,
+            frontier_step_inf=args.frontier_step_inf,
+            frontier_escalated_step_inf=args.frontier_escalated_step_inf,
             expected_params_json=args.expected_params,
         )
 

@@ -39,15 +39,15 @@ task_generator:
   enable_time_scaling: true
   min_plan_duration: 0.05
   max_plan_duration: 5.0
-  nominal_max_joint_velocity: 0.5
+  nominal_max_joint_velocity: 2.0
   joint_velocity_limits:
-    joint1: 0.5
-    joint2: 0.5
-    joint3: 0.5
-    joint4: 0.5
-    wrist_joint1: 0.5
-    wrist_joint2: 0.5
-    wrist_joint3: 0.5
+    joint1: 2.0
+    joint2: 2.0
+    joint3: 2.0
+    joint4: 2.0
+    wrist_joint1: 2.5
+    wrist_joint2: 2.5
+    wrist_joint3: 2.5
   nominal_max_joint_acceleration: 10.0
   joint_acceleration_limits:
     joint1: 3.0
@@ -189,13 +189,13 @@ mpc:
     wrist_joint2: {lower: -3.14, upper: 3.14}
     wrist_joint3: {lower: -1.20, upper: 1.20}
   joint_velocity_limits:
-    joint1: 0.5
-    joint2: 0.5
-    joint3: 0.5
-    joint4: 0.5
-    wrist_joint1: 0.5
-    wrist_joint2: 0.5
-    wrist_joint3: 0.5
+    joint1: 2.0
+    joint2: 2.0
+    joint3: 2.0
+    joint4: 2.0
+    wrist_joint1: 2.5
+    wrist_joint2: 2.5
+    wrist_joint3: 2.5
   joint_acceleration_limits:
     joint1: 3.0
     joint2: 3.0
@@ -264,8 +264,4 @@ execution:
   summary_topic: /care_planner/execution/tracker_summary
   replan_request_topic: /care_planner/local_planner/replan_request
   position_feedback_gain: 2.5
-  max_command_velocity: 0.5
-  smooth_handoff_enabled: true
-  smooth_replan_lead_time: 0.22
-  smooth_replan_min_phase: 0.02
-  commit_prefix_s: 0.25
+  max_command_velocity: 2.0
