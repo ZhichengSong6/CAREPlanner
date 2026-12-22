@@ -724,6 +724,7 @@ bool LocalSparseSCPPlanner::loadConfig() {
                   probe_task_horizon_steps_,
                   probe_task_horizon_steps_);
   pnh_.param<double>("local_planner/probe_velocity_cap", probe_velocity_cap_, probe_velocity_cap_);
+  pnh_.param<double>("local_planner/repair_velocity_cap", repair_velocity_cap_, repair_velocity_cap_);
   pnh_.param<double>("local_planner/visibility_waypoint_weight",
                      visibility_waypoint_weight_,
                      visibility_waypoint_weight_);
@@ -944,6 +945,7 @@ bool LocalSparseSCPPlanner::loadConfig() {
       probe_task_horizon_steps_ < 1 ||
       probe_task_horizon_steps_ > num_intervals_ ||
       !std::isfinite(probe_velocity_cap_) || probe_velocity_cap_ <= 0.0 ||
+      !std::isfinite(repair_velocity_cap_) || repair_velocity_cap_ <= 0.0 ||
       visibility_frontier_horizon_step_ < 1 ||
       visibility_frontier_horizon_step_ > num_intervals_ ||
       cdf_constraint_horizon_steps_ < 1 ||
@@ -4430,7 +4432,7 @@ bool LocalSparseSCPPlanner::startPlan() {
   }
   if(repair_executable_view_enabled_ && repair && !probe) {
     const Eigen::MatrixXd seed_target=q_init;
-    if(!buildNormalMotionSeed(q_current,previous_command,seed_target,q_init,u_init)) {
+    if(!buildNormalMotionSeed(q_current,previous_command,seed_target,q_init,u_init,repair_velocity_cap_)) {
       abortPlan("repair_motion_seed_failed");return false;
     }
   }
@@ -6913,8 +6915,17 @@ LocalSparseSCPPlanner::solveSparseSubproblem(
       addQuadraticTarget(
           ui, u_tracking_weight_,
           u_reference_tracking_enabled_ ? u_ref(j, k) : 0.0);
-      const double speed_limit = std::min(velocity_limits_[j],
-          probe_mode ? probe_velocity_cap_ : velocity_limits_[j]);
+      double mode_cap = velocity_limits_[j];
+      if (probe_mode) {
+        mode_cap = probe_velocity_cap_;
+      } else if (repair_mode) {
+        const double prev_abs = (previous_command.size() == dof_)
+            ? std::abs(previous_command[j]) : 0.0;
+        const double decel_floor = std::max(
+            0.0, prev_abs - static_cast<double>(k + 1) * acceleration_limits_[j] * dt_ + 1e-6);
+        mode_cap = std::max(repair_velocity_cap_, decel_floor);
+      }
+      const double speed_limit = std::min(velocity_limits_[j], mode_cap);
       x_l[ui] = -speed_limit;
       x_u[ui] = speed_limit;
       // u_k is the END velocity of the kth constant-acceleration interval
@@ -7841,7 +7852,7 @@ bool LocalSparseSCPPlanner::takeRepairWarmStartLocked(
       (shape.col(0)-q_current).lpNorm<Eigen::Infinity>() > trust_region_initial_) return false;
   const Eigen::MatrixXd target = shape.colwise() + (q_current-shape.col(0));
   Eigen::MatrixXd rebuilt_q, rebuilt_u;
-  if (!buildNormalMotionSeed(q_current,v_current,target,rebuilt_q,rebuilt_u)) return false;
+  if (!buildNormalMotionSeed(q_current,v_current,target,rebuilt_q,rebuilt_u,repair_velocity_cap_)) return false;
   for(int j=0;j<dof_;++j)
     if (rebuilt_q.row(j).minCoeff()<q_min_[j]+joint_position_margin_ ||
         rebuilt_q.row(j).maxCoeff()>q_max_[j]-joint_position_margin_) return false;
@@ -7851,7 +7862,8 @@ bool LocalSparseSCPPlanner::takeRepairWarmStartLocked(
 
 bool LocalSparseSCPPlanner::buildNormalMotionSeed(
     const Eigen::VectorXd& q_current, const Eigen::VectorXd& v_current,
-    const Eigen::MatrixXd& q_ref, Eigen::MatrixXd& q, Eigen::MatrixXd& u) const {
+    const Eigen::MatrixXd& q_ref, Eigen::MatrixXd& q, Eigen::MatrixXd& u,
+    double velocity_cap) const {
   if (q_current.size()!=dof_ || v_current.size()!=dof_ ||
       q_ref.rows()!=dof_ || q_ref.cols()!=num_intervals_+1 ||
       !finiteVector(q_current) || !finiteVector(v_current) || !finiteMatrix(q_ref)) return false;
@@ -7862,7 +7874,7 @@ bool LocalSparseSCPPlanner::buildNormalMotionSeed(
     Eigen::VectorXd next(dof_);
     for (int j=0;j<dof_;++j) {
       const double brake_cap=acceleration_limits_[j]*dt_*(num_intervals_-1-k);
-      const double cap=std::min(velocity_limits_[j],brake_cap);
+      const double cap=std::min(velocity_limits_[j],std::min(velocity_cap,brake_cap));
       const double desired=clampValue((q_ref(j,k+1)-q(j,k))/dt_,-cap,cap);
       next[j]=clampValue(desired,velocity[j]-acceleration_limits_[j]*dt_,
                                 velocity[j]+acceleration_limits_[j]*dt_);

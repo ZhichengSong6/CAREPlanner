@@ -71,6 +71,8 @@ private:
   void safetyHoldCallback(const std_msgs::BoolConstPtr& msg);
   void vbcSafetyHoldCallback(const std_msgs::BoolConstPtr& msg);
   void executionVbcStopCallback(const std_msgs::StringConstPtr& msg);
+  void repairModeCallback(const std_msgs::BoolConstPtr& msg);
+  void probeModeCallback(const std_msgs::BoolConstPtr& msg);
   void executionTimerCallback(const ros::TimerEvent& event);
 
   bool loadConfig();
@@ -163,6 +165,8 @@ private:
   ros::Subscriber safety_hold_sub_;
   ros::Subscriber vbc_safety_hold_sub_;
   ros::Subscriber execution_vbc_stop_sub_;
+  ros::Subscriber repair_mode_sub_;
+  ros::Subscriber probe_mode_sub_;
 
   ros::Publisher velocity_command_pub_;
   ros::Publisher reference_state_pub_;
@@ -177,6 +181,8 @@ private:
   bool has_joint_state_ = false;
   bool external_safety_hold_ = false;
   bool vbc_safety_hold_ = false;
+  bool repair_mode_active_ = false;
+  bool probe_mode_active_ = false;
   uint64_t execution_vbc_stop_stamp_ns_ = 0;
   ros::Time external_safety_hold_start_time_;
   unsigned long long external_safety_hold_event_count_ = 0;
@@ -227,6 +233,7 @@ private:
 
   double position_feedback_gain_ = 1.0;
   double max_command_velocity_ = 0.2;
+  double repair_command_velocity_cap_ = 0.0;
 
   // Event-triggered replanning support. This is advisory only: the tracker
   // continues to enforce its own hold policy even if no planner subscribes.
@@ -271,6 +278,10 @@ private:
       "/care_planner/execution_gcdf/hard_hold";
   std::string vbc_safety_hold_topic_ =
       "/care_planner/execution/predicted_vbc_verification_hold";
+  std::string repair_mode_topic_ =
+      "/care_planner/execution/predicted_vbc_recovery_triggered";
+  std::string probe_mode_topic_ =
+      "/care_planner/c4_4/probe_active";
 };
 
 }  // namespace egocentric_arm_planner

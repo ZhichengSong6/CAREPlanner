@@ -342,7 +342,8 @@ private:
       const Eigen::VectorXd* normal_initial_velocity = nullptr) const;
   bool buildNormalMotionSeed(const Eigen::VectorXd& q_current,
       const Eigen::VectorXd& v_current, const Eigen::MatrixXd& q_ref,
-      Eigen::MatrixXd& q, Eigen::MatrixXd& u) const;
+      Eigen::MatrixXd& q, Eigen::MatrixXd& u,
+      double velocity_cap = std::numeric_limits<double>::infinity()) const;
   std::string repairWarmStartKeyLocked() const;
   bool takeRepairWarmStartLocked(const Eigen::VectorXd& q_current,
       const Eigen::VectorXd& v_current, Eigen::MatrixXd& q,
@@ -781,6 +782,7 @@ private:
   // the GCDF constraint horizon even when both are configured to five steps.
   int probe_task_horizon_steps_ = 5;
   double probe_velocity_cap_ = 0.5;
+  double repair_velocity_cap_ = 0.5;
   // C5.25 PROBE-only hard-GCDF feasibility restoration. A soft-QP solution
   // may seed the next SCP linearization, but can never be published.
   bool probe_feasibility_restoration_enabled_ = false;

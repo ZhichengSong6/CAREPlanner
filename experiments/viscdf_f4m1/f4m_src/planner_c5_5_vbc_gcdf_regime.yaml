@@ -44,16 +44,16 @@ task_generator:
   use_quintic: true
   enable_time_scaling: true
   min_plan_duration: 0.05
-  max_plan_duration: 20.0
-  nominal_max_joint_velocity: 0.5
+  max_plan_duration: 5.0
+  nominal_max_joint_velocity: 2.0
   joint_velocity_limits:
-    joint1: 0.5
-    joint2: 0.5
-    joint3: 0.5
-    joint4: 0.5
-    wrist_joint1: 0.5
-    wrist_joint2: 0.5
-    wrist_joint3: 0.5
+    joint1: 2.0
+    joint2: 2.0
+    joint3: 2.0
+    joint4: 2.0
+    wrist_joint1: 2.0
+    wrist_joint2: 2.0
+    wrist_joint3: 2.0
   nominal_max_joint_acceleration: 10.0
   joint_acceleration_limits:
     joint1: 3.0
@@ -91,6 +91,8 @@ local_planner:
   probe_task_horizon_steps: 5
   # Match the executable PROBE cap, preserving the three-prefix protocol.
   probe_velocity_cap: 0.50
+  # F4-R: cap REPAIR observation motion to bench-verified 0.50 rad/s while NORMAL keeps 2.0 rad/s.
+  repair_velocity_cap: 0.50
 
   poll_rate: 50.0
   min_replan_interval: 0.10
@@ -295,13 +297,13 @@ mpc:
     wrist_joint2: {lower: -3.14, upper: 3.14}
     wrist_joint3: {lower: -1.20, upper: 1.20}
   joint_velocity_limits:
-    joint1: 0.5
-    joint2: 0.5
-    joint3: 0.5
-    joint4: 0.5
-    wrist_joint1: 0.5
-    wrist_joint2: 0.5
-    wrist_joint3: 0.5
+    joint1: 2.0
+    joint2: 2.0
+    joint3: 2.0
+    joint4: 2.0
+    wrist_joint1: 2.0
+    wrist_joint2: 2.0
+    wrist_joint3: 2.0
   joint_acceleration_limits:
     joint1: 3.0
     joint2: 3.0
@@ -384,6 +386,7 @@ execution:
   summary_topic: /care_planner/execution/tracker_summary
   replan_request_topic: /care_planner/local_planner/replan_request
   position_feedback_gain: 2.5
-  max_command_velocity: 0.5
+  max_command_velocity: 2.0
+  repair_command_velocity_cap: 0.50
   # Reject incompatible continuous curves before GCDF/VBC and at the tracker.
   enforce_motion_limits: true

@@ -86,6 +86,12 @@ bool TrajectoryExecutionManager::initialize(const ros::NodeHandle& nh,
   execution_vbc_stop_sub_ = nh_.subscribe(
       "/care_planner/execution/vbc_stop_request", 20,
       &TrajectoryExecutionManager::executionVbcStopCallback, this);
+  repair_mode_sub_ = nh_.subscribe(
+      repair_mode_topic_, 1,
+      &TrajectoryExecutionManager::repairModeCallback, this);
+  probe_mode_sub_ = nh_.subscribe(
+      probe_mode_topic_, 1,
+      &TrajectoryExecutionManager::probeModeCallback, this);
 
   velocity_command_pub_ = nh_.advertise<std_msgs::Float64MultiArray>(
       output_velocity_command_topic_, 1);
@@ -199,6 +205,8 @@ bool TrajectoryExecutionManager::loadConfig() {
                      smooth_replan_lead_time_s_, smooth_replan_lead_time_s_);
   pnh_.param<double>("execution/smooth_replan_min_phase",
                      smooth_replan_min_phase_s_, smooth_replan_min_phase_s_);
+  pnh_.param<double>("execution/repair_command_velocity_cap",
+                     repair_command_velocity_cap_, repair_command_velocity_cap_);
 
   pnh_.param<std::string>("execution/joint_states",
                           joint_state_topic_, joint_state_topic_);
@@ -221,6 +229,10 @@ bool TrajectoryExecutionManager::loadConfig() {
                           external_safety_hold_topic_);
   pnh_.param<std::string>("execution/vbc_safety_hold_topic",
                           vbc_safety_hold_topic_, vbc_safety_hold_topic_);
+  pnh_.param<std::string>("execution/repair_mode_topic",
+                          repair_mode_topic_, repair_mode_topic_);
+  pnh_.param<std::string>("execution/probe_mode_topic",
+                          probe_mode_topic_, probe_mode_topic_);
 
   if (!pnh_.getParam("joint_names", joint_names_)) {
     ROS_ERROR("[TrajectoryExecutionManager] Missing param: joint_names");
@@ -1112,13 +1124,33 @@ Eigen::VectorXd TrajectoryExecutionManager::computeVelocityCommand(
   return dq_cmd;
 }
 
+void TrajectoryExecutionManager::repairModeCallback(
+    const std_msgs::BoolConstPtr& msg) {
+  if (!msg) return;
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  repair_mode_active_ = msg->data;
+}
+
+void TrajectoryExecutionManager::probeModeCallback(
+    const std_msgs::BoolConstPtr& msg) {
+  if (!msg) return;
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  probe_mode_active_ = msg->data;
+}
+
 Eigen::VectorXd TrajectoryExecutionManager::clampVelocityCommand(
     const Eigen::VectorXd& dq_cmd) const {
+  double limit = max_command_velocity_;
+  {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if ((repair_mode_active_ || probe_mode_active_) &&
+        repair_command_velocity_cap_ > 0.0) {
+      limit = std::min(limit, repair_command_velocity_cap_);
+    }
+  }
   Eigen::VectorXd out = dq_cmd;
   for (int i = 0; i < out.size(); ++i) {
-    out[i] = std::max(
-        -max_command_velocity_,
-        std::min(max_command_velocity_, out[i]));
+    out[i] = std::max(-limit, std::min(limit, out[i]));
   }
   return out;
 }
