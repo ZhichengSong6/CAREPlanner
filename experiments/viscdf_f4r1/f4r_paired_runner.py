@@ -720,13 +720,33 @@ def finalize_slot_run(
         enforce_failed_raw_lru(out_step)
 
     # ALWAYS delete float_map*.lz4blocks and ephemeral raw tree immediately for unmarked windows!
+    # Keep tiny launcher34 metadata JSONs inside wdir so launch_counts() never sees a completed slot as pending.
     if contacts == 0 and not h_violation:
         shutil.rmtree(record_folder, ignore_errors=True)
-        shutil.rmtree(wdir, ignore_errors=True)
         shutil.rmtree(sim_out / "minimum_raw29" / tag, ignore_errors=True)
         shutil.rmtree(sim_out / "contacts" / tag, ignore_errors=True)
         shutil.rmtree(sim_out / "decision_audit" / tag, ignore_errors=True)
         shutil.rmtree(timing_dir, ignore_errors=True)
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "result.json").write_text(json.dumps({
+            "tag": tag, "reached": reached, "arrival_sim_s": arrival_sim_s,
+            "contacts": contacts, "min_unknown_center_mm": min_h_mm,
+            "min_occupied_center_mm": float(online_safety["min_occupied_center_mm"]),
+            "h_violation": h_violation,
+        }, indent=2) + "\n")
+        keep_names = {"result.json", "prepared.json", "launch_return.json", "ladder_native_return.json", "launch_classification.json"}
+        for ch in list(wdir.iterdir()):
+            if ch.name in keep_names:
+                continue
+            if ch.is_dir():
+                shutil.rmtree(ch, ignore_errors=True)
+            else:
+                try:
+                    ch.unlink()
+                except OSError:
+                    pass
+        subprocess.run(["bash", "-lc", "pkill -9 -x gzserver 2>/dev/null || true; pkill -9 -x rosmaster 2>/dev/null || true"])
+        time.sleep(2.0)
 
     post_df_clean_gb = round(live_df_project_gb(), 3)
 
