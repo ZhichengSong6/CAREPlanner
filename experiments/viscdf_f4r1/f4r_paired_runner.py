@@ -59,6 +59,7 @@ CODE_F4M = WT_F4M / "experiments/viscdf_f4m1"
 CODE_F4R = WT_F4M / "experiments/viscdf_f4r1"
 
 DEV_CATALOG = STUDY / "viscdf_round37/P3/dev_scene_catalog.json"
+P4_DEV_VAL = STUDY / "viscdf_round38/P4/p4_dev_validation.json"
 ROS_DIST = "/opt/ros/noetic/lib/python3/dist-packages"
 BJT = timezone(timedelta(hours=8))
 
@@ -608,6 +609,179 @@ def enforce_failed_raw_lru(out_step: Path) -> None:
         shutil.rmtree(dirs.pop(0), ignore_errors=True)
 
 
+def finalize_slot_run(
+    slot: int,
+    spec: Dict[str, Any],
+    tag: str,
+    case_id: str,
+    record_folder: Path,
+    pre_df_gb: float,
+) -> None:
+    out_step, sim_out, art_dir, _ = e1_dirs()
+    out_p = out_step / f"slot_{slot:02d}_{spec['label']}.json"
+    slot_art = art_dir / f"slot_{slot:02d}_{spec['label']}"
+    slot_art.mkdir(parents=True, exist_ok=True)
+    wdir = sim_out / "windows" / tag
+    timing_dir = sim_out / "windows/timing" / tag
+    raw_run_dir = record_folder / "baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime" / f"phase_e_goal_{case_id}_live_{tag}" / "run"
+
+    assert (raw_run_dir / "param_gate_passed.json").is_file(), "Missing param_gate_passed.json!"
+    param_gate_info = json.loads((raw_run_dir / "param_gate_passed.json").read_text())
+    shutil.copy2(raw_run_dir / "param_gate_passed.json", slot_art / "param_gate_passed.json")
+
+    s1.unpack_c3_diag_bag(raw_run_dir)
+    tc_p = timing_dir / "task_clock.json"
+    if not tc_p.is_file():
+        tc_p = wdir / "task_clock.json"
+    tc = json.loads(tc_p.read_text()) if tc_p.is_file() else {}
+    arm_ns = int(tc.get("arm_clock_ns") or tc.get("arm_ros_ns") or 0)
+    cut_ns = int(tc.get("completion_clock_ns") or tc.get("cutoff_ros_ns") or (arm_ns + 60_000_000_000))
+    arm_s = arm_ns * 1e-9
+    end_s = cut_ns * 1e-9
+
+    bag_path = raw_run_dir / "sim1_diag.bag"
+    phys_p = wdir / "physics.bin"
+    if not phys_p.is_file():
+        phys_p = sim_out / "minimum_raw29" / tag / "physics.bin"
+
+    # Check task_generator / planner logs for INVALID_TRAJECTORY
+    tg_log_inv = 0
+    for lf in raw_run_dir.glob("*.log"):
+        try:
+            if "INVALID_TRAJECTORY" in lf.read_text(errors="ignore"):
+                tg_log_inv += 1
+        except Exception:
+            pass
+
+    # Q0 VERIFIED ONLINE SAFETY CHECK FIRST — BEFORE ANY CLEANUP!
+    online_safety = ose.evaluate_window_dir(wdir, arm_ns, cut_ns, bag_path=bag_path if bag_path.is_file() else None, compute_occupied=True)
+    contacts = int(online_safety["contacts"])
+    h_violation = bool(online_safety["h_violation"])
+    min_h_mm = float(online_safety["min_unknown_center_mm"])
+
+    # Exact r39/f4m1 arrival check: 20 mm / 0.20 rad held >= 0.1 s
+    phy = np.memmap(phys_p, dtype=ose.PHYSICS_DTYPE, mode="r")
+    m_win = (phy["ns"] >= arm_ns) & (phy["ns"] <= cut_ns)
+    if str(CODE39) not in sys.path:
+        sys.path.insert(0, str(CODE39))
+    import a1_safety_forensics39 as sf
+    cat = {int(w["layout"]): w for w in json.loads(DEV_CATALOG.read_text())["windows"]}
+    q_goal_map = {int(r["layout"]): np.asarray(r["q_goal_eval"], dtype=np.float64) for r in json.loads(P4_DEV_VAL.read_text())["layouts"]}
+    q_goal = q_goal_map.get(spec["layout"], np.asarray(cat[spec["layout"]]["q_goal"], dtype=np.float64))
+    fk = sf.PureNumpyUrdfFk(sf.FROZEN_URDF)
+    T_goal = fk.link_pose("wrist_link3", q_goal)
+    p_goal, R_goal = T_goal[:3, 3], T_goal[:3, :3]
+
+    q_arr = np.asarray(phy["states"][m_win, :7], dtype=np.float64)[::10]
+    ns_arr = np.asarray(phy["ns"][m_win], dtype=np.int64)[::10]
+    reached = False
+    arrival_sim_s = 60.0
+    hold_start = None
+    for q_row, t_ns in zip(q_arr, ns_arr):
+        T = fk.link_pose("wrist_link3", q_row)
+        dp = float(np.linalg.norm(T[:3, 3] - p_goal))
+        tr_r = max(-1.0, min(1.0, 0.5 * (float(np.trace(T[:3, :3].T @ R_goal)) - 1.0)))
+        dth = math.acos(tr_r)
+        if dp <= 0.020 and dth <= 0.200:
+            if hold_start is None:
+                hold_start = int(t_ns)
+            elif (int(t_ns) - hold_start) >= 100_000_000:
+                reached = True
+                arrival_sim_s = round((hold_start - arm_ns) * 1e-9, 3)
+                break
+        else:
+            hold_start = None
+
+    metrics = extract_e1_metrics(bag_path, arm_s, end_s)
+    metrics["log_invalid_trajectory_files"] = tg_log_inv
+    post_df_peak_gb = round(live_df_project_gb(), 3)
+
+    # Save compressed minimal bundle (~3.5 MB)
+    min_bundle_mb = save_min_bundle(raw_run_dir, bag_path, slot_art)
+
+    evidence_dir_str: Optional[str] = None
+    if contacts > 0 or h_violation:
+        ev_dir = out_step / "protected_evidence" / f"slot_{slot:02d}_{spec['label']}"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        for src_p in (bag_path, phys_p, raw_run_dir / "armed_rosparam_dump.yaml"):
+            if src_p.is_file():
+                shutil.copy2(src_p, ev_dir / src_p.name)
+        for fmp in raw_run_dir.glob("float_map*.lz4blocks"):
+            shutil.copy2(fmp, ev_dir / fmp.name)
+        (ev_dir / "online_safety_detail.json").write_text(json.dumps(online_safety, indent=2) + "\n")
+        evidence_dir_str = str(ev_dir)
+    elif not reached:
+        fdir = out_step / "failed_windows_raw" / f"slot_{slot:02d}_{spec['label']}"
+        fdir.mkdir(parents=True, exist_ok=True)
+        for src_p in (bag_path, phys_p, raw_run_dir / "armed_rosparam_dump.yaml"):
+            if src_p.is_file():
+                shutil.copy2(src_p, fdir / src_p.name)
+        evidence_dir_str = str(fdir)
+        enforce_failed_raw_lru(out_step)
+
+    # ALWAYS delete float_map*.lz4blocks and ephemeral raw tree immediately for unmarked windows!
+    if contacts == 0 and not h_violation:
+        shutil.rmtree(record_folder, ignore_errors=True)
+        shutil.rmtree(wdir, ignore_errors=True)
+        shutil.rmtree(sim_out / "minimum_raw29" / tag, ignore_errors=True)
+        shutil.rmtree(sim_out / "contacts" / tag, ignore_errors=True)
+        shutil.rmtree(sim_out / "decision_audit" / tag, ignore_errors=True)
+        shutil.rmtree(timing_dir, ignore_errors=True)
+
+    post_df_clean_gb = round(live_df_project_gb(), 3)
+
+    res = {
+        "slot": slot,
+        "win_idx": spec["win_idx"],
+        "win_id": spec["win_id"],
+        "pair_id": spec["pair_id"],
+        "label": spec["label"],
+        "scene": spec["scene_name"],
+        "layout": spec["layout"],
+        "stratum": spec["stratum"],
+        "repeat": spec["repeat"],
+        "arm": spec["arm"],
+        "arm_name": spec["arm_name"],
+        "tag": tag,
+        "reached": reached,
+        "arrival_sim_s": round(arrival_sim_s, 3),
+        "total_s": round(arrival_sim_s if reached else 60.0, 3),
+        "contacts": contacts,
+        "online_safety": online_safety,
+        "min_unknown_center_mm": min_h_mm,
+        "min_occupied_center_mm": float(online_safety["min_occupied_center_mm"]),
+        "h_violation": h_violation,
+        "param_gate_passed": True,
+        "param_gate_checked": int(param_gate_info["checked"]),
+        **metrics,
+        "min_bundle_mb": min_bundle_mb,
+        "evidence_dir": evidence_dir_str,
+        "rtf_median": round(float(tc.get("rtf_median", 0.0)), 4) if tc.get("rtf_median") is not None else None,
+        "pre_launch_live_df_gb": round(pre_df_gb, 3),
+        "post_window_peak_df_gb": post_df_peak_gb,
+        "post_clean_live_df_gb": post_df_clean_gb,
+    }
+    out_p.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    print(
+        f"[E1 {slot+1:02d}/64] {spec['label']:18s} ({spec['arm_name']:6s} {spec['stratum']:4s}) | "
+        f"ok={reached} tot={res['total_s']:.2f}s vN={res['v_normal_med']:.3f} vR={res['v_repair_med']:.3f} "
+        f"vRmax={res['v_repair_max_meas']:.3f} rep%={res['repair_time_pct']:.1f}% obs={res['obs_motion_count']} "
+        f"cnt={contacts} h={min_h_mm:.2f}mm preDF={pre_df_gb:.2f} postDF={post_df_clean_gb:.2f}GB",
+        flush=True,
+    )
+
+    if contacts > 0 or h_violation:
+        stop_doc = {
+            "slot": slot, "label": spec["label"], "arm": spec["arm_name"],
+            "contacts": contacts, "min_unknown_center_mm": min_h_mm, "h_violation": h_violation,
+            "evidence_dir": evidence_dir_str,
+            "beijing": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S UTC+08:00"),
+        }
+        (out_step / "SAFETY_STOP.json").write_text(json.dumps(stop_doc, indent=2, ensure_ascii=False) + "\n")
+        print(f"!!! ONLINE SAFETY STOP TRIGGERED: {stop_doc} !!!", flush=True)
+        sys.exit(2)
+
+
 def run_slot_child(slot: int, max_plan_duration: float = 5.0) -> None:
     activate_f4r_namespace()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -731,140 +905,7 @@ def run_slot_child(slot: int, max_plan_duration: float = 5.0) -> None:
         t_aff.join(timeout=5.0)
         tel.stop()
 
-    wdir = sim_out / "windows" / tag
-    timing_dir = sim_out / "windows/timing" / tag
-    raw_run_dir = Path(record["folder"]) / "baseline/fixed/runtime/outputs/c5_5_vbc_gcdf_regime" / f"phase_e_goal_{row['case']}_live_{tag}" / "run"
-
-    assert (raw_run_dir / "param_gate_passed.json").is_file(), "Missing param_gate_passed.json!"
-    param_gate_info = json.loads((raw_run_dir / "param_gate_passed.json").read_text())
-    shutil.copy2(raw_run_dir / "param_gate_passed.json", slot_art / "param_gate_passed.json")
-
-    s1.unpack_c3_diag_bag(raw_run_dir)
-    tc_p = timing_dir / "task_clock.json"
-    if not tc_p.is_file():
-        tc_p = wdir / "task_clock.json"
-    tc = json.loads(tc_p.read_text()) if tc_p.is_file() else {}
-    reached = bool(tc.get("goal_reached"))
-    arrival_sim_s = float(tc["arrival_sim_s"]) if tc.get("arrival_sim_s") is not None else 60.0
-    arm_sim_ns = int(tc.get("arm_sim_ns", 0))
-    end_sim_ns = int(tc.get("end_sim_ns", 0))
-    arm_s = arm_sim_ns * 1e-9
-    end_s = end_sim_ns * 1e-9
-
-    bag_path = raw_run_dir / "sim1_diag.bag"
-    phys_p = wdir / "physics.bin"
-    if not phys_p.is_file():
-        phys_p = sim_out / "minimum_raw29" / tag / "physics.bin"
-
-    # Check task_generator log for INVALID_TRAJECTORY
-    tg_log_inv = 0
-    for lf in raw_run_dir.glob("*.log"):
-        try:
-            if "INVALID_TRAJECTORY" in lf.read_text(errors="ignore"):
-                tg_log_inv += 1
-        except Exception:
-            pass
-
-    # Q0 VERIFIED ONLINE SAFETY CHECK FIRST — BEFORE ANY CLEANUP!
-    online_safety = ose.evaluate_online_safety(
-        physics_bin=phys_p,
-        arm_sim_ns=arm_sim_ns,
-        end_sim_ns=end_sim_ns,
-        bag_path=bag_path if bag_path.is_file() else None,
-        float_map_dir=raw_run_dir,
-    )
-    contacts = int(online_safety["contacts"])
-    h_violation = bool(online_safety["h_violation"])
-    min_h_mm = float(online_safety["min_unknown_center_mm"])
-
-    metrics = extract_e1_metrics(bag_path, arm_s, end_s)
-    metrics["log_invalid_trajectory_files"] = tg_log_inv
-    post_df_peak_gb = round(live_df_project_gb(), 3)
-
-    # Save compressed minimal bundle (~3.5 MB)
-    min_bundle_mb = save_min_bundle(raw_run_dir, bag_path, slot_art)
-
-    evidence_dir_str: Optional[str] = None
-    if contacts > 0 or h_violation:
-        ev_dir = out_step / "protected_evidence" / f"slot_{slot:02d}_{spec['label']}"
-        ev_dir.mkdir(parents=True, exist_ok=True)
-        for src_p in (bag_path, phys_p, raw_run_dir / "armed_rosparam_dump.yaml"):
-            if src_p.is_file():
-                shutil.copy2(src_p, ev_dir / src_p.name)
-        for fmp in raw_run_dir.glob("float_map*.lz4blocks"):
-            shutil.copy2(fmp, ev_dir / fmp.name)
-        (ev_dir / "online_safety_detail.json").write_text(json.dumps(online_safety, indent=2) + "\n")
-        evidence_dir_str = str(ev_dir)
-    elif not reached:
-        fdir = out_step / "failed_windows_raw" / f"slot_{slot:02d}_{spec['label']}"
-        fdir.mkdir(parents=True, exist_ok=True)
-        for src_p in (bag_path, phys_p, raw_run_dir / "armed_rosparam_dump.yaml"):
-            if src_p.is_file():
-                shutil.copy2(src_p, fdir / src_p.name)
-        evidence_dir_str = str(fdir)
-        enforce_failed_raw_lru(out_step)
-
-    # ALWAYS delete float_map*.lz4blocks and ephemeral raw tree immediately for unmarked windows!
-    if contacts == 0 and not h_violation:
-        shutil.rmtree(Path(record["folder"]), ignore_errors=True)
-        shutil.rmtree(wdir, ignore_errors=True)
-        shutil.rmtree(sim_out / "minimum_raw29" / tag, ignore_errors=True)
-        shutil.rmtree(sim_out / "contacts" / tag, ignore_errors=True)
-        shutil.rmtree(sim_out / "decision_audit" / tag, ignore_errors=True)
-        shutil.rmtree(timing_dir, ignore_errors=True)
-
-    post_df_clean_gb = round(live_df_project_gb(), 3)
-
-    res = {
-        "slot": slot,
-        "win_idx": spec["win_idx"],
-        "win_id": spec["win_id"],
-        "pair_id": spec["pair_id"],
-        "label": spec["label"],
-        "scene": spec["scene_name"],
-        "layout": spec["layout"],
-        "stratum": spec["stratum"],
-        "repeat": spec["repeat"],
-        "arm": spec["arm"],
-        "arm_name": spec["arm_name"],
-        "tag": tag,
-        "reached": reached,
-        "arrival_sim_s": round(arrival_sim_s, 3),
-        "total_s": round(arrival_sim_s if reached else 60.0, 3),
-        "contacts": contacts,
-        "online_safety": online_safety,
-        "min_unknown_center_mm": min_h_mm,
-        "min_occupied_center_mm": float(online_safety["min_occupied_center_mm"]),
-        "h_violation": h_violation,
-        "param_gate_passed": True,
-        "param_gate_checked": int(param_gate_info["checked"]),
-        **metrics,
-        "min_bundle_mb": min_bundle_mb,
-        "evidence_dir": evidence_dir_str,
-        "rtf_median": round(float(tc.get("rtf_median", 0.0)), 4) if tc.get("rtf_median") is not None else None,
-        "pre_launch_live_df_gb": round(pre_df_gb, 3),
-        "post_window_peak_df_gb": post_df_peak_gb,
-        "post_clean_live_df_gb": post_df_clean_gb,
-    }
-    out_p.write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n")
-    print(
-        f"[E1 {slot+1:02d}/64] {spec['label']:18s} ({spec['arm_name']:6s} {spec['stratum']:4s}) | "
-        f"ok={reached} tot={res['total_s']:.2f}s vN={res['v_normal_med']:.3f} vR={res['v_repair_med']:.3f} "
-        f"vRmax={res['v_repair_max_meas']:.3f} rep%={res['repair_time_pct']:.1f}% obs={res['obs_motion_count']} "
-        f"cnt={contacts} h={min_h_mm:.2f}mm preDF={pre_df_gb:.2f} postDF={post_df_clean_gb:.2f}GB",
-        flush=True,
-    )
-
-    if contacts > 0 or h_violation:
-        stop_doc = {
-            "slot": slot, "label": spec["label"], "arm": spec["arm_name"],
-            "contacts": contacts, "min_unknown_center_mm": min_h_mm, "h_violation": h_violation,
-            "evidence_dir": evidence_dir_str,
-            "beijing": datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S UTC+08:00"),
-        }
-        (out_step / "SAFETY_STOP.json").write_text(json.dumps(stop_doc, indent=2, ensure_ascii=False) + "\n")
-        print(f"!!! ONLINE SAFETY STOP TRIGGERED: {stop_doc} !!!", flush=True)
-        sys.exit(2)
+    finalize_slot_run(slot, spec, tag, str(row["case"]), Path(record["folder"]), pre_df_gb)
 
 
 def exact_sign_test_two_sided(wins: int, losses: int) -> Optional[float]:
